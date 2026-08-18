@@ -263,7 +263,9 @@ Breaking config change, pre-1.0, no compatibility shim:
   per-node report store — existing columns stay; new columns `node_path`
   (court tree path), `node_config_fingerprint`, `node_label`, and
   `parent_path`; the status enum gains `skipped`; `stats` fields (duration,
-  tokens, cost) land as columns per the telemetry backlog item. Rows remain
+  tokens in/out, cost, provider, model) land as columns per the telemetry
+  backlog item. That item's run-context snapshot and aggregates endpoint
+  stay in backlog scope — not part of this migration. Rows remain
   append-only, one per execution. The ruling's derived `ScoreSheet` persists
   on the verdict as today.
 - **API shape**: the job-detail response keeps flat `plugin_results` rows
