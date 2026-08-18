@@ -18,9 +18,10 @@ from it (`s_claimed` = the claimed key's confidence; `s_alt`/`alt_key`/
 `alt_kind` = the best non-claimed candidate and its kind;
 `applicable_count` = the number of `ok` expert reports in the tree), and
 `scoring.route()` remains a fixed core function applying thresholds and
-per-instance auto flags to that sheet. A community court can mis-score, but
-it can never change what actions are taken — the safety boundary is core
-code.
+per-instance auto flags to that sheet. A community court can mis-score — and
+a bad score can still steer a job's outcome through the thresholds — but it
+can never change routing/remediation policy or bypass the operator's
+thresholds and auto flags: that boundary is core code.
 
 ## Taxonomy
 
@@ -125,9 +126,11 @@ grammar freely nestable.
 
 **Generalized evidence-integrity invariant:** no node may emit a confidence
 for a key it did not measure or derive from a child that measured it. A
-confidence of 0.0 means "compared, found nothing", never "could not measure"
-— the latter is `abstain`. This is the false-zero rule, stated once at the
-contract level.
+confidence of 0.0 means either "compared, found nothing" or a
+provenance-marked derived disputation (the claimed-key rule above — the
+node measured *something else* and asserted it instead); it never means
+"could not measure" — that is `abstain`. This is the false-zero rule,
+stated once at the contract level.
 
 ## Executor
 

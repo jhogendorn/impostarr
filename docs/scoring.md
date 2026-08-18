@@ -120,7 +120,7 @@ quarantine threshold.
 
 | Mode                          | s_claimed | Outcome            |
 |--------------------------------|-----------|---------------------|
-| linear (today's default)       | 0.600     | quarantine (mid-band) |
+| linear (original baseline)     | 0.600     | quarantine (mid-band) |
 | logodds alone                  | ≈0.542    | quarantine (mid-band) |
 | logodds + outlier rejection    | ≈0.900    | **matched**            |
 
@@ -149,6 +149,8 @@ observed accuracy (a model saying "90% confident" is not necessarily right
 aggregate more robust to *known* failure shapes (one bad input outvoting
 two good ones) but do not fix the underlying calibration problem. Proper
 calibration (e.g. reliability curves against verified outcomes, temperature
-scaling, or isotonic regression per plugin) is tracked as future work — see
-`docs/ROADMAP.md` — and should eventually replace `eps`/`outlier_*` as
+scaling, or isotonic regression per plugin) is tracked as future work — the
+evidence-fusion spike in `docs/BACKLOG.md` and the `calibrate` judge in
+`docs/specs/2026-08-19-court-design.md` — and should eventually replace
+`eps`/`outlier_*` as
 hand-picked constants with values derived from measured plugin behavior.
