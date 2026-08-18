@@ -65,3 +65,7 @@ what remains here is genuinely unsettled.)
   plugin lists; power users author their own. Explicitly NOT a node-flow
   editor UI — config-file/document shaped.
 - Character-recognition identifier (see plugin taxonomy above).
+- API keys for the admin REST surface. Today every request idents as an
+  anonymous admin; authn exists as a concept only so authz can be added
+  later. Raised and deferred at PoC time ("we may need to spec how users can
+  generate api keys for the api surface?"); unscheduled.
