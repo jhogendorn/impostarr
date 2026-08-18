@@ -12,10 +12,15 @@ subsumes the former backlog items "plugin instances, provider groups, tiered
 execution" and absorbs the LLM prompt/schema redesign into the rebuild of the
 expert plugins against the new contract.
 
-**Routing stays outside the court.** The court's root emits a score sheet;
+**Routing stays outside the court.** The court's root emits a `NodeReport`
+like every other node; a fixed core adapter derives today's `ScoreSheet`
+from it (`s_claimed` = the claimed key's confidence; `s_alt`/`alt_key`/
+`alt_kind` = the best non-claimed candidate and its kind;
+`applicable_count` = the number of `ok` expert reports in the tree), and
 `scoring.route()` remains a fixed core function applying thresholds and
-per-instance auto flags. A community court can mis-score, but it can never
-change what actions are taken — the safety boundary is core code.
+per-instance auto flags to that sheet. A community court can mis-score, but
+it can never change what actions are taken — the safety boundary is core
+code.
 
 ## Taxonomy
 
@@ -33,7 +38,15 @@ Rules:
 - **One thing per plugin.** A judge implements one algorithm; an expert
   measures one kind of evidence. Config tunes behaviour, config never
   switches it (`reject_outliers: true` tunes; `method: logodds|linear` would
-  switch and is forbidden — those are two judges).
+  switch and is forbidden — those are two judges). Config MAY reference
+  another plugin by name (e.g. `tier`'s `fuse_with: logodds`): that is
+  composition, the same relationship `hears:` expresses, not an embedded
+  alternative algorithm.
+- **Plugin metadata is class attributes** on the base classes in
+  `impostarr/plugins/base.py`: `JudgePlugin.pure: ClassVar[bool]` and
+  `JudgePlugin.order_sensitive: ClassVar[bool]` (plus name/version as
+  today). Not entry-point extras, not manifest fields — one place,
+  importable, type-checked.
 - Transcriber backends (`impostarr.transcribers`) are unchanged: extraction
   infrastructure, not court nodes.
 - "DAG" remains the correct term for the structure in architecture docs;
@@ -76,12 +89,26 @@ grammar freely nestable.
   - `error` = failed to run.
   - `skipped` = the executor never evaluated this node (tier not reached,
     early exit). **Stamped by the executor, never self-reported.**
-  - Min-evidence accounting counts these distinctly.
-- `candidates`: list of `{key, confidence, evidence}`. `key` is a
-  **normalized episode-id set** — normalization (`normalize.py`) happens once
-  at the leaf boundary, applied by the executor to raw expert output, so
-  judges only ever compare like keys. An `ok` report must include the claimed
-  key (today's plugin invariant, now enforced on every node).
+  - Min-evidence accounting counts these distinctly: `skipped` nodes are
+    not executions and never count toward or against minimum evidence.
+  - `skipped` reports ARE persisted (the evidence tree must be complete:
+    "the paid tier never ran" is information) but are **never cache-reused**
+    — cache reuse remains `ok`-only, exactly as today.
+- `candidates`: list of `{key, confidence, evidence}`. `key` is the existing
+  **normalized candidate union** from `normalize.py` — `in_series`
+  (episode-id set), `cross_series` (external ids), or `junk` — since routing
+  uses the kind to choose remap vs replace. Normalization happens once at
+  the leaf boundary, applied by the executor to raw expert output, so judges
+  only ever compare like keys.
+- **Claimed-key rule.** An `ok` expert result must assert a claimed-series
+  candidate (today's `PluginResult` validator, unchanged). If none of its
+  candidates *normalize* to the claimed key, the executor records a derived
+  `0.0` claimed-key candidate flagged `derived: true` in evidence — a real
+  inference (the expert asserted a different episode, implicitly disputing
+  the claim), matching today's `aggregate()` behaviour but now visible in
+  the evidence tree instead of silently injected. This is the only permitted
+  derived confidence; "could not measure" is always `abstain`, never any
+  number.
 - `evidence`: structured per-candidate payload — similarity scores,
   `evidence_quotes`, provenance (model from response body, attempts list),
   ref-vs-number disagreement flags. Judges aggregate child evidence; they
@@ -105,10 +132,21 @@ plugin must not be trusted with:
 
 - **Child handles.** A judge never touches children directly; it receives
   handles and asks the executor to evaluate them. Caching (input
-  fingerprints), `plugin_results` persistence, timing, and dry-run
-  suppression all happen at that boundary. A judge can only choose *which*
-  children run and how reports fuse; it cannot bypass persistence or
-  accounting. Unevaluated handles become `skipped` reports.
+  fingerprints), `plugin_results` persistence, and timing all happen at that
+  boundary. A judge can only choose *which* children run and how reports
+  fuse; it cannot bypass persistence or accounting. Unevaluated handles
+  become `skipped` reports.
+- **`dry_run` is untouched by the court.** Courts always execute fully —
+  experts run, reports persist, assets and phash rows are written. The
+  `dry_run` invariant stays exactly as documented in `CLAUDE.md`:
+  suppression applies only to Sonarr API mutations and media-library
+  filesystem writes, downstream of routing. The executor has no dry-run
+  behaviour.
+- **Sessions.** Node evaluation holds no DB session. The executor opens a
+  short-lived session per persistence event (cache lookup; report row
+  write + commit), preserving the repo convention that every DB-touching
+  operation commits its own session — which is also what makes concurrent
+  child evaluation safe without sharing a session across tasks.
 - **Purity verification.** A judge declaring `pure: true` that leaves a child
   unevaluated is a detected contract violation. The backtest harness replays
   exactly the verified-pure nodes from stored reports.
@@ -184,10 +222,13 @@ A court ships as a pip package for one-shot install (`pip install
 impostarr-court-anime` pulls its expert/judge deps via `Requires-Dist`), but
 is enforced as a **composer that provides no code**:
 
-- The loader **never imports** court packages. It discovers them via
-  `importlib.metadata` and reads `court.yml` + manifest straight from the
-  installed distribution's files. Python code in the wheel never executes,
-  and the loader may reject wheels containing modules at all.
+- The loader **never imports** court packages. Discovery convention: a
+  court wheel declares an `impostarr.courts` entry point whose value is a
+  file pointer (`<package>:court.yml`), which the loader resolves through
+  `importlib.metadata.distribution(...).files` and reads as text — the
+  entry point is never `load()`ed, unlike expert/judge entry points. Python
+  code in the wheel never executes, and the loader rejects wheels whose
+  file list contains modules beyond an empty `__init__.py`.
 - At load, every node must resolve to a registered expert/judge or the court
   refuses to load.
 - Honest limit: pip cannot stop a dependency from being an arbitrary package.
@@ -204,19 +245,40 @@ outlier rejection over all three experts, no tiers.
 
 Breaking config change, pre-1.0, no compatibility shim:
 
-- `plugins:` and `scoring:` (fusion/outlier fields) are replaced by
-  `court: <name>` (default: `default`). Thresholds and auto flags stay where
-  they are — routing is untouched.
+- `plugins:` and `scoring:` (fusion/outlier fields) are replaced by two
+  sections: `court: <name>` (default: `default`) selecting the court, and
+  `extensions: {sources: [...]}` replacing `plugins.sources` as the
+  boot-time pip-install list for expert/judge/court wheels (same overlay
+  venv mechanism in `main.py`).
+- **Secrets never live in court documents** — courts are shareable.
+  Provider credentials (LLM API keys, OpenSubtitles) stay in `impostarr.yml`
+  / env; an expert's `config:` in a court names a provider, and the
+  credential resolves locally at load time.
 - `scoring.py` keeps `route()` and `Thresholds`; `aggregate()` and
   `ScoringConfig` fusion fields move into the judge packages.
 - `docs/scoring.md` becomes the design rationale for the `logodds` judge;
   the false-zero/evidence-integrity section moves to the NodeReport contract
   docs.
-- `plugin_results` grows node identity (tree path + config fingerprint) —
-  Alembic revision required.
+- **DB shape** (one Alembic revision): `plugin_results` becomes the
+  per-node report store — existing columns stay; new columns `node_path`
+  (court tree path), `node_config_fingerprint`, `node_label`, and
+  `parent_path`; the status enum gains `skipped`; `stats` fields (duration,
+  tokens, cost) land as columns per the telemetry backlog item. Rows remain
+  append-only, one per execution. The ruling's derived `ScoreSheet` persists
+  on the verdict as today.
+- **API shape**: the job-detail response keeps flat `plugin_results` rows
+  (now carrying node identity) and adds the assembled report tree for the
+  inspect panel's evidence view; `web/src/api/types.ts` updates alongside,
+  per convention.
 - The LLM prompt/schema redesign (former backlog item 1) is implemented as
   part of rebuilding `subs-llm`/`transcript-llm` against the NodeReport
-  contract, not as a separate pass.
+  contract, not as a separate pass. **`docs/BACKLOG.md` item 1 is normative
+  for that rebuild**, in full: episode list with synopses, opaque-ref answer
+  channel, season/episode + numbering convention as cross-check only, no
+  season scoping, ranked multi-candidate output with empty/"none of these"
+  allowed, `json_schema` + `strict` where supported, anchored confidence
+  rubric, `evidence_quotes` as a schema field, provenance from the response
+  body plus an attempts list.
 - Acceptance gate: re-run American Dad S05 as the calibration benchmark after
   the court + rebuilt experts land. A correctly-labelled season should come
   back overwhelmingly matched.
