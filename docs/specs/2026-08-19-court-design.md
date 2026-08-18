@@ -106,9 +106,13 @@ grammar freely nestable.
   `0.0` claimed-key candidate flagged `derived: true` in evidence — a real
   inference (the expert asserted a different episode, implicitly disputing
   the claim), matching today's `aggregate()` behaviour but now visible in
-  the evidence tree instead of silently injected. This is the only permitted
-  derived confidence; "could not measure" is always `abstain`, never any
-  number.
+  the evidence tree instead of silently injected. This is the only
+  *executor*-derived confidence. An expert may itself derive a claimed-key
+  confidence from a successful inference (e.g. the LLM experts'
+  `max(0, 1 - llm_confidence)` after the model asserted a different episode
+  — see `docs/scoring.md`), provided provenance marks it derived; what
+  remains forbidden for every node is turning "could not measure" into any
+  number — that is always `abstain`.
 - `evidence`: structured per-candidate payload — similarity scores,
   `evidence_quotes`, provenance (model from response body, attempts list),
   ref-vs-number disagreement flags. Judges aggregate child evidence; they
@@ -266,7 +270,8 @@ Breaking config change, pre-1.0, no compatibility shim:
   tokens in/out, cost, provider, model) land as columns per the telemetry
   backlog item. That item's run-context snapshot and aggregates endpoint
   stay in backlog scope — not part of this migration. Rows remain
-  append-only, one per execution. The ruling's derived `ScoreSheet` persists
+  append-only, one per node report — including executor-stamped `skipped`
+  rows, which record a decision not to execute. The ruling's derived `ScoreSheet` persists
   on the verdict as today.
 - **API shape**: the job-detail response keeps flat `plugin_results` rows
   (now carrying node identity) and adds the assembled report tree for the

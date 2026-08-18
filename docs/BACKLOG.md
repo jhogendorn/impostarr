@@ -14,6 +14,9 @@ Intel/AMD iGPU transcription). "Ready out of the box, no assembly."
 
 ## 1. LLM prompt + schema redesign
 
+**Implementation vehicle: the expert rebuild in
+`docs/specs/2026-08-19-court-design.md`, which names this item normative.**
+
 The current prompts are the biggest known source of wrong verdicts. Settled
 by live experiment (see `docs/llm-identification.md`):
 
@@ -41,19 +44,16 @@ by live experiment (see `docs/llm-identification.md`):
 
 ## 2. Plugin instances, provider groups, tiered execution
 
-- Named **instances** of a plugin type in config (e.g. `subs-llm-gpt4o`,
-  `subs-llm-qwen`), each with its own config and weight, so several models
-  can run side by side (local via Ollama/LocalAI + cloud).
-- Per-group behaviour: `failover` (shipped), `consensus` (intra-group vote
-  before entering scoring as one signal), `individual` (each an independent
-  signal — interacts with correlation discounting in item 3).
-- **Tiered execution with early exit**: order plugins by cost tier (free and
-  local first, paid APIs last); after each tier, if the result is already
-  decisive, skip the rest. New plugin-result status `skipped` (distinct from
-  `abstain`); min-evidence accounting must understand skips.
-  "If we know the answer early, stop verifying."
+**Superseded by `docs/specs/2026-08-19-court-design.md`.** Named instances
+became call-site config in court documents; consensus/tiered-execution/
+early-exit/`skipped` became the `consensus` and `tier` judges and the
+executor contract. Only per-group `failover` (shipped) predates the court.
 
 ## 3. Evidence-fusion research spike
+
+**Deliverable form updated by `docs/specs/2026-08-19-court-design.md`:**
+surveyed strategies ship as ordinary judge packages, backtested by replaying
+stored node reports through verified-pure judges.
 
 Should confident plugins carry more weight? Survey and backtest: linear vs
 logarithmic opinion pools, per-plugin calibration (Platt/isotonic) from

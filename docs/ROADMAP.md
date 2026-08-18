@@ -58,12 +58,6 @@ what remains here is genuinely unsettled.)
   unreliability lowers a plugin's effective weight over time. Overlaps the
   calibration loop (verdict history already feeds per-plugin calibration) —
   the additional idea is an explicit rating affordance in the UI.
-- Composable scoring DAGs as first-order installables: nestable
-  `algo: [plugins | algo: [...]]` structures (consensus groups inside
-  tiers inside fallbacks — at a certain point it's a DAG). Users install a
-  named DAG (default, anime, community-published) rather than hand-wiring
-  plugin lists; power users author their own. Explicitly NOT a node-flow
-  editor UI — config-file/document shaped.
 - Character-recognition identifier (see plugin taxonomy above).
 - API keys for the admin REST surface. Today every request idents as an
   anonymous admin; authn exists as a concept only so authz can be added
