@@ -194,6 +194,122 @@ async def test_multi_ref_candidate_maps_multiple_episode_numbers(tmp_path):
 
 
 @respx.mock
+async def test_cross_season_multi_ref_candidate_is_dropped_not_misnormalized(tmp_path):
+    # A whole-series roster lets the model return refs spanning two
+    # seasons; CandidateIdent can only represent one season per candidate,
+    # so naively taking the first ref's season would silently misnormalize
+    # [S1E10, S2E01] into a real-but-wrong S1E01. It must be dropped, not
+    # fabricated -- since it's the only candidate, dropping it leaves no
+    # usable candidate and the plugin abstains.
+    srt = tmp_path / "S01E10.srt"
+    write_srt(srt, ["hello there"])
+    episodes = [make_episode(1, n) for n in range(1, 11)] + [make_episode(2, 1)]
+    ctx = make_ctx(make_series(), episodes)
+    claimed = make_claimed(season=1, episodes=[10])
+    assets = AssetBundle(sub_paths=[str(srt)])
+
+    respx.post(f"{BASE_URL}/chat/completions").mock(
+        return_value=llm_response(
+            {
+                "candidates": [
+                    {
+                        "refs": ["e1010", "e2001"],
+                        "confidence": 0.7,
+                        "season": None,
+                        "episode": None,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": ["spans two seasons"],
+                    }
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+
+    plugin = SubsLlmPlugin(make_config())
+    result = await plugin.identify(claimed, assets, ctx)
+
+    assert result.status == "abstain"
+    assert result.reason == "LLM returned no candidates"
+
+
+@respx.mock
+async def test_cross_season_multi_ref_dropped_leaves_other_candidates_intact(tmp_path):
+    # Same drop, but with a second, well-formed candidate present -- the
+    # cross-season one is dropped silently, the good one still becomes a
+    # real Candidate.
+    srt = tmp_path / "S01E10.srt"
+    write_srt(srt, ["hello there"])
+    episodes = [make_episode(1, n) for n in range(1, 11)] + [make_episode(2, 1)]
+    ctx = make_ctx(make_series(), episodes)
+    claimed = make_claimed(season=1, episodes=[10])
+    assets = AssetBundle(sub_paths=[str(srt)])
+
+    respx.post(f"{BASE_URL}/chat/completions").mock(
+        return_value=llm_response(
+            {
+                "candidates": [
+                    {
+                        "refs": ["e1010", "e2001"],
+                        "confidence": 0.9,
+                        "season": None,
+                        "episode": None,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": ["spans two seasons"],
+                    },
+                    make_candidate(["e1010"], 0.6, season=1, episode=10, quotes=["good one"]),
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+
+    plugin = SubsLlmPlugin(make_config())
+    result = await plugin.identify(claimed, assets, ctx)
+
+    assert result.status == "ok"
+    assert len(result.candidates) == 1
+    candidate = result.candidates[0]
+    assert candidate.ident.season == 1
+    assert candidate.ident.episodes == [10]
+    assert candidate.confidence == 0.6
+
+
+@respx.mock
+async def test_derived_dispute_anchors_on_max_confidence_not_rank_order(tmp_path):
+    # Rank order is unverified model self-report; the derived dispute must
+    # anchor on the actual highest confidence among usable candidates, not
+    # whichever one happened to be listed first.
+    srt = tmp_path / "S01E05.srt"
+    write_srt(srt, ["hello there"])
+    episodes = [make_episode(1, n) for n in range(1, 8)]
+    ctx = make_ctx(make_series(), episodes)
+    claimed = make_claimed(season=1, episodes=[5])
+    assets = AssetBundle(sub_paths=[str(srt)])
+
+    respx.post(f"{BASE_URL}/chat/completions").mock(
+        return_value=llm_response(
+            {
+                "candidates": [
+                    make_candidate(["e1007"], 0.4, season=1, episode=7, quotes=["listed first"]),
+                    make_candidate(["e1003"], 0.9, season=1, episode=3, quotes=["actually higher"]),
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+
+    plugin = SubsLlmPlugin(make_config())
+    result = await plugin.identify(claimed, assets, ctx)
+
+    assert result.status == "ok"
+    by_episodes = {tuple(c.ident.episodes): c for c in result.candidates}
+    assert set(by_episodes) == {(7,), (3,), (5,)}
+    assert by_episodes[(5,)].confidence == pytest.approx(0.1)
+    assert by_episodes[(5,)].evidence["top_confidence"] == 0.9
+
+
+@respx.mock
 async def test_numbering_disagreement_applies_penalty(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
@@ -516,7 +632,25 @@ async def test_providers_list_takes_precedence_and_falls_through(tmp_path):
     assert result.status == "ok"
     candidate = result.candidates[0]
     assert candidate.evidence["model"] == "model-2"
+    assert candidate.evidence["provider"] == "backup"
     assert candidate.evidence["attempts"] == [{"provider": "primary", "error": "primary: HTTP 429"}]
+
+
+async def test_malformed_episode_dict_never_raises_out_of_identify(tmp_path):
+    # build_episode_roster fails loudly (KeyError) on a Sonarr episode dict
+    # missing a required key -- identify() must never raise regardless, so
+    # the roster build has to happen inside the never-raises try/except.
+    srt = tmp_path / "S01E05.srt"
+    write_srt(srt, ["hello there"])
+    ctx = make_ctx(make_series(), [{"id": 1005, "season_number": 1}])  # missing episode_number
+    claimed = make_claimed(season=1, episodes=[5])
+    assets = AssetBundle(sub_paths=[str(srt)])
+
+    plugin = SubsLlmPlugin(make_config())
+    result = await plugin.identify(claimed, assets, ctx)
+
+    assert result.status == "error"
+    assert result.reason
 
 
 @respx.mock

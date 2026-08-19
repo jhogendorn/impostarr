@@ -225,11 +225,16 @@ class IdentificationResult(BaseModel):
     flag). `model` is read from the response body of whichever provider
     answered (never inferred from `LlmProvider.model` config, which is
     wrong under failover); `attempts` accumulates the providers that fell
-    through first."""
+    through first. `provider` is the configured `LlmProvider.name` that
+    ultimately served the request -- distinct from `model`, which can't
+    disambiguate multiple configured providers that happen to serve the
+    same model string; per-provider attribution is needed for telemetry
+    (`docs/BACKLOG.md` item 5)."""
 
     candidates: list[IdentifiedCandidate]
     none_of_these: bool
     model: str
+    provider: str | None = None
     attempts: list[LlmAttempt] = Field(default_factory=list)
 
 
@@ -370,7 +375,7 @@ async def identify_episode(
         {"role": "system", "content": build_identification_system_prompt(series_title, roster)},
         {"role": "user", "content": evidence_text},
     ]
-    data, model, _provider_name, attempts = await client.chat_json_with_provenance(
+    data, model, provider_name, attempts = await client.chat_json_with_provenance(
         messages,
         validate=_identification_json_valid,
         max_attempts=max_attempts,
@@ -458,6 +463,7 @@ async def identify_episode(
         candidates=candidates,
         none_of_these=bool(data.get("none_of_these", False)),
         model=model,
+        provider=provider_name,
         attempts=attempts,
     )
 

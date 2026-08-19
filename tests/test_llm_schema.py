@@ -379,6 +379,24 @@ async def test_attempts_accumulated_across_failover():
 
 
 @respx.mock
+async def test_provider_name_of_serving_provider_is_recorded():
+    # `model` alone can't disambiguate configured providers that happen to
+    # serve the same model string -- `provider` carries the configured
+    # LlmProvider.name that actually answered, not the one(s) that fell
+    # through.
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(return_value=httpx.Response(401))
+    respx.post(f"{PROVIDER_B.base_url}/chat/completions").mock(
+        return_value=_ok({"candidates": [], "none_of_these": True}, model="model-b-served")
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A, PROVIDER_B])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    assert result.provider == "b"
+
+
+@respx.mock
 async def test_empty_candidates_is_a_first_class_outcome():
     respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
         return_value=_ok({"candidates": [], "none_of_these": False})
