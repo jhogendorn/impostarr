@@ -7,6 +7,7 @@ from impostarr.dag import CandidateScore, NodeReport
 from impostarr_judge_fallback import FallbackConfig, FallbackJudge
 
 CLAIMED = InSeriesCandidate(episode_ids=frozenset({10}))
+ALT = InSeriesCandidate(episode_ids=frozenset({11}))
 
 
 class _FakeHandle:
@@ -137,6 +138,21 @@ async def test_children_field_only_holds_what_was_heard():
     ]
     report = await judge.weigh(children, FallbackConfig(), _FakeCtx())
     assert [c.plugin for c in report.children] == ["a", "b", "c"]
+
+
+async def test_never_fabricates_candidates_for_unmeasured_keys():
+    judge = FallbackJudge()
+    children = [
+        _abstain("a", "a"),
+        _ok("b", "b", [(0.9, CLAIMED, True)]),
+        _ok("c", "c", [(0.1, ALT, False)]),
+    ]
+    report = await judge.weigh(children, FallbackConfig(), _FakeCtx())
+    # "c" is never evaluated (winner already found at "b"), so its ALT
+    # candidate must not appear -- fallback's report is exactly the
+    # winning child's keys, nothing invented or borrowed from later children.
+    keys = {c.key.episode_ids for c in report.candidates}
+    assert keys == {frozenset({10})}
 
 
 async def test_weigh_never_raises_on_internal_failure():

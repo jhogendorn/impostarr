@@ -224,6 +224,36 @@ async def test_abstain_children_are_preserved_and_fused_over():
     assert cand.confidence == pytest.approx(0.9)
 
 
+async def test_never_fabricates_candidates_for_unmeasured_keys():
+    judge = TierJudge()
+    children = [
+        _ok("a", "a", [(0.95, CLAIMED, True)]),
+        _ok("b", "b", [(0.99, ALT, False)]),
+    ]
+    config = TierConfig(fuse_with="avg", satisfied_when=SatisfiedWhen(claimed=0.9))
+    report = await judge.weigh(children, config, _ctx())
+    # Satisfied after "a" alone -- "b" (and its ALT candidate) is never
+    # heard, so ALT must not appear in tier's report.
+    assert len(report.children) == 1
+    keys = {c.key.episode_ids for c in report.candidates}
+    assert keys == {frozenset({10})}
+
+
+async def test_all_children_non_ok_abstains_with_children_preserved():
+    judge = TierJudge()
+    children = [
+        _abstain("a", "a"),
+        _abstain("b", "b"),
+    ]
+    config = TierConfig(fuse_with="avg", satisfied_when=SatisfiedWhen(claimed=0.5))
+    report = await judge.weigh(children, config, _ctx())
+    assert report.status == "abstain"
+    assert report.reason
+    assert report.candidates == []
+    assert len(report.children) == 2
+    assert {c.status for c in report.children} == {"abstain"}
+
+
 async def test_weigh_never_raises_on_internal_failure():
     class _ExplodingHandle:
         label = "boom"
