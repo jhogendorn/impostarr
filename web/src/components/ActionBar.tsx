@@ -10,6 +10,8 @@ import {
   unparkJob,
 } from '../api/client'
 import type { EpisodeLabel, JobDetail } from '../api/types'
+import { ACTION_ICON, type ActionKey } from '../lib/actionIcons'
+import { TONE_CLASSES, type ActionTone } from '../lib/actionTones'
 import { type AlternateCandidate, defaultPreviewEpisodeId, hasProposal } from '../lib/inspectData'
 import { formatSeasonEpisode } from '../lib/format'
 import { TWO_COLUMN_GRID_CLASS } from '../lib/layout'
@@ -40,16 +42,13 @@ interface ActionBarProps {
 // display-copy rename only).
 export const REIDENTIFY_STATUSES = new Set(['matched', 'error', 'quarantine', 'inconclusive'])
 
-type ActionTone = 'confirm' | 'destructive' | 'remap' | 'neutral'
+// State-dependent controls that share eligibility with Mark Correct/Trash
+// and Regrab/Ignore Mismatch (item 8's row-action gating in QueueTable
+// reuses this rather than re-deriving the same two statuses).
+export const VERDICT_STATUSES = new Set(['quarantine', 'inconclusive'])
 
-const TONE_CLASSES: Record<ActionTone, string> = {
-  confirm: 'border-emerald-600/50 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20',
-  destructive: 'border-red-600/50 bg-red-500/10 text-red-300 hover:bg-red-500/20',
-  remap: 'border-indigo-600/50 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20',
-  neutral: 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700',
-}
-
-const BASE_CONTROL_CLASS = 'rounded-lg border px-3 py-1.5 text-sm disabled:cursor-not-allowed disabled:opacity-40'
+const BASE_CONTROL_CLASS =
+  'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm disabled:cursor-not-allowed disabled:opacity-40'
 
 function formatError(err: unknown): string {
   if (err instanceof ApiError) {
@@ -74,6 +73,7 @@ interface ButtonProps {
 
 function ActionButton({ label, tone, disabled, onClick, hoverKey, setActiveKey }: ButtonProps) {
   const clear = () => setActiveKey((current) => (current === hoverKey ? null : current))
+  const Icon = ACTION_ICON[hoverKey as ActionKey]
   return (
     <button
       type="button"
@@ -85,6 +85,7 @@ function ActionButton({ label, tone, disabled, onClick, hoverKey, setActiveKey }
       onBlur={clear}
       className={`${BASE_CONTROL_CLASS} ${TONE_CLASSES[tone]}`}
     >
+      {Icon && <Icon aria-hidden="true" className="h-4 w-4" />}
       {label}
     </button>
   )
@@ -219,6 +220,7 @@ function ActionBar({
                   onClick={applyRemap}
                   className={`${BASE_CONTROL_CLASS} shrink-0 ${TONE_CLASSES.remap}`}
                 >
+                  <ACTION_ICON.applyRemap aria-hidden="true" className="h-4 w-4" />
                   {remapButtonLabel}
                 </button>
               </div>

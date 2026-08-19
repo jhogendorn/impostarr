@@ -1,31 +1,53 @@
 import { useEffect, useState } from 'react'
-import { parkJob, rerunJob, unparkJob } from '../api/client'
+import { parkJob, postVerdict, replaceJob, rerunJob, unparkJob } from '../api/client'
 import type { InstanceSummary, JobStatus, JobSummary, QueuePage, QueueSortField, SortDir } from '../api/types'
+import { ACTION_ICON, ACTION_LABEL, ACTION_TONE, type ActionKey } from '../lib/actionIcons'
 import { formatPercent, pathBasename, relativeTime, scoreBandClass } from '../lib/format'
-import { REIDENTIFY_STATUSES } from './ActionBar'
+import { REIDENTIFY_STATUSES, VERDICT_STATUSES } from './ActionBar'
+import IconButton from './IconButton'
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100, 200] as const
 
 // 'reidentify' (not 'rerun') per the panel-wide Rerun->Reidentify rename —
 // the underlying client fn (`rerunJob`, hitting the unrenamed
 // `/jobs/{id}/rerun` endpoint) keeps its name; only user-facing copy/keys
-// tied to display change.
-type BulkAction = 'reidentify' | 'park' | 'unpark'
+// tied to display change. markCorrect/trashRegrab/ignoreMismatch match
+// ActionBar's hoverKey/ActionKey names so the icon/tone/label lookups
+// (`ACTION_ICON`/`ACTION_TONE`/`ACTION_LABEL`) are shared, not re-authored.
+type BulkAction = 'reidentify' | 'markCorrect' | 'trashRegrab' | 'ignoreMismatch' | 'park' | 'unpark'
 
 const BULK_ACTION_FNS: Record<BulkAction, (id: number) => Promise<unknown>> = {
   reidentify: rerunJob,
+  markCorrect: (id) => postVerdict(id, { verdict: 'is_claimed' }),
+  trashRegrab: replaceJob,
+  ignoreMismatch: (id) => postVerdict(id, { verdict: 'ignore' }),
   park: parkJob,
   unpark: unparkJob,
 }
 
 const BULK_ACTION_LABELS: Record<BulkAction, string> = {
-  reidentify: 'Reidentify',
+  reidentify: ACTION_LABEL.reidentify,
+  markCorrect: ACTION_LABEL.markCorrect,
+  trashRegrab: ACTION_LABEL.trashRegrab,
+  ignoreMismatch: ACTION_LABEL.ignoreMismatch,
   park: 'Park',
   unpark: 'Unpark',
 }
 
+// Only the six backlog-item-8 actions have an assigned icon; Park/Unpark
+// keep their existing text-only rendering (no icon in the backlog table).
+const BULK_ACTION_ICON: Partial<Record<BulkAction, ActionKey>> = {
+  reidentify: 'reidentify',
+  markCorrect: 'markCorrect',
+  trashRegrab: 'trashRegrab',
+  ignoreMismatch: 'ignoreMismatch',
+}
+
 function isEligible(action: BulkAction, status: JobStatus): boolean {
   if (action === 'reidentify') return REIDENTIFY_STATUSES.has(status)
+  if (action === 'markCorrect' || action === 'trashRegrab' || action === 'ignoreMismatch') {
+    return VERDICT_STATUSES.has(status)
+  }
   if (action === 'park') return status === 'pending'
   return status === 'hold' // unpark
 }
@@ -35,9 +57,15 @@ interface RowActionsProps {
   onChanged: () => void
 }
 
-/** Contextual per-row action buttons, same eligibility rules as
- * ActionBar's park/unpark/reidentify controls in the inspect modal. No
- * Inspect button here — the row itself is already a click target for that. */
+/** Contextual per-row action buttons, same eligibility rules as ActionBar's
+ * controls in the inspect modal. Icon-only per backlog item 8 (aria-label +
+ * tooltip + focus ring via IconButton) for the six actions with an assigned
+ * icon; Park/Unpark keep the pre-existing text buttons since the backlog
+ * doesn't assign them one. Dismiss and Apply Remap are NOT included here —
+ * their eligibility (`hasProposal`) and target-episode data only exist on
+ * the full `JobDetail` fetched for the inspect panel, not on the queue
+ * list's `JobSummary` rows. No Inspect button here — the row itself is
+ * already a click target for that. */
 function RowActions({ job, onChanged }: RowActionsProps) {
   const [pending, setPending] = useState(false)
 
@@ -57,11 +85,40 @@ function RowActions({ job, onChanged }: RowActionsProps) {
     'rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40'
 
   return (
-    <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
+    <div className="flex flex-wrap items-center gap-1" onClick={(e) => e.stopPropagation()}>
+      {VERDICT_STATUSES.has(job.status) && (
+        <>
+          <IconButton
+            label={ACTION_LABEL.markCorrect}
+            icon={ACTION_ICON.markCorrect}
+            tone={ACTION_TONE.markCorrect}
+            disabled={pending}
+            onClick={() => void run(() => postVerdict(job.job_id, { verdict: 'is_claimed' }))}
+          />
+          <IconButton
+            label={ACTION_LABEL.trashRegrab}
+            icon={ACTION_ICON.trashRegrab}
+            tone={ACTION_TONE.trashRegrab}
+            disabled={pending}
+            onClick={() => void run(() => replaceJob(job.job_id))}
+          />
+          <IconButton
+            label={ACTION_LABEL.ignoreMismatch}
+            icon={ACTION_ICON.ignoreMismatch}
+            tone={ACTION_TONE.ignoreMismatch}
+            disabled={pending}
+            onClick={() => void run(() => postVerdict(job.job_id, { verdict: 'ignore' }))}
+          />
+        </>
+      )}
       {REIDENTIFY_STATUSES.has(job.status) && (
-        <button type="button" disabled={pending} className={buttonClass} onClick={() => void run(() => rerunJob(job.job_id))}>
-          Reidentify
-        </button>
+        <IconButton
+          label={ACTION_LABEL.reidentify}
+          icon={ACTION_ICON.reidentify}
+          tone={ACTION_TONE.reidentify}
+          disabled={pending}
+          onClick={() => void run(() => rerunJob(job.job_id))}
+        />
       )}
       {job.status === 'pending' && (
         <button type="button" disabled={pending} className={buttonClass} onClick={() => void run(() => parkJob(job.job_id))}>
@@ -254,16 +311,19 @@ function QueueTable({
         {selected.size > 0 && (
           <>
             <span>{selected.size} selected</span>
-            {(['reidentify', 'park', 'unpark'] as const).map((action) => {
+            {(['markCorrect', 'trashRegrab', 'ignoreMismatch', 'reidentify', 'park', 'unpark'] as const).map((action) => {
               const eligibleCount = selectedJobs.filter((job) => isEligible(action, job.status)).length
+              const iconKey = BULK_ACTION_ICON[action]
+              const Icon = iconKey ? ACTION_ICON[iconKey] : null
               return (
                 <button
                   key={action}
                   type="button"
                   disabled={eligibleCount === 0 || bulkProgress !== null}
                   onClick={() => void runBulk(action)}
-                  className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
                 >
+                  {Icon && <Icon aria-hidden="true" className="h-3.5 w-3.5" />}
                   {BULK_ACTION_LABELS[action]} ({eligibleCount})
                 </button>
               )
