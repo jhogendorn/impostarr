@@ -41,7 +41,7 @@ map for local resolution. Behaviours (each a test):
 - Refs are returned bracket-tolerant (`"[e688]"` → `e688` — observed under
   `json_object`).
 
-- [ ] Failing tests → implement → green → commit `feat(llm): episode roster with opaque refs and synopses`.
+- [x] Failing tests → implement → green → commit `feat(llm): episode roster with opaque refs and synopses`.
 
 ### Task 2: Response schema and request contract
 

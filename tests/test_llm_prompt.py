@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from impostarr.llm import build_episode_roster
 from impostarr.sonarr import Episode
 
@@ -37,6 +39,18 @@ def test_synopsis_included_when_present_missing_renders_title_only():
     assert "e102" in second_line
 
 
+def test_missing_title_does_not_render_the_literal_string_none():
+    # ep.get("title", "") only defaults when the key is absent; Sonarr's
+    # Episode.model_dump() includes "title": None for unaired/untitled
+    # episodes, so the key is present with a None value.
+    episodes = [{"id": 201, "season_number": 1, "episode_number": 1, "title": None}]
+
+    roster = build_episode_roster(episodes)
+
+    line = next(line for line in roster.lines if "e201" in line)
+    assert "None" not in line
+
+
 def test_ref_resolution_round_trips_unknown_ref_returns_none():
     roster = build_episode_roster(EPISODES)
 
@@ -51,6 +65,22 @@ def test_resolve_is_bracket_tolerant():
     # brackets as literally emitted in the prompt (e.g. "[e688]").
     assert roster.resolve("[e688]") == 688
     assert roster.resolve("e688") == 688
+
+
+def test_numbering_returns_season_and_episode_for_a_ref():
+    roster = build_episode_roster(EPISODES)
+
+    assert roster.numbering("e688") == (5, 17)
+    assert roster.numbering("[e688]") == (5, 17)
+    assert roster.numbering("e999999") is None
+
+
+def test_malformed_episode_dict_missing_required_key_raises():
+    # id/season_number/episode_number are direct-indexed (never defaulted)
+    # so a malformed dict fails loudly instead of silently producing a
+    # bogus roster entry.
+    with pytest.raises(KeyError):
+        build_episode_roster([{"id": 1, "episode_number": 1}])  # no season_number
 
 
 def test_overview_from_sonarr_episode_model_reaches_the_rendered_roster():

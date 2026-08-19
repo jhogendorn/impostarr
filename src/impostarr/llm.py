@@ -65,6 +65,22 @@ class LlmContentError(RuntimeError):
     on this; it's a failure of that response, not of provider reachability."""
 
 
+class RosterEntry(BaseModel):
+    """One roster episode's identity: the Sonarr episode id plus its real
+    (season, episode) numbering. The numbering is carried here -- not just
+    the id -- because Task 2's ref-vs-number cross-check needs it: the
+    model is also asked to declare a season/episode/numbering-convention
+    alongside its ref pick, and disagreement between that declaration and
+    the ref's *actual* numbering is a measurable confusion signal (see
+    `docs/llm-identification.md` experiment 4 -- models pick the right
+    episode and then emit the wrong number for it). The ref stays the
+    authoritative answer; numbering here is only ever the cross-check."""
+
+    episode_id: int
+    season: int
+    episode: int
+
+
 class Roster(BaseModel):
     """Whole-series episode roster for LLM prompts.
 
@@ -73,47 +89,65 @@ class Roster(BaseModel):
     `docs/llm-identification.md`: models reliably pick the right episode but
     emit the wrong number for it, so the ref (never the number) is the
     authoritative answer channel. `lines` render as title (+ synopsis when
-    present) per episode, one per roster entry; `refs` holds the ref ->
-    Sonarr episode-id map for local resolution.
+    present) per episode, one per roster entry; `entries` holds the ref ->
+    `RosterEntry` map for local resolution.
     """
 
     lines: list[str]
-    refs: dict[str, int]
+    entries: dict[str, RosterEntry]
 
     def render(self) -> str:
         return "\n".join(self.lines)
+
+    @staticmethod
+    def _strip_brackets(ref: str) -> str:
+        ref = ref.strip()
+        if ref.startswith("[") and ref.endswith("]"):
+            ref = ref[1:-1]
+        return ref
 
     def resolve(self, ref: str) -> int | None:
         """Maps a ref the model returned back to a Sonarr episode id, or
         `None` if it doesn't match any ref we issued -- never a guess.
         Tolerates the ref being wrapped in brackets (e.g. `"[e688]"`), as
         observed from real providers under `json_object` mode."""
-        ref = ref.strip()
-        if ref.startswith("[") and ref.endswith("]"):
-            ref = ref[1:-1]
-        return self.refs.get(ref)
+        entry = self.entries.get(self._strip_brackets(ref))
+        return entry.episode_id if entry is not None else None
+
+    def numbering(self, ref: str) -> tuple[int, int] | None:
+        """Maps a ref to its real `(season, episode)` numbering, for the
+        ref-vs-number cross-check -- or `None` if the ref is unknown.
+        Bracket-tolerant like `resolve`."""
+        entry = self.entries.get(self._strip_brackets(ref))
+        return (entry.season, entry.episode) if entry is not None else None
 
 
 def build_episode_roster(episodes: list[dict[str, Any]]) -> Roster:
     """Builds a `Roster` covering the whole series -- never scoped to the
     claimed season, since scoping hides cross-season misplacement (see
     `docs/llm-identification.md`). `episodes` is `SeriesContext.episodes`:
-    Sonarr-shaped dicts with `id`, `season_number`, `episode_number`,
-    `title`, and optionally `overview` (the synopsis). A missing synopsis
-    renders a title-only line rather than dropping the episode."""
+    Sonarr-shaped dicts. `id`, `season_number`, and `episode_number` are
+    required and direct-indexed -- a malformed dict fails loudly (KeyError)
+    rather than silently producing a bogus entry. `title` and `overview`
+    (the synopsis) are optional and may be present-but-`None` (Sonarr sends
+    `null` for unaired/untitled episodes and missing synopses); both are
+    defaulted by value, not by key, so a `None` never leaks into the
+    rendered line. A missing synopsis renders a title-only line rather than
+    dropping the episode."""
     lines = []
-    refs: dict[str, int] = {}
-    for ep in sorted(
-        episodes, key=lambda e: (e.get("season_number", 0), e.get("episode_number", 0))
-    ):
-        ref = f"e{ep['id']}"
-        refs[ref] = ep["id"]
-        line = f"[{ref}] {ep.get('title', '')}"
+    entries: dict[str, RosterEntry] = {}
+    for ep in sorted(episodes, key=lambda e: (e["season_number"], e["episode_number"])):
+        episode_id = ep["id"]
+        ref = f"e{episode_id}"
+        entries[ref] = RosterEntry(
+            episode_id=episode_id, season=ep["season_number"], episode=ep["episode_number"]
+        )
+        line = f"[{ref}] {ep.get('title') or ''}"
         overview = ep.get("overview")
         if overview:
             line += f" — {overview}"
         lines.append(line)
-    return Roster(lines=lines, refs=refs)
+    return Roster(lines=lines, entries=entries)
 
 
 def build_episode_candidates(
