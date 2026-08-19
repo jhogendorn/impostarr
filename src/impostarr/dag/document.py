@@ -12,11 +12,21 @@ Validation performed HERE, with no plugin registry in scope:
 - exactly one root node in `court:` (multiple roots must be wrapped in a
   judge — the error message says so);
 - exactly one of `judge:`/`expert:` per node;
-- experts carry no `hears:`; judges carry a non-empty `hears:`;
+- experts must not carry a `hears:` key at all — its mere *presence* is the
+  violation, regardless of value, so `hears: []` and `hears: null` under an
+  `expert:` are rejected exactly like a populated list; judges require a
+  `hears:` that is present *and* non-empty (`hears: []` and a missing/null
+  `hears:` are both rejected, with the same message);
 - no unrecognized node keys.
 `config:` is opaque at this layer — its keys are never inspected. Whether a
 plugin exists and whether `config` matches that plugin's schema is Task 6's
 job, which needs a registry this module deliberately does not have.
+
+Every parse failure raises `CourtDocumentError` with a location prefix —
+either a node's `node_path` or `"document:"` for document-level structure
+(missing/invalid `name:`, a non-mapping top level). Pydantic's own
+`ValidationError` from constructing `CourtNode`/`CourtDocument` is caught
+and rewrapped so no bare pydantic error ever escapes this module.
 
 `node_path` derivation: purely positional —
 `court[0]`, `court[0].hears[<i>]`, `court[0].hears[<i>].hears[<j>]`, ... —
@@ -39,7 +49,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 _KNOWN_NODE_KEYS = {"judge", "expert", "config", "hears", "label"}
 
@@ -83,7 +93,10 @@ def parse_court_document(text: str) -> CourtDocument:
         )
 
     root = _parse_node(roots[0], "court[0]")
-    return CourtDocument(name=data.get("name"), root=root)
+    try:
+        return CourtDocument(name=data.get("name"), root=root)
+    except ValidationError as exc:
+        raise CourtDocumentError(f"document: {exc}") from exc
 
 
 def _parse_node(raw: Any, path: str) -> CourtNode:
@@ -103,17 +116,20 @@ def _parse_node(raw: Any, path: str) -> CourtNode:
     plugin = raw[kind]
     config = raw.get("config") or {}
     label = raw.get("label")
-    hears_raw = raw.get("hears")
 
     if kind == "expert":
-        if hears_raw:
+        if "hears" in raw:
             raise CourtDocumentError(f"{path}: expert nodes must not have hears:")
         hears: list[CourtNode] = []
     else:
+        hears_raw = raw.get("hears")
         if not hears_raw:
             raise CourtDocumentError(f"{path}: judge nodes require a non-empty hears:")
         hears = [_parse_node(child, f"{path}.hears[{i}]") for i, child in enumerate(hears_raw)]
 
-    return CourtNode(
-        node_path=path, kind=kind, plugin=plugin, config=config, label=label, hears=hears
-    )
+    try:
+        return CourtNode(
+            node_path=path, kind=kind, plugin=plugin, config=config, label=label, hears=hears
+        )
+    except ValidationError as exc:
+        raise CourtDocumentError(f"{path}: {exc}") from exc

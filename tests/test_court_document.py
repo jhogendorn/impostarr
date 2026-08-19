@@ -140,6 +140,37 @@ court:
         parse_court_document(text)
 
 
+def test_judge_with_null_hears_rejects():
+    text = """\
+name: bad
+court:
+  - judge: logodds
+    hears:
+"""
+    with pytest.raises(CourtDocumentError, match=r"court\[0\]"):
+        parse_court_document(text)
+
+
+def test_expert_with_empty_hears_list_rejects():
+    text = """\
+name: bad
+court:
+  - expert: whisper-subs
+    hears: []
+"""
+    with pytest.raises(CourtDocumentError, match=r"court\[0\]"):
+        parse_court_document(text)
+
+
+def test_missing_name_raises_court_document_error():
+    text = """\
+court:
+  - expert: whisper-subs
+"""
+    with pytest.raises(CourtDocumentError, match=r"name"):
+        parse_court_document(text)
+
+
 def test_unknown_key_rejects():
     text = """\
 name: bad
