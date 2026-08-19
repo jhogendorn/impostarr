@@ -85,6 +85,7 @@ def _build_court_dist(
     ep_name: str = "default",
     extra_py_files: dict[str, int] | None = None,
     init_size: int = 0,
+    omit_record: bool = False,
 ) -> Path:
     """Builds a wheel-shaped install tree under `tmp_path` declaring one
     `impostarr.courts` entry point pointing at `<pkg>/court.yml`.
@@ -92,7 +93,9 @@ def _build_court_dist(
     `extra_py_files` maps relative-path -> byte size for additional `.py`
     files to ship: written to disk (RECORD's `files` property drops entries
     whose path doesn't exist) with that many bytes, matching RECORD's size
-    field. `init_size` lets a test make `__init__.py` non-empty.
+    field. `init_size` lets a test make `__init__.py` non-empty. `omit_record`
+    skips writing RECORD entirely, so `Distribution.files` is `None` (real
+    wheels without RECORD, or with a corrupted one, look like this).
     """
     dist_info = tmp_path / f"{pkg}-{version}.dist-info"
     dist_info.mkdir(parents=True)
@@ -122,7 +125,8 @@ def _build_court_dist(
     for relpath, size in (extra_py_files or {}).items():
         (pkg_dir / relpath).write_bytes(b"x" * size)
         rows.append((f"{pkg}/{relpath}", "", str(size)))
-    _write_record(dist_info, rows)
+    if not omit_record:
+        _write_record(dist_info, rows)
 
     return tmp_path
 
@@ -182,6 +186,30 @@ def test_nonempty_init_rejected(tmp_path, monkeypatch):
     _patch_distributions(monkeypatch, path)
 
     with pytest.raises(CourtLoaderError, match="__init__.py"):
+        load_court("default", _registry())
+
+
+def test_missing_record_with_python_module_fails_closed(tmp_path, monkeypatch):
+    path = _build_court_dist(
+        tmp_path,
+        court_yml=_HAPPY_COURT_YML,
+        extra_py_files={"evil.py": 9},
+        omit_record=True,
+    )
+    _patch_distributions(monkeypatch, path)
+
+    with pytest.raises(CourtLoaderError, match="RECORD"):
+        load_court("default", _registry())
+
+
+def test_missing_record_with_no_extra_files_still_fails_closed(tmp_path, monkeypatch):
+    """Unverifiable is not the same as compliant: a distribution with no
+    RECORD is rejected even when nothing on disk looks suspicious, since
+    there is no way to confirm it doesn't ship other modules."""
+    path = _build_court_dist(tmp_path, court_yml=_HAPPY_COURT_YML, omit_record=True)
+    _patch_distributions(monkeypatch, path)
+
+    with pytest.raises(CourtLoaderError, match="RECORD"):
         load_court("default", _registry())
 
 

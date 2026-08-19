@@ -25,6 +25,12 @@ named in the error. This check only runs for distributions that declare a
 court entry point -- unrelated installed packages (fastapi, pydantic, ...)
 are not scanned.
 
+Fail-closed on an unreadable file list: `Distribution.files` is `None`
+(not `[]`) when the distribution has no `RECORD` (or equivalent) to read --
+that means "unverifiable", not "zero files", and a court distribution with
+no way to enumerate its files is rejected outright rather than treated as
+compliant.
+
 `load_court(name, registry)` finds the document whose `name:` matches (error
 lists the available names otherwise), then validates every node against a
 `Registry` of already-loaded experts/judges: the plugin name must resolve,
@@ -119,7 +125,12 @@ def _distributions() -> Iterable[Distribution]:
 
 
 def _check_data_only(dist: Distribution) -> None:
-    for f in dist.files or []:
+    if dist.files is None:
+        raise CourtLoaderError(
+            f"{dist.name}: cannot verify data-only court wheel: "
+            "no file list (RECORD) in metadata"
+        )
+    for f in dist.files:
         if f.suffix != ".py":
             continue
         if f.name == "__init__.py" and f.size == 0:
