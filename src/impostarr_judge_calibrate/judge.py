@@ -31,7 +31,7 @@ import logging
 import math
 from collections.abc import Sequence
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from impostarr.dag import CandidateScore, NodeReport
 from impostarr.plugins import ChildHandle, JudgeContext, JudgePlugin
@@ -42,8 +42,22 @@ _EPS = 0.02
 
 
 class CalibrateConfig(BaseModel):
-    scale: float = 1.0
-    shift: float = 0.0
+    scale: float = Field(
+        default=1.0,
+        description=(
+            "Multiplier applied to the child's confidence in log-odds space "
+            "before mapping back through the logistic function. 1.0 is "
+            "identity (no stretch)."
+        ),
+    )
+    shift: float = Field(
+        default=0.0,
+        description=(
+            "Additive offset applied to the child's confidence in log-odds "
+            "space before mapping back through the logistic function. 0.0 "
+            "is identity (no shift)."
+        ),
+    )
 
 
 def _calibrate(confidence: float, scale: float, shift: float) -> float:

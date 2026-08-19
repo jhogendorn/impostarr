@@ -16,12 +16,13 @@ behaviour at the court-document level rather than baking it into the
 plugin's Python default. `outlier_high`/`outlier_low`/`outlier_min_agreeing`
 keep today's `ScoringConfig` numeric defaults (0.8/0.2/2).
 
-Pooling, dedupe, claimed-evidence propagation, and the abstain/error/no-op
-rules are the same shape as `impostarr_judge_linear` (see that package's
-docstring) -- duplicated here rather than shared, per the spec's "one
-algorithm per judge, self-contained package" rule. Unlike `linear`, there is
-no per-child weighting; every `ok` child contributes at weight 1.0 (the
-brief's config list for this judge has no `weights` field).
+Pooling, per-child dedupe (`impostarr.dag.dedupe_candidates()`), and the
+abstain/error/no-op rules are the same shape as `impostarr_judge_linear`
+(see that package's docstring). Unlike `linear`, there is no per-child
+weighting; every `ok` child contributes at weight 1.0 -- `linear` is the
+weighted judge (config: `weights`), this one deliberately has no equivalent
+knob, mirroring the original `_fuse`'s logodds branch, which never took a
+per-plugin weight either (only its linear branch did).
 
 Outlier exclusions are recorded as an evidence annotation on the affected
 key's own `CandidateScore` (`evidence["outliers_excluded"]`), replacing the
@@ -38,38 +39,44 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from impostarr.candidates import candidate_key
-from impostarr.dag import CandidateScore, NodeReport
+from impostarr.dag import CandidateScore, NodeReport, dedupe_candidates
 from impostarr.plugins import ChildHandle, JudgeContext, JudgePlugin
 
 logger = logging.getLogger(__name__)
 
 
 class LogoddsConfig(BaseModel):
-    eps: float = 0.02
-    reject_outliers: bool = False
-    outlier_high: float = 0.8
-    outlier_low: float = 0.2
-    outlier_min_agreeing: int = 2
-
-
-def _dedupe_report(report: NodeReport) -> dict[Any, tuple[CandidateScore, bool]]:
-    """key -> (max-confidence CandidateScore for that key, OR'd claimed flag)."""
-    per_key: dict[Any, tuple[CandidateScore, bool]] = {}
-    for cand in report.candidates:
-        key = candidate_key(cand.key)
-        claimed = cand.evidence.get("claimed") is True
-        existing = per_key.get(key)
-        if existing is None:
-            per_key[key] = (cand, claimed)
-            continue
-        best_cand, best_claimed = existing
-        if cand.confidence > best_cand.confidence:
-            best_cand = cand
-        per_key[key] = (best_cand, best_claimed or claimed)
-    return per_key
+    eps: float = Field(
+        default=0.02,
+        description=(
+            "Clamp bound for the logit transform: confidences are clamped to "
+            "[eps, 1-eps] before pooling, since logit(0)/logit(1) are "
+            "+-infinity."
+        ),
+    )
+    reject_outliers: bool = Field(
+        default=False,
+        description=(
+            "If True, a candidate with >= outlier_min_agreeing children at "
+            ">= outlier_high and every other child at <= outlier_low "
+            "excludes those low reporters from the pool entirely instead of "
+            "down-weighting them."
+        ),
+    )
+    outlier_high: float = Field(
+        default=0.8,
+        description="Confidence threshold a child must meet to count toward outlier_min_agreeing.",
+    )
+    outlier_low: float = Field(
+        default=0.2,
+        description="Confidence threshold every non-agreeing child must be at or below to be excluded.",
+    )
+    outlier_min_agreeing: int = Field(
+        default=2,
+        description="How many children must agree at outlier_high to trigger rejection.",
+    )
 
 
 def _fuse(reports: list[tuple[str, float]], eps: float) -> float:
@@ -135,7 +142,7 @@ class LogoddsJudge(JudgePlugin):
             pooled: dict[Any, list] = {}
             for handle, report in ok_pairs:
                 identity = handle.label if handle.label is not None else handle.plugin
-                for key, (cand, claimed) in _dedupe_report(report).items():
+                for key, (cand, claimed) in dedupe_candidates(report).items():
                     acc = pooled.setdefault(key, [[], cand.key, False])
                     acc[0].append((identity, cand.confidence))
                     acc[2] = acc[2] or claimed

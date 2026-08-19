@@ -14,10 +14,9 @@ dropped, in which case the report is `"ok"` with an empty `candidates` list
 -- distinct from "could not measure anything" (`abstain`), which is reserved
 for zero `ok` children.
 
-Pooling, dedupe, claimed-evidence propagation, and the abstain/error/no-op
-rules are the same shape as `impostarr_judge_linear` (see that package's
-docstring) -- duplicated here rather than shared, per the spec's "one
-algorithm per judge, self-contained package" rule.
+Pooling, per-child dedupe (`impostarr.dag.dedupe_candidates()`), and the
+abstain/error/no-op rules are the same shape as `impostarr_judge_linear`
+(see that package's docstring).
 """
 
 from __future__ import annotations
@@ -29,32 +28,23 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from impostarr.candidates import candidate_key
-from impostarr.dag import CandidateScore, NodeReport
+from impostarr.dag import CandidateScore, NodeReport, dedupe_candidates
 from impostarr.plugins import ChildHandle, JudgeContext, JudgePlugin
 
 logger = logging.getLogger(__name__)
 
 
 class ConsensusConfig(BaseModel):
-    quorum: float = Field(default=0.5, ge=0.0, le=1.0)
-
-
-def _dedupe_report(report: NodeReport) -> dict[Any, tuple[CandidateScore, bool]]:
-    """key -> (max-confidence CandidateScore for that key, OR'd claimed flag)."""
-    per_key: dict[Any, tuple[CandidateScore, bool]] = {}
-    for cand in report.candidates:
-        key = candidate_key(cand.key)
-        claimed = cand.evidence.get("claimed") is True
-        existing = per_key.get(key)
-        if existing is None:
-            per_key[key] = (cand, claimed)
-            continue
-        best_cand, best_claimed = existing
-        if cand.confidence > best_cand.confidence:
-            best_cand = cand
-        per_key[key] = (best_cand, best_claimed or claimed)
-    return per_key
+    quorum: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Minimum fraction of ok children that must report a candidate "
+            "key for it to survive; below this, the key is dropped entirely "
+            "(not down-weighted)."
+        ),
+    )
 
 
 class ConsensusJudge(JudgePlugin):
@@ -87,7 +77,7 @@ class ConsensusJudge(JudgePlugin):
             # key -> (list of confidences, representative NormalizedCandidate, claimed)
             pooled: dict[Any, list] = {}
             for report in ok_reports:
-                for key, (cand, claimed) in _dedupe_report(report).items():
+                for key, (cand, claimed) in dedupe_candidates(report).items():
                     acc = pooled.setdefault(key, [[], cand.key, False])
                     acc[0].append(cand.confidence)
                     acc[2] = acc[2] or claimed

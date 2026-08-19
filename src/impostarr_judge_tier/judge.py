@@ -39,7 +39,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from impostarr.dag import NodeReport
 from impostarr.plugins import ChildHandle, JudgeContext, JudgePlugin
@@ -48,11 +48,25 @@ logger = logging.getLogger(__name__)
 
 
 class SatisfiedWhen(BaseModel):
-    claimed: float
+    claimed: float = Field(
+        description=(
+            "Stop-hearing threshold for the running fused report's "
+            "claimed-key confidence -- the max confidence among the fused "
+            "candidates whose evidence carries claimed=True. Once that "
+            "confidence meets or exceeds this value, tiering stops and "
+            "later children are left unheard."
+        )
+    )
 
 
 class TierConfig(BaseModel):
-    fuse_with: str = "logodds"
+    fuse_with: str = Field(
+        default="logodds",
+        description=(
+            "Name of the registered judge convened, via ctx.resolve_judge, "
+            "to fuse everything heard so far after each child."
+        ),
+    )
     satisfied_when: SatisfiedWhen
 
 

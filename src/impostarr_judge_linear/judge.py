@@ -11,8 +11,9 @@ across ALL children given (`pure = True`: the executor verifies every child
 handle got `evaluate()`d). `abstain`/`error` children are excluded from the
 pool but preserved in `children`; zero `ok` children -> `abstain`. Within one
 child's own report, two candidates that normalize to the same key are
-deduped to that child's max confidence for that key (mirrors `aggregate()`'s
-`per_plugin.setdefault` dedupe) rather than being pooled twice.
+deduped to that child's max confidence for that key via
+`impostarr.dag.dedupe_candidates()` (contract-level helper, not
+judge-specific -- see its docstring) rather than being pooled twice.
 
 Weights: `LinearConfig.weights` maps a child's identity -- its `label` if
 set, else its `plugin` name -- to a weight (default 1.0 for any identity not
@@ -38,32 +39,21 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from impostarr.candidates import candidate_key
-from impostarr.dag import CandidateScore, NodeReport
+from impostarr.dag import CandidateScore, NodeReport, dedupe_candidates
 from impostarr.plugins import ChildHandle, JudgeContext, JudgePlugin
 
 logger = logging.getLogger(__name__)
 
 
 class LinearConfig(BaseModel):
-    weights: dict[str, float] = Field(default_factory=dict)
-
-
-def _dedupe_report(report: NodeReport) -> dict[Any, tuple[CandidateScore, bool]]:
-    """key -> (max-confidence CandidateScore for that key, OR'd claimed flag)."""
-    per_key: dict[Any, tuple[CandidateScore, bool]] = {}
-    for cand in report.candidates:
-        key = candidate_key(cand.key)
-        claimed = cand.evidence.get("claimed") is True
-        existing = per_key.get(key)
-        if existing is None:
-            per_key[key] = (cand, claimed)
-            continue
-        best_cand, best_claimed = existing
-        if cand.confidence > best_cand.confidence:
-            best_cand = cand
-        per_key[key] = (best_cand, best_claimed or claimed)
-    return per_key
+    weights: dict[str, float] = Field(
+        default_factory=dict,
+        description=(
+            "Per-child weight, keyed by the child's label (falling back to "
+            "its plugin name when unlabeled). Any identity not present here "
+            "defaults to weight 1.0."
+        ),
+    )
 
 
 class LinearJudge(JudgePlugin):
@@ -100,7 +90,7 @@ class LinearJudge(JudgePlugin):
             for handle, report in ok_pairs:
                 identity = handle.label if handle.label is not None else handle.plugin
                 weight = config.weights.get(identity, 1.0)
-                for key, (cand, claimed) in _dedupe_report(report).items():
+                for key, (cand, claimed) in dedupe_candidates(report).items():
                     acc = pooled.setdefault(key, [0.0, 0.0, cand.key, False])
                     acc[0] += weight * cand.confidence
                     acc[1] += weight
