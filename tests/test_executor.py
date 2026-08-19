@@ -259,7 +259,7 @@ async def test_expert_leaf_normalizes_and_flags_claimed(session_factory):
 
     assert report.status == "ok"
     assert report.node_path == "court[0]"
-    assert report.parent_path is None
+    assert not hasattr(report, "parent_path")  # persistence-only; not a NodeReport field
     assert len(report.candidates) == 1
     cand = report.candidates[0]
     assert cand.confidence == 0.77
@@ -293,6 +293,38 @@ async def test_expert_leaf_claimed_key_rule_derives_zero_when_no_match(session_f
     assert derived.evidence.get("claimed") is True
 
 
+# -- regression: no phantom attributes; report round-trips losslessly -----
+
+
+async def test_stamped_report_round_trips_losslessly(session_factory):
+    """`NodeReport` declares no `parent_path` field -- parent linkage is
+    persistence-only (see the executor module docstring). Pinning that a
+    stamped report's `model_dump()` round-trips through
+    `model_validate()` with an identical dump proves the executor never
+    smuggles an undeclared attribute (`parent_path` or otherwise) into the
+    tree via `model_copy(update=...)`, at any depth."""
+    from impostarr.dag.document import CourtDocument
+    from impostarr.dag.report import NodeReport
+
+    job_id = make_job(session_factory)
+    doc = CourtDocument(
+        name="test",
+        root=_node(
+            "court[0]", "judge", "gather-two",
+            hears=[
+                _node("court[0].hears[0]", "expert", "fake-expert", config={"label": "c0"}),
+                _node("court[0].hears[1]", "expert", "fake-expert", config={"label": "c1"}),
+            ],
+        ),
+    )
+    registry = _registry({"gather-two": GatherJudge()})
+    report = await run_court(doc, registry, make_job_ctx(job_id), session_factory)
+
+    dumped = report.model_dump(mode="json")
+    round_tripped = NodeReport.model_validate(dumped)
+    assert round_tripped.model_dump(mode="json") == dumped
+
+
 # -- behaviour 3: caching --------------------------------------------------
 
 
@@ -312,6 +344,38 @@ async def test_expert_result_cached_across_runs(session_factory):
     assert CALL_LOG.count("cacheme") == 1  # identify() only ran once
     assert report1.status == report2.status == "ok"
     assert report1.candidates[0].confidence == report2.candidates[0].confidence
+
+
+async def test_expert_result_cached_candidates_match_exactly(session_factory):
+    """A cache hit reconstructs the raw `PluginResult` and re-derives
+    `CandidateScore`s from it (normalize() + the claimed-key rule run fresh
+    every time, see the module docstring) -- this pins that the *whole*
+    per-candidate shape survives a cache hit unchanged, not just status and
+    the first candidate's confidence: confidence, `derived`,
+    `evidence["claimed"]`, and `key` for every candidate, including the
+    executor-derived claimed-key one."""
+    from impostarr.dag.document import CourtDocument
+
+    job_id = make_job(session_factory)
+    doc = CourtDocument(
+        name="test",
+        root=_node(
+            "court[0]", "expert", "fake-expert",
+            config={"label": "cache-candidates", "confidence": 0.63, "normalizes_to_claimed": False},
+        ),
+    )
+    ctx = make_job_ctx(job_id)
+
+    report1 = await run_court(doc, _registry({}), ctx, session_factory)
+    report2 = await run_court(doc, _registry({}), ctx, session_factory)
+
+    assert CALL_LOG.count("cache-candidates") == 1  # identify() only ran once
+    assert len(report1.candidates) == len(report2.candidates) == 2
+    for c1, c2 in zip(report1.candidates, report2.candidates, strict=True):
+        assert c1.confidence == c2.confidence
+        assert c1.derived == c2.derived
+        assert c1.evidence.get("claimed") == c2.evidence.get("claimed")
+        assert c1.key == c2.key
 
 
 async def test_expert_result_not_cached_when_config_differs(session_factory):

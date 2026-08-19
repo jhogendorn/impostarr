@@ -86,12 +86,26 @@ filler, not a second cache dimension.
 (`dag/report.py`'s documented placeholder); this module stamps the
 document-derived positional path (`CourtNode.node_path`, already computed
 by `dag/document.py` at parse time -- purely structural, independent of
-`label`) and the parent's path onto whatever report it obtains -- for a
-leaf, the report this module built itself; for a judge, whatever `weigh()`
-returned (replaced with an error report first, if a purity violation was
-caught) -- immediately before persisting/returning it. Reports already
-embedded in a parent's `children` list were stamped by this same step when
-THEY were evaluated, so nesting a report doesn't touch it again.
+`label`) onto whatever report it obtains -- for a leaf, the report this
+module built itself; for a judge, whatever `weigh()` returned (replaced with
+an error report first, if a purity violation was caught) -- immediately
+before persisting/returning it. Reports already embedded in a parent's
+`children` list were stamped by this same step when THEY were evaluated, so
+nesting a report doesn't touch it again.
+
+**`parent_path` is persistence-only, deliberately not a `NodeReport` field.**
+`NodeReport` has no `parent_path` attribute (`dag/report.py`'s contract is
+`node_path`/`label`/`plugin`/`kind`/`status`/`candidates`/`reason`/
+`children`/`stats`, nothing more) -- the in-memory tree already encodes
+parentage structurally via `children` nesting, so a per-node parent pointer
+on the object would be redundant, undeclared data that pydantic would
+silently drop from `model_dump()`/round-trips while risking disagreement
+with the tree it's supposedly describing. The `parent_path` this module
+computes at each level is threaded straight into `_persist()`'s local
+parameter and lands only in the `plugin_results.parent_path` DB column;
+Task 10's report-tree serialization must derive parent linkage from DB rows
+(via `parent_path`) or from tree nesting (via `children`), never by reading
+it off a `NodeReport` in memory.
 
 **Concurrency.** Whether a judge's own children evaluate concurrently or
 strictly in order is a property of the PARENT judge node (`order_sensitive`,
@@ -125,11 +139,11 @@ also (unusually) `order_sensitive` and lies about hearing everyone.
 document's full static node tree (independent of what actually got
 evaluated -- an unreached judge's un-evaluated children are still real
 document nodes) and, for every node_path with no recorded report, persists
-and returns a `status="skipped"` report with that node's own `node_path`/
-`parent_path` stamped -- "the paid tier never ran" is itself evidence-tree
-information, per the spec. Judges cannot self-report `skipped`
-(`NodeReport`'s validator already forbids it); only this sweep constructs
-one.
+and returns a `status="skipped"` report with that node's own `node_path`
+set (`parent_path` -- persistence-only, see above -- lands on the DB row) --
+"the paid tier never ran" is itself evidence-tree information, per the
+spec. Judges cannot self-report `skipped` (`NodeReport`'s validator already
+forbids it); only this sweep constructs one.
 
 **Timing.** `stats.duration_s` is stamped by this module on every node it
 evaluates (expert or judge), measuring exactly the wall time that node's own
@@ -329,7 +343,6 @@ class _Executor:
         stamped = report.model_copy(
             update={
                 "node_path": node.node_path,
-                "parent_path": parent_path,
                 "stats": report.stats.model_copy(update={"duration_s": duration}),
             }
         )
