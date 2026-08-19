@@ -42,12 +42,23 @@ Rules:
   switch and is forbidden — those are two judges). Config MAY reference
   another plugin by name (e.g. `tier`'s `fuse_with: logodds`): that is
   composition, the same relationship `hears:` expresses, not an embedded
-  alternative algorithm.
-- **Plugin metadata is class attributes** on the base classes in
-  `impostarr/plugins/base.py`: `JudgePlugin.pure: ClassVar[bool]` and
+  alternative algorithm. Composition is realized through a `JudgeContext`
+  passed to `weigh(children, config, ctx)`: `ctx.resolve_judge(name)`
+  returns the referenced judge instance, and `ctx.handle_for(report)` wraps
+  an already-evaluated report as a `ChildHandle` so one judge can convene
+  another over reports it has heard. The executor constructs the context;
+  judges never touch the registry directly.
+- **Plugin metadata is class attributes** on the contract base classes:
+  `JudgePlugin.pure: ClassVar[bool]` and
   `JudgePlugin.order_sensitive: ClassVar[bool]` (plus name/version as
   today). Not entry-point extras, not manifest fields — one place,
-  importable, type-checked.
+  importable, type-checked. The judge contract lives in
+  `impostarr/plugins/judge.py`, a sibling of `base.py` (expert contract) —
+  one module per taxonomy kind. The normalized-candidate types live in the
+  leaf module `impostarr/candidates.py` (pydantic/stdlib only; `normalize.py`
+  re-exports them) so `dag/report.py` never transitively imports the plugin
+  contract modules — this is what keeps the contract importable in every
+  import order without cycles.
 - Transcriber backends (`impostarr.transcribers`) are unchanged: extraction
   infrastructure, not court nodes.
 - "DAG" remains the correct term for the structure in architecture docs;
@@ -252,11 +263,20 @@ outlier rejection over all three experts, no tiers.
 
 Breaking config change, pre-1.0, no compatibility shim:
 
-- `plugins:` and `scoring:` (fusion/outlier fields) are replaced by two
-  sections: `court: <name>` (default: `default`) selecting the court, and
+- `plugins:` and `scoring:` (fusion/outlier fields) are replaced by three
+  sections: `court: <name>` (default: `default`) selecting the court;
   `extensions: {sources: [...]}` replacing `plugins.sources` as the
   boot-time pip-install list for expert/judge/court wheels (same overlay
-  venv mechanism in `main.py`).
+  venv mechanism in `main.py`); and `experts: {<name>: {<options>}}` —
+  operator-local per-expert options (endpoints, credentials, model
+  choices: deployment infrastructure that a shareable court must never
+  carry).
+- **Config merge rule.** An expert node's effective config = the court
+  node's `config:` (behavioural intent, shareable) overlaid by the
+  operator's `experts.<name>` options (deployment infra) — **operator
+  wins on conflict**. The merge happens in the court-loading path before
+  config-model validation, so a court that works unconfigured also works
+  configured, and validation errors always describe the effective config.
 - **Secrets never live in court documents** — courts are shareable.
   Provider credentials (LLM API keys, OpenSubtitles) stay in `impostarr.yml`
   / env; an expert's `config:` in a court names a provider, and the
@@ -277,9 +297,16 @@ Breaking config change, pre-1.0, no compatibility shim:
   rows, which record a decision not to execute. The ruling's derived `ScoreSheet` persists
   on the verdict as today.
 - **API shape**: the job-detail response keeps flat `plugin_results` rows
-  (now carrying node identity) and adds the assembled report tree for the
-  inspect panel's evidence view; `web/src/api/types.ts` updates alongside,
-  per convention.
+  (now carrying node identity) and adds the report tree for the inspect
+  panel's evidence view. **The tree's source is `verdict.ruling`** — the
+  serialized `NodeReport` snapshot persisted with the verdict — not a
+  reconstruction from `plugin_results` rows: rows are append-only across
+  reruns with no run identifier, so row-based reconstruction is ambiguous
+  by design. Rows serve telemetry, cost queries, and superseded-run
+  history; the ruling column is the authoritative "tree behind this
+  verdict". (Size note: the snapshot scales with court width/depth and
+  evidence payloads; acceptable now, revisit if evidence_quotes grow it
+  materially.) `web/src/api/types.ts` updates alongside, per convention.
 - The LLM prompt/schema redesign (former backlog item 1) is implemented as
   part of rebuilding `subs-llm`/`transcript-llm` against the NodeReport
   contract, not as a separate pass. **`docs/BACKLOG.md` item 1 is normative

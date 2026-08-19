@@ -284,7 +284,7 @@ test: a court doc containing an `api_key` field fails validation).
 ### Task 12: API report tree
 
 **Files:**
-- Modify: `src/impostarr/api/routes.py` (job detail: add `report_tree`, assembled from `plugin_results` rows via `node_path`/`parent_path`; flat `plugin_results` list stays, now including node fields), `web/src/api/types.ts` (mirror by hand, per convention)
+- Modify: `src/impostarr/api/routes.py` (job detail: add `report_tree` sourced from `verdict.ruling` — the canonical serialized NodeReport snapshot; do NOT reconstruct from `plugin_results` rows, which are append-only across reruns with no run id; flat `plugin_results` list stays, now including node fields), `web/src/api/types.ts` (mirror by hand, per convention)
 - Test: `tests/test_api.py`
 
 - [ ] Step 1: Failing test: job-detail response contains the tree with statuses (including a `skipped` node) and stats fields.

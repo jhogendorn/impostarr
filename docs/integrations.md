@@ -61,6 +61,47 @@ this file as the record so it isn't rediscovered painfully.
 - An account's username/password is **not** an API key; the REST API also
   needs an app-level consumer key registered separately.
 
+## Bazarr
+
+Investigated live (v1.5.6, the `arr` namespace's main instance, 2026-08-19)
+as a candidate reference-subtitle meta-provider. **Verdict: not viable** for
+fetching subtitles for an arbitrary episode; two structural blockers,
+confirmed by reading the running instance's source, not just its docs:
+
+- **No endpoint returns subtitle content.** `GET /api/providers/episodes`
+  (manual search) returns picker metadata only — score, provider, matches,
+  and a *pickled* subliminal `Subtitle` object; the provider's subtitle body
+  is fetched only inside `POST` (manual download), which writes the file
+  into the media library. There is no read-only content path.
+- **Episodes without a media file do not exist to Bazarr.** Search
+  hard-gates on `os.path.exists(episodePath)` and keys the provider query
+  off hashing/scanning the actual file; the DB only holds episodes with
+  files. Reference subs for a fileless episode are structurally impossible.
+
+What it IS good for: **sidecar inventory**. `GET /api/episodes?seriesid[]=N`
+lists every episode's existing subtitle tracks — embedded tracks have
+`path: null`, sidecar files carry absolute path + `file_size` + language +
+`hi` flag — a clean substitute for walking the library filesystem, provided
+Impostarr's mount root matches Bazarr's (`/data` there; path-mapping
+otherwise).
+
+Mechanics, verified live: auth via `X-API-KEY` header or `?apikey=` query
+(401 otherwise); swagger at `/api/swagger.json` (UI at `/api/`;
+`/api/openapi.json` falls through to the SPA); pagination via
+`start`/`length` with `length=-1` returning everything; Bazarr does not
+rate-limit API consumers (its throttles protect outbound providers).
+Deployment note: this homelab runs three instances (`bazarr`, `bazarr-4k`,
+`bazarr-anime`), each paired to its own Sonarr; only 3 of the ~40 providers
+are enabled in config (`opensubtitlescom`, `podnapisi`, `gestdown`) — the
+~40 is library capability, not deployed reality. Caveat on the one gap: no
+manual search returned a positive candidate during the investigation (this
+instance's `podnapisi` egress has been failing for a week), so the search
+response schema is confirmed from source, not from a live hit.
+
+Consequence: per-provider integrations (tvsubtitles.net, addic7ed, subdl)
+are back on the table (`docs/BACKLOG.md` item 7), and the sidecar-inventory
+read is the one Bazarr integration worth building.
+
 ## LLM providers
 
 - No provider exposes remaining credit/balance via API. Spend must be metered

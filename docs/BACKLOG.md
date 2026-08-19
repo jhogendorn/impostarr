@@ -106,6 +106,13 @@ outlier at 0.00 — the case that motivated the current heuristics.
   Extraction stages get the same. Reruns already append superseding rows, so
   cost/time per show or per period becomes a query.
 - Aggregates endpoint (per provider, per series, per day).
+- **Re-home execution budgets.** The pre-court `PluginConfig.daily_budget`
+  (per-plugin daily execution cap) was dropped in the court migration —
+  verified unused in the live config at the time. Its replacement belongs
+  here: operator-level budgets (count- and/or cost-based) configured in
+  `impostarr.yml` — never in shareable court documents — and enforced at
+  the executor's expert boundary (synthesized `abstain` when exhausted,
+  matching the old semantics).
 - Feeds ETA estimation for the Active strip, and eventually the shared-DB
   "estimation quantum" in `docs/ROADMAP.md`.
 
@@ -140,19 +147,27 @@ applies it when the delay elapses unless a human intervenes.
   episode, language), independent of job/DB rows, so deleting job data never
   re-spends quota. Add **negative-result caching** (searched, found nothing)
   with a TTL.
-- **More subtitle providers.** Primary investigation: use **Bazarr as a
-  meta-provider** — it already fans out to ~40 providers with credentials,
-  quotas and anti-captcha handled, and manages the same Sonarr library.
-  Determine whether its API can fetch subtitles for an arbitrary episode
-  without attaching them to a file; if so it likely replaces per-provider
-  integration wholesale. Otherwise integrate tvsubtitles.net, addic7ed.com,
-  subdl.com alongside OpenSubtitles.
-  Also evaluate Bazarr's existing **sidecar `.srt` files on disk** — zero API
-  cost, but note the independence caveat: a sidecar was fetched for *that
-  file* based on its claimed identity, so it is weak evidence for confirming
-  the same episode and strong evidence only for cross-episode comparison.
+- **More subtitle providers.** The Bazarr-as-meta-provider investigation is
+  **resolved: not viable** (no content-return endpoint; episodes without
+  files don't exist to it — see `docs/integrations.md` § Bazarr). So:
+  integrate tvsubtitles.net, addic7ed.com, subdl.com alongside
+  OpenSubtitles, and build the one Bazarr read that is worth having —
+  **sidecar inventory** via `GET /api/episodes` (existing on-disk `.srt`
+  paths per episode; zero API cost). Independence caveat on sidecars stands:
+  a sidecar was fetched for *that file* based on its claimed identity, so it
+  is weak evidence for confirming the same episode and strong evidence only
+  for cross-episode comparison.
 
 ## 8. UI: icon actions and bulk column design
+
+**Partially shipped** (merge af405bc): ActionBar icons, icon-only row
+actions and bulk bar for Reidentify / Mark Correct / Trash and Regrab /
+Ignore Mismatch, with the aria-label/tooltip/focus-ring triad; lucide-react
+installed ("zzz" rendered as the `Moon` glyph — lucide has no literal zzz).
+**Remaining:** Dismiss and Apply Remap in table rows/bulk bar — blocked on
+widening the queue-list payload (`JobSummary` lacks `proposed_action`,
+`candidates`, `episode_labels`; they're JobDetail-only), i.e. the Content
+Identity column decision below. The countdown/Now column still needs item 6.
 
 One icon per action, used both as icon-only buttons in the queue table and
 alongside text labels in the inspect panel's action bar, colour-matched:
