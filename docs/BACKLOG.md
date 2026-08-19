@@ -106,6 +106,13 @@ outlier at 0.00 — the case that motivated the current heuristics.
   Extraction stages get the same. Reruns already append superseding rows, so
   cost/time per show or per period becomes a query.
 - Aggregates endpoint (per provider, per series, per day).
+- **Re-home execution budgets.** The pre-court `PluginConfig.daily_budget`
+  (per-plugin daily execution cap) was dropped in the court migration —
+  verified unused in the live config at the time. Its replacement belongs
+  here: operator-level budgets (count- and/or cost-based) configured in
+  `impostarr.yml` — never in shareable court documents — and enforced at
+  the executor's expert boundary (synthesized `abstain` when exhausted,
+  matching the old semantics).
 - Feeds ETA estimation for the Active strip, and eventually the shared-DB
   "estimation quantum" in `docs/ROADMAP.md`.
 
