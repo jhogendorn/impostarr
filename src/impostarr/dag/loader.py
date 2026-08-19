@@ -14,15 +14,24 @@ the filename), resolved through the owning `Distribution`'s `files`/
 `impostarr.dag.document.parse_court_document`. Python in the wheel never
 executes as a result of loading a court.
 
-Data-only enforcement: for any distribution that declares an
-`impostarr.courts` entry point, every `__init__.py` (any depth) must be 0
-bytes -- decided by `RECORD`'s recorded byte size being exactly `0` (not by
-parsing/stripping the file's text; a package that wants to pass this check
-ships a genuinely empty file, which is what `impostarr_court_default` does)
--- and no other `.py` file may exist at all. Any violation fails the whole
-distribution with the offending filename named in the error. This check
-only runs for distributions that declare a court entry point -- unrelated
-installed packages (fastapi, pydantic, ...) are not scanned.
+Data-only enforcement: for the top-level package backing an
+`impostarr.courts` entry point's module (`ep.module.split(".")[0]`), every
+`__init__.py` (any depth) must be 0 bytes -- decided by `RECORD`'s recorded
+byte size being exactly `0` (not by parsing/stripping the file's text; a
+package that wants to pass this check ships a genuinely empty file, which
+is what `impostarr_court_default` does) -- and no other `.py` file may
+exist at all. Any violation fails that entry point's court with the
+offending filename named in the error. The scan is scoped to the entry
+point's own top-level package, not the whole distribution: this repo ships
+`impostarr_court_default` inside the SAME distribution as core `impostarr`
+code and every other in-repo expert/judge package (one wheel, per
+`pyproject.toml`'s `[tool.hatch.build.targets.wheel]`), so a
+whole-distribution scan would reject the in-repo default court over code
+it has nothing to do with. Scoping by top-level package preserves the
+actual property this check protects -- the court's own package contributes
+no code -- and is equivalent to a whole-distribution scan for the common
+external-court-wheel case, where the distribution IS that one package.
+Unrelated installed packages (fastapi, pydantic, ...) are never scanned.
 
 **RECORD-only blind spot (reviewer-verified live against this repo's own
 `uv sync` venv).** `_check_data_only`'s scan trusts `RECORD`'s own
@@ -187,13 +196,16 @@ def _distributions() -> Iterable[Distribution]:
     return importlib_metadata.distributions()
 
 
-def _check_data_only(dist: Distribution) -> None:
+def _check_data_only(dist: Distribution, ep_module: str) -> None:
     if dist.files is None:
         raise CourtLoaderError(
             f"{dist.name}: cannot verify data-only court wheel: "
             "no file list (RECORD) in metadata"
         )
+    top = ep_module.split(".")[0]
     for f in dist.files:
+        if f.parts[0] != top:
+            continue
         if f.suffix != ".py":
             continue
         if f.name == "__init__.py" and f.size == 0:
@@ -335,14 +347,17 @@ def _discover_documents() -> list[tuple[str, CourtDocument]]:
         eps = [ep for ep in dist.entry_points if ep.group == COURT_ENTRY_POINT_GROUP]
         if not eps:
             continue
-        try:
-            _check_data_only(dist)
-        except CourtDocumentError:
-            logger.exception(
-                "court distribution %r failed the data-only check; skipping", dist.name
-            )
-            continue
         for ep in eps:
+            try:
+                _check_data_only(dist, ep.module)
+            except CourtDocumentError:
+                logger.exception(
+                    "court distribution %r entry point %r failed the data-only "
+                    "check; skipping",
+                    dist.name,
+                    ep.name,
+                )
+                continue
             try:
                 text = _read_court_text(dist, ep.module, ep.attr)
                 doc = parse_court_document(text)
