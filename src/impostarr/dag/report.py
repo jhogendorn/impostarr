@@ -34,7 +34,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from ..normalize import NormalizedCandidate
+from ..candidates import NormalizedCandidate
 
 NodeStatus = Literal["ok", "abstain", "error", "skipped"]
 

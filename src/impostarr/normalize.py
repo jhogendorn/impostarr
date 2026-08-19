@@ -26,38 +26,27 @@ Mapping rules (spec "Plugin contract" / "Core normalizes..."):
   episode id; the result is the union of the resolved ids. If any number
   fails to resolve, the whole candidate is `Unnormalizable` (never a partial
   match).
+
+The candidate models (`InSeriesCandidate`, `CrossSeriesCandidate`,
+`JunkCandidate`, `NormalizedCandidate`, `Unnormalizable`, `EpisodeDict`) live
+in `impostarr.candidates`, a dependency-free leaf module, and are re-exported
+here for existing importers. They moved out so `dag/report.py` can import
+`NormalizedCandidate` without transitively importing `plugins/base.py` (this
+module's own `Candidate`/`ClaimedIdent`/`SeriesContext` import) — see
+`candidates.py`'s docstring.
 """
 
 from __future__ import annotations
 
-from typing import Any, Literal
-
-from pydantic import BaseModel
-
+from .candidates import (
+    CrossSeriesCandidate,
+    EpisodeDict,
+    InSeriesCandidate,
+    JunkCandidate,
+    NormalizedCandidate,
+    Unnormalizable,
+)
 from .plugins.base import Candidate, ClaimedIdent, SeriesContext
-
-EpisodeDict = dict[str, Any]
-
-
-class InSeriesCandidate(BaseModel):
-    kind: Literal["in_series"] = "in_series"
-    episode_ids: frozenset[int]
-
-
-class CrossSeriesCandidate(BaseModel):
-    kind: Literal["cross_series"] = "cross_series"
-    external_ids: dict[str, Any]
-
-
-class JunkCandidate(BaseModel):
-    kind: Literal["junk"] = "junk"
-
-
-NormalizedCandidate = InSeriesCandidate | CrossSeriesCandidate | JunkCandidate
-
-
-class Unnormalizable(BaseModel):
-    reason: str
 
 
 def _match_tvdb(episodes: list[EpisodeDict], season: int, epnum: int) -> int | None:
