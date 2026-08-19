@@ -90,3 +90,48 @@ that, and neither was "the files are mislabelled":
 The season should be re-run as a calibration benchmark once the prompt
 redesign lands. A correctly-labelled season should return overwhelmingly
 matched; anything still flagged is then worth a human's attention.
+
+## Post-redesign benchmark (2026-08-19, American Dad S05 re-run)
+
+First live run of the court engine + opaque-ref experts over the calibration
+season (20 jobs, rerun after deploy; whisper-subs reused its valid cache,
+both LLM experts ran fresh through the whole-series roster).
+
+**Headline: 1/20 matched, 19/20 quarantine — worse than the old engine's
+3/20, but for reasons the evidence trees make precisely legible, and the
+model is right far more often than the outcomes show.**
+
+- **Correct identifications are common but get buried.** `subs-llm`'s top
+  pick equalled the claimed episode on 8/20 jobs; `transcript-llm` on 5/20.
+  Three jobs (E16, E17, E19) had expert **consensus with the claim** and
+  still quarantined at `s_claimed` 0.62–0.76.
+- **The numbering-disagreement penalty is the dominant killer.** The 0.8×
+  penalty signature (0.9→0.72, 0.8→0.64) appears throughout — including on
+  *correct* picks, because on a numbering-confused show the model's declared
+  numbers disagree with TVDB order *by design of the confusion*. 0.72 sits
+  under the 0.8 quarantine threshold, so a penalized-but-right expert can
+  never clear it alone. Measured verdict on the backlog's "record and
+  penalise" decision: **recording is valuable, penalising is net harmful**
+  on exactly the shows this tool targets. Recommendation: penalty → 1.0
+  (record-only), revisit under calibration (backlog item 3).
+- **The whole-series roster cuts both ways.** It makes cross-season
+  misplacement detectable (the design goal), and it also lets ASR-noisy or
+  generic evidence match confidently across 405 synopses: recurring wrong
+  picks landed on S1 Pilot, S2 entries, S6 and S21 episodes. Notably two
+  different files were both asserted as S05E05 "Escape From Pearl Bailey"
+  (the shortest synopsis in the roster, 97 chars) by both LLM experts —
+  synopsis thinness correlates with wrong-pick gravity.
+- **whisper-subs contributed a formulaic mid-band** (~0.42–0.64 across ~10
+  candidates per job) — honest evidence under the rubric's terms, but it
+  dilutes the pool; this deployment still has no OpenSubtitles API key, so
+  refsubs come only from the pre-existing cache.
+- **The evidence pipeline did its job**: every one of these observations
+  came straight from `verdict.ruling` trees via the API — the per-candidate
+  quotes, penalties, and derived disputes are all auditable, which is what
+  made this diagnosis minutes rather than days.
+
+Next iterations (court-shaped, no engine rework): record-only numbering
+cross-check; consider requiring cross-expert corroboration before an alt
+key can drive quarantine (a consensus judge over the two LLM experts —
+they are not independent witnesses, see backlog item 3's correlation note);
+provision the OpenSubtitles key to sharpen whisper-subs.
