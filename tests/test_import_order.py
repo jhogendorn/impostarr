@@ -60,3 +60,18 @@ def test_dag_loader_then_plugins():
 def test_plugins_then_dag_loader():
     result = _run("import impostarr.plugins; import impostarr.dag.loader")
     assert result.returncode == 0, result.stderr
+
+
+def test_dag_executor_then_plugins():
+    """Same story as `dag/loader.py` (see its test above): `dag/executor.py`
+    is deliberately NOT re-exported from `dag/__init__.py` either, for the
+    same reason -- it reaches into `..plugins.base`/`..plugins.judge`/
+    `..plugins.loader`, the reverse of `plugins/judge.py`'s existing edge
+    into `impostarr.dag`."""
+    result = _run("import impostarr.dag.executor; import impostarr.plugins")
+    assert result.returncode == 0, result.stderr
+
+
+def test_plugins_then_dag_executor():
+    result = _run("import impostarr.plugins; import impostarr.dag.executor")
+    assert result.returncode == 0, result.stderr
