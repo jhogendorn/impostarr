@@ -288,9 +288,16 @@ Breaking config change, pre-1.0, no compatibility shim:
   rows, which record a decision not to execute. The ruling's derived `ScoreSheet` persists
   on the verdict as today.
 - **API shape**: the job-detail response keeps flat `plugin_results` rows
-  (now carrying node identity) and adds the assembled report tree for the
-  inspect panel's evidence view; `web/src/api/types.ts` updates alongside,
-  per convention.
+  (now carrying node identity) and adds the report tree for the inspect
+  panel's evidence view. **The tree's source is `verdict.ruling`** — the
+  serialized `NodeReport` snapshot persisted with the verdict — not a
+  reconstruction from `plugin_results` rows: rows are append-only across
+  reruns with no run identifier, so row-based reconstruction is ambiguous
+  by design. Rows serve telemetry, cost queries, and superseded-run
+  history; the ruling column is the authoritative "tree behind this
+  verdict". (Size note: the snapshot scales with court width/depth and
+  evidence payloads; acceptable now, revisit if evidence_quotes grow it
+  materially.) `web/src/api/types.ts` updates alongside, per convention.
 - The LLM prompt/schema redesign (former backlog item 1) is implemented as
   part of rebuilding `subs-llm`/`transcript-llm` against the NodeReport
   contract, not as a separate pass. **`docs/BACKLOG.md` item 1 is normative
