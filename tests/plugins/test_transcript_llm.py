@@ -9,7 +9,7 @@ import respx
 
 from impostarr.llm import _JSON_REMINDER, LlmProvider
 from impostarr.plugins.base import AssetBundle, ClaimedIdent, SeriesContext
-from impostarr_plugin_transcript_llm.plugin import TranscriptLlmConfig, TranscriptLlmPlugin
+from impostarr_expert_transcript_llm.plugin import TranscriptLlmConfig, TranscriptLlmPlugin
 
 BASE_URL = "https://llm.test/v1"
 

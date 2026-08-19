@@ -580,7 +580,7 @@ async def _reference_subtitles(
     """Reference-subtitle text for the three-way comparison's right column,
     sourced from whisper-subs candidates' `evidence.refsub_path` (the only
     plugin that fetches reference subs — see
-    `impostarr_plugin_whisper_subs`). Deduplicated by path (the same
+    `impostarr_expert_whisper_subs`). Deduplicated by path (the same
     reference file backs one candidate per nearby episode) and read
     best-effort — a cache eviction or path this instance doesn't have
     mounted degrades that one entry to being omitted, not a failed

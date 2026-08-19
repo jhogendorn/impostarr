@@ -246,14 +246,14 @@ Evidence records which provider actually served each result (`provider`).
 `whisper-subs`, `subs-llm`, and `transcript-llm` are themselves ordinary
 third-party-style plugins bundled with Impostarr for convenience, not
 special-cased code: each lives in its own package under `src/`
-(`src/impostarr_plugin_whisper_subs/`, `src/impostarr_plugin_subs_llm/`,
-`src/impostarr_plugin_transcript_llm/`), registers its own entry point,
+(`src/impostarr_expert_whisper_subs/`, `src/impostarr_expert_subs_llm/`,
+`src/impostarr_expert_transcript_llm/`), registers its own entry point,
 defines its own config model, and imports only from `impostarr.plugins.*`
 (plus, for the two LLM plugins, the shared `impostarr.llm` client) — mostly
 what an external plugin package looks like. Use any of the three as a
 reference implementation.
 
-Plugins are discovered via the `impostarr.identifiers` entry-point group.
+Plugins are discovered via the `impostarr.experts` entry-point group.
 Subclass `IdentifierPlugin` (`impostarr.plugins.base.IdentifierPlugin`), set
 `name`, `version`, and optionally `config_model` (a pydantic `BaseModel` —
 its fields become the `options` block in `impostarr.yml`), and implement:
@@ -275,7 +275,7 @@ plugins) — no need to write your own.
 Register the entry point in your plugin package's `pyproject.toml`:
 
 ```toml
-[project.entry-points."impostarr.identifiers"]
+[project.entry-points."impostarr.experts"]
 my-plugin = "my_package.my_plugin:MyPlugin"
 ```
 

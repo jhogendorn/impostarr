@@ -108,7 +108,7 @@ class SeriesContext(BaseModel):
 
 class IdentifierPlugin(ABC):
     """Base class for identifier plugins, discovered via the
-    `impostarr.identifiers` entry-point group.
+    `impostarr.experts` entry-point group.
 
     Constructor accepts an optional validated `config` (an instance of the
     subclass's `config_model`), stored on `self.config`. The loader

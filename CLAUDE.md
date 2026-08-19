@@ -117,9 +117,9 @@ submission, approve/reject/replace/park/rerun, trash, backfill.
 ### Plugins
 
 `whisper-subs`, `subs-llm`, `transcript-llm` live in their own packages under
-`src/impostarr_plugin_*/` and are ordinary third-party-shaped plugins — they
+`src/impostarr_expert_*/` and are ordinary third-party-shaped plugins — they
 import only from `impostarr.plugins.*` (plus `impostarr.llm`) and register via
-the `impostarr.identifiers` entry-point group in the root `pyproject.toml`.
+the `impostarr.experts` entry-point group in the root `pyproject.toml`.
 Use them as reference implementations; keep them free of private-core imports.
 Transcriber backends use the parallel `impostarr.transcribers` group with a
 factory-function convention (`plugins/transcribers.py`). The contract lives in

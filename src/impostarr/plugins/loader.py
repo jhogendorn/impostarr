@@ -1,7 +1,7 @@
 """Identifier plugin discovery/loading and the boot-time external installer.
 
 `load_plugins` discovers `IdentifierPlugin` subclasses via the
-`impostarr.identifiers` entry-point group, applies per-plugin config from
+`impostarr.experts` entry-point group, applies per-plugin config from
 `Settings.plugins.identifiers` (keyed by entry point name), and skips
 disabled plugins. When a plugin declares `config_model`, its options are
 validated into that model and passed to the constructor as `plugin_cls(config=
@@ -44,7 +44,7 @@ from .base import IdentifierPlugin
 
 logger = logging.getLogger(__name__)
 
-ENTRY_POINT_GROUP = "impostarr.identifiers"
+ENTRY_POINT_GROUP = "impostarr.experts"
 LOCK_FILENAME = "plugins.lock"
 UV_TIMEOUT_S = 300
 

@@ -11,9 +11,9 @@ from typing import Any
 from impostarr.config import PluginConfig, Settings
 from impostarr.plugins import loader
 from impostarr.plugins.loader import ENTRY_POINT_GROUP
-from impostarr_plugin_subs_llm import SubsLlmPlugin
-from impostarr_plugin_transcript_llm import TranscriptLlmPlugin
-from impostarr_plugin_whisper_subs import WhisperSubsPlugin
+from impostarr_expert_subs_llm import SubsLlmPlugin
+from impostarr_expert_transcript_llm import TranscriptLlmPlugin
+from impostarr_expert_whisper_subs import WhisperSubsPlugin
 from tests.plugins.fake_plugin import BrokenFakePlugin, FakePlugin, NoConfigFakePlugin
 
 
@@ -178,10 +178,10 @@ def test_loader_warns_on_configured_name_with_no_entry_point(monkeypatch, caplog
 
 
 def test_real_entry_points_resolve_both_bundled_plugins():
-    """Non-mocked: reads the actual `impostarr.identifiers` entry-point group
+    """Non-mocked: reads the actual `impostarr.experts` entry-point group
     as installed (editable install), confirming all bundled plugin packages
-    (`impostarr_plugin_whisper_subs`, `impostarr_plugin_subs_llm`,
-    `impostarr_plugin_transcript_llm`) register and load correctly from
+    (`impostarr_expert_whisper_subs`, `impostarr_expert_subs_llm`,
+    `impostarr_expert_transcript_llm`) register and load correctly from
     their new, standalone-package module paths."""
     eps = {ep.name: ep for ep in entry_points(group=ENTRY_POINT_GROUP)}
 

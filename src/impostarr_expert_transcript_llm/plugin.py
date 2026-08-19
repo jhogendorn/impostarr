@@ -1,6 +1,6 @@
 """`transcript-llm` identifier plugin.
 
-Sibling of `impostarr_plugin_subs_llm`: same LLM episode-identification
+Sibling of `impostarr_expert_subs_llm`: same LLM episode-identification
 contract (`{season, episodes, confidence, reasoning}` JSON), same provider-
 failover client (`impostarr.llm.LlmClient`), same claimed/derived
 candidate-building logic (`impostarr.llm.build_episode_candidates`) — but
@@ -28,7 +28,7 @@ short transcript is weak identification evidence regardless of technique.
 This package is a standalone, installable plugin — it depends on
 `impostarr` (for the `IdentifierPlugin` contract and the shared `llm`
 module) but is not part of the `impostarr` package itself, and does not
-import from `impostarr_plugin_subs_llm` (or any other plugin package):
+import from `impostarr_expert_subs_llm` (or any other plugin package):
 shared logic lives in `impostarr.llm`, not by reaching across plugins.
 """
 
