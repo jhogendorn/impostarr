@@ -3,6 +3,12 @@
 Mirrors the spec's "Plugin contract" section exactly. A plugin receives
 `(claimed, assets, ctx)` and returns a `PluginResult`.
 
+This module covers the "expert" plugin kind (leaf nodes) only. The second
+kind, "judge" (interior nodes weighing child handles into a `NodeReport`),
+lives in the sibling module `plugins/judge.py` — one module per taxonomy
+kind, matching the spec's package layout; see `impostarr.candidates` for the
+import-graph rationale.
+
 Claimed-ident validation note: `PluginResult`'s `ok` validator only checks
 that *some* candidate has `ident.series == "claimed"` — i.e. references the
 claimed series at all. It cannot check that candidate's season/episodes
@@ -108,7 +114,7 @@ class SeriesContext(BaseModel):
 
 class IdentifierPlugin(ABC):
     """Base class for identifier plugins, discovered via the
-    `impostarr.identifiers` entry-point group.
+    `impostarr.experts` entry-point group.
 
     Constructor accepts an optional validated `config` (an instance of the
     subclass's `config_model`), stored on `self.config`. The loader

@@ -16,6 +16,18 @@ it off `ctx.refsubs`, e.g. `whisper-subs`), not something the loader
 injects into a plugin's constructor. Documented rather than "fixed" here —
 reworking the loader's construction protocol is out of scope for this
 task.
+
+**Court loading.** `settings.court` names the installed `impostarr.courts`
+entry point to convene; the registry of already-loaded experts/judges is
+built first (`load_plugins`/`load_judges` + `build_registry`), then
+`dag.loader.load_court(settings.court, registry, expert_overrides=
+settings.experts)` resolves and validates it, applying the operator's
+per-expert overlay (`settings.experts`, e.g. an LLM provider's `base_url`)
+onto the court's expert nodes per the "Config merge rule" (see
+`dag/loader.py`). An unresolvable court (unknown name, a plugin reference
+the registry can't satisfy, a bad `config:`) is a fail-fast startup error —
+`create_app` re-raises `CourtLoaderError` as `RuntimeError` with the
+original message, rather than starting a process that would fail every job.
 """
 
 from __future__ import annotations
@@ -35,16 +47,20 @@ from impostarr.api.events import EventBus
 from impostarr.api.logbuffer import RingBufferHandler
 from impostarr.api.routes import router
 from impostarr.config import Settings, SonarrInstance, load_settings
+from impostarr.dag.loader import CourtLoaderError, build_registry, load_court
 from impostarr.db import init_db, make_session_factory
 from impostarr.discovery import Discoverer
 from impostarr.pipeline import PipelineDeps
-from impostarr.plugins.loader import activate_plugin_overlay, ensure_external_plugins, load_plugins
+from impostarr.plugins.loader import (
+    activate_plugin_overlay,
+    ensure_external_plugins,
+    load_judges,
+    load_plugins,
+)
 from impostarr.plugins.transcribers import load_transcriber
 from impostarr.refsubs import RefSubService
 from impostarr.sonarr import SonarrClient
 from impostarr.worker import WorkerPool
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -114,9 +130,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     impostarr_logger.addHandler(log_buffer)
 
     plugin_venv_dir = settings.state_dir / "plugins" / "venv"
-    ensure_external_plugins(settings.plugins.sources, settings.state_dir, plugin_venv_dir)
+    ensure_external_plugins(settings.extensions.sources, settings.state_dir, plugin_venv_dir)
     activate_plugin_overlay(plugin_venv_dir)
-    loaded_plugins = load_plugins(settings)
+    loaded_plugins = load_plugins()
+    loaded_judges = load_judges()
+    registry = build_registry(loaded_plugins, loaded_judges)
+    try:
+        court_doc = load_court(settings.court, registry, expert_overrides=settings.experts)
+    except CourtLoaderError as exc:
+        raise RuntimeError(f"failed to load court {settings.court!r}: {exc}") from exc
 
     transcriber = load_transcriber(settings)
     event_bus = EventBus()
@@ -151,7 +173,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sonarr_client=client,
             settings=settings,
             instance_cfg=instance_cfg,
-            plugins=loaded_plugins,
+            court_doc=court_doc,
+            registry=registry,
             transcriber=transcriber,
             refsubs=refsub_service,
             worker_id=f"pool-{instance_cfg.name}",

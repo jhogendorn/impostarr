@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 import respx
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from impostarr.assets import extract
@@ -19,6 +22,9 @@ from impostarr.assets.transcribe import (
     TranscriptSegment,
 )
 from impostarr.config import Settings, SonarrInstance, Thresholds, ThrottleConfig, TrashConfig
+from impostarr.dag.document import CourtDocument, CourtNode
+from impostarr.dag.loader import Registry
+from impostarr.dag.report import NodeReport
 from impostarr.db import init_db, make_session_factory
 from impostarr.jobs import LeaseLost, claim_next, reap_stale, release
 from impostarr.models import (
@@ -45,6 +51,7 @@ from impostarr.plugins.base import (
 from impostarr.plugins.loader import LoadedPlugin
 from impostarr.sonarr import SonarrClient
 from impostarr.worker import WorkerPool, _mint_worker_id
+from impostarr_judge_logodds import LogoddsJudge
 
 BASE_URL = "http://sonarr.test:8989"
 API_URL = f"{BASE_URL}/api/v3"
@@ -76,7 +83,7 @@ def make_instance_cfg(tmp_path, **overrides) -> SonarrInstance:
 def make_deps(
     session_factory,
     tmp_path,
-    plugins: list[LoadedPlugin],
+    plugins: list[FakePlugin],
     *,
     instance_cfg: SonarrInstance | None = None,
     thresholds: Thresholds | None = None,
@@ -103,7 +110,11 @@ def make_deps(
         sonarr_client=client,
         settings=settings,
         instance_cfg=cfg,
-        plugins=plugins,
+        court_doc=make_court(plugins),
+        registry=Registry(
+            experts={"fake-expert": LoadedPlugin(plugin=FakeExpert(), config=None)},
+            judges={"logodds": LogoddsJudge()},
+        ),
         transcriber=transcriber if transcriber is not None else NullTranscriber(),
         refsubs=None,
         worker_id=WORKER_ID,
@@ -284,23 +295,85 @@ def fake_extractors(monkeypatch):
     return install_fake_extractors(monkeypatch)
 
 
-# -- configurable fake plugin --------------------------------------------
+# -- configurable fake expert --------------------------------------------
+#
+# The court executor constructs a FRESH expert instance per node evaluation
+# (`plugin_cls(config=validated_config)` -- see dag/executor.py's
+# `_run_expert`), rather than reusing one long-lived instance the way the
+# pre-court `_run_plugin_stage` reused `deps.plugins` entries. So instead of
+# one `IdentifierPlugin` subclass per test scenario carrying its own
+# `result_fn`/`call_count` state on `self`, there is a single `FakeExpert`
+# class (registered once, as "fake-expert", in every test's `Registry`)
+# whose behaviour and call count are looked up by a `tag` in its court-node
+# `config:` -- `register()` mints a unique tag, stashes the scenario's
+# result function under it, and returns a `FakePlugin` handle whose
+# `.call_count` reads the shared counter. `make_court()` turns a list of
+# `FakePlugin` handles into a `CourtDocument`: a single handle becomes the
+# root expert node directly (no judge needed); multiple become children of
+# a `logodds` root (matching the interim default court's shape in
+# `main.py`), so every existing test's outcome-level expectations (built
+# under the old linear/logodds `aggregate()`) still hold.
+
+_BEHAVIORS: dict[str, Callable[..., PluginResult]] = {}
+_CALL_COUNTS: dict[str, int] = {}
+_tag_counter = itertools.count()
 
 
-class ConfigurablePlugin(IdentifierPlugin):
+class FakeExpertConfig(BaseModel):
+    tag: str
+
+
+class FakeExpert(IdentifierPlugin):
+    name = "fake-expert"
     version = "1.0.0"
-
-    def __init__(self, name: str, result_fn: Callable[..., PluginResult]) -> None:
-        super().__init__(config=None)
-        self.name = name
-        self._result_fn = result_fn
-        self.call_count = 0
+    config_model = FakeExpertConfig
 
     async def identify(
         self, claimed: ClaimedIdent, assets: AssetBundle, ctx: SeriesContext
     ) -> PluginResult:
-        self.call_count += 1
-        return self._result_fn(claimed, assets, ctx)
+        assert isinstance(self.config, FakeExpertConfig)
+        tag = self.config.tag
+        _CALL_COUNTS[tag] = _CALL_COUNTS.get(tag, 0) + 1
+        return _BEHAVIORS[tag](claimed, assets, ctx)
+
+
+@dataclass
+class FakePlugin:
+    tag: str
+
+    @property
+    def call_count(self) -> int:
+        return _CALL_COUNTS.get(self.tag, 0)
+
+    def node(self, node_path: str) -> CourtNode:
+        return CourtNode(
+            node_path=node_path, kind="expert", plugin="fake-expert", config={"tag": self.tag}
+        )
+
+
+def register(result_fn: Callable[..., PluginResult]) -> FakePlugin:
+    tag = f"tag-{next(_tag_counter)}"
+    _BEHAVIORS[tag] = result_fn
+    return FakePlugin(tag)
+
+
+def make_court(plugins: list[FakePlugin]) -> CourtDocument:
+    if not plugins:
+        # No job is ever run against this deps in practice (e.g. the trash-
+        # sweep-only worker pool test) -- a single, never-evaluated expert
+        # node keeps the document well-formed (exactly one root).
+        plugins = [FakePlugin(tag="unused")]
+    if len(plugins) == 1:
+        root = plugins[0].node("court[0]")
+    else:
+        root = CourtNode(
+            node_path="court[0]",
+            kind="judge",
+            plugin="logodds",
+            config={"reject_outliers": True},
+            hears=[p.node(f"court[0].hears[{i}]") for i, p in enumerate(plugins)],
+        )
+    return CourtDocument(name="test", root=root)
 
 
 def claimed_only(confidence: float) -> Callable[..., PluginResult]:
@@ -408,10 +481,6 @@ def raise_then_ok(confidence: float) -> Callable[..., PluginResult]:
     return _fn
 
 
-def loaded(plugin: ConfigurablePlugin, weight: float = 1.0) -> LoadedPlugin:
-    return LoadedPlugin(plugin=plugin, weight=weight, config=None)
-
-
 # -- end-to-end terminal outcomes ----------------------------------------
 
 
@@ -419,8 +488,8 @@ def loaded(plugin: ConfigurablePlugin, weight: float = 1.0) -> LoadedPlugin:
 async def test_matched_outcome(tmp_path, session_factory):
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     await process_job(job_id, deps)
     await deps.sonarr_client.close()
@@ -434,11 +503,37 @@ async def test_matched_outcome(tmp_path, session_factory):
 
 
 @respx.mock
+async def test_verdict_ruling_populated_with_court_ruling_tree(tmp_path, session_factory):
+    """Direct coverage of the `ruling` column actually being POPULATED by
+    process_job (not just present on the model) -- it's the canonical tree
+    for the API/inspect panel, since plugin_results rows are append-only
+    across reruns with no run-id and can't be reconstructed unambiguously
+    from rows alone."""
+    mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
+    job_id, _ = make_pending_job(session_factory, tmp_path)
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
+
+    await process_job(job_id, deps)
+    await deps.sonarr_client.close()
+
+    verdict = get_verdicts(session_factory, job_id)[0]
+    assert verdict.ruling is not None
+
+    ruling = NodeReport.model_validate(verdict.ruling)
+    assert ruling.model_dump(mode="json") == verdict.ruling  # lossless round-trip
+    assert ruling.plugin == "fake-expert"
+    assert ruling.kind == "expert"
+    assert ruling.status == "ok"
+    assert ruling.candidates[0].confidence == pytest.approx(0.9)
+
+
+@respx.mock
 async def test_quarantine_outcome(tmp_path, session_factory):
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", claimed_only(0.5))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(claimed_only(0.5))
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     await process_job(job_id, deps)
     await deps.sonarr_client.close()
@@ -452,8 +547,8 @@ async def test_quarantine_outcome(tmp_path, session_factory):
 async def test_inconclusive_outcome_when_all_plugins_abstain(tmp_path, session_factory):
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", abstain())
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(abstain())
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     await process_job(job_id, deps)
     await deps.sonarr_client.close()
@@ -474,8 +569,8 @@ async def test_unexpected_exception_in_a_stage_helper_fast_fails_to_error(
     catch-all should release it to `error` immediately."""
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     async def boom(*args, **kwargs):
         raise RuntimeError("stage helper exploded")
@@ -506,9 +601,9 @@ async def test_transcript_stage_tolerates_transcribe_error(tmp_path, session_fac
     `_stage_frames`/`_stage_audio`/etc. tolerate `ExtractError`."""
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
+    plugin = register(claimed_only(0.9))
     deps = make_deps(
-        session_factory, tmp_path, [loaded(plugin)], transcriber=_FailingTranscriber()
+        session_factory, tmp_path, [plugin], transcriber=_FailingTranscriber()
     )
 
     await process_job(job_id, deps)
@@ -614,8 +709,8 @@ async def test_auto_replace_invokes_remediator(tmp_path, session_factory):
     )
 
     plugins = [
-        loaded(ConfigurablePlugin("fake-a", claimed_only(0.05))),
-        loaded(ConfigurablePlugin("fake-b", claimed_only(0.05))),
+        register(claimed_only(0.05)),
+        register(claimed_only(0.05)),
     ]
     cfg = make_instance_cfg(tmp_path, auto_replace=True, auto_remap=False)
     deps = make_deps(session_factory, tmp_path, plugins, instance_cfg=cfg)
@@ -645,8 +740,8 @@ async def test_approval_required_demotes_otherwise_auto_replace_to_quarantine(tm
     command_route = respx.post(f"{API_URL}/command")
 
     plugins = [
-        loaded(ConfigurablePlugin("fake-a", claimed_only(0.05))),
-        loaded(ConfigurablePlugin("fake-b", claimed_only(0.05))),
+        register(claimed_only(0.05)),
+        register(claimed_only(0.05)),
     ]
     cfg = make_instance_cfg(tmp_path, auto_replace=True, auto_remap=False)
     deps = make_deps(session_factory, tmp_path, plugins, instance_cfg=cfg, approval_required=True)
@@ -675,9 +770,9 @@ async def test_proposed_remap_when_auto_remap_disabled(tmp_path, session_factory
     )
     job_id, _ = make_pending_job(session_factory, tmp_path)
 
-    plugin = ConfigurablePlugin("fake", claimed_and_alt(0.05, 1, [3], 0.9))
+    plugin = register(claimed_and_alt(0.05, 1, [3], 0.9))
     cfg = make_instance_cfg(tmp_path, auto_remap=False, auto_replace=False)
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)], instance_cfg=cfg)
+    deps = make_deps(session_factory, tmp_path, [plugin], instance_cfg=cfg)
 
     await process_job(job_id, deps)
     await deps.sonarr_client.close()
@@ -698,8 +793,8 @@ async def test_proposed_remap_when_auto_remap_disabled(tmp_path, session_factory
 async def test_plugin_results_cached_across_runs(tmp_path, session_factory):
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     await process_job(job_id, deps)
     assert plugin.call_count == 1
@@ -714,7 +809,18 @@ async def test_plugin_results_cached_across_runs(tmp_path, session_factory):
         rows = session.execute(
             select(PluginResultRow).where(PluginResultRow.job_id == job_id)
         ).scalars().all()
-        assert len(rows) == 1
+        # Shape change (court-core Task 8): unlike the deleted
+        # `_run_plugin_stage` (which skipped the INSERT on a cache hit), the
+        # court executor persists one append-only `plugin_results` row per
+        # NODE EVALUATION, cache hit or not (see dag/executor.py's module
+        # docstring and tests/test_executor.py::
+        # test_cache_hit_still_persists_a_new_row) -- the evidence tree for
+        # "this exact position in the tree, this run" would otherwise be
+        # silently absent on a cache hit. `identify()` itself still only
+        # ran once (plugin.call_count == 1 above); the second row reuses
+        # the cached PluginResult.
+        assert len(rows) == 2
+        assert [r.status for r in rows] == ["ok", "ok"]
 
 
 @respx.mock
@@ -725,8 +831,8 @@ async def test_cached_abstain_is_not_reused_plugin_reexecutes(tmp_path, session_
     # stale abstain.
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", abstain_then_ok(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(abstain_then_ok(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     await process_job(job_id, deps)
     assert plugin.call_count == 1
@@ -750,8 +856,8 @@ async def test_cached_abstain_is_not_reused_plugin_reexecutes(tmp_path, session_
 async def test_cached_error_is_not_reused_plugin_reexecutes(tmp_path, session_factory):
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", raise_then_ok(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(raise_then_ok(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     await process_job(job_id, deps)
     assert plugin.call_count == 1
@@ -770,107 +876,30 @@ async def test_cached_error_is_not_reused_plugin_reexecutes(tmp_path, session_fa
         assert [r.status for r in rows] == ["error", "ok"]
 
 
-@respx.mock
-async def test_plugin_daily_budget_synthesizes_abstain_after_reached(tmp_path, session_factory):
-    mock_series_and_episodes(
-        42, [episode_json(555, episode_number=2), episode_json(556, episode_number=3)]
-    )
-    job1_id, _ = make_pending_job(session_factory, tmp_path, episode_ids=(555,), episode_file_id=9001)
-
-    # A second file/job under the same instance -- Instance.name is
-    # unique, so inserted by hand rather than a second make_pending_job
-    # call. The daily budget counts EXECUTIONS across all jobs, so a
-    # second, distinct job is needed to exercise "budget reached partway
-    # through the day" rather than a single job's own plugin-result cache.
-    content = b"z"
-    local_path2 = tmp_path / "media2.mkv"
-    local_path2.write_bytes(content)
-    with session_factory() as session:
-        instance = session.execute(select(Instance).where(Instance.name == "main")).scalar_one()
-        file2 = File(
-            instance_id=instance.id,
-            sonarr_path="/tv/Show/S01E03.mkv",
-            local_path=str(local_path2),
-            size=len(content),
-            content_hash="def456",
-            series_id=42,
-            episode_ids=[556],
-            episode_file_id=9002,
-            quality={"quality": {"id": 7}},
-            languages=[{"id": 1}],
-        )
-        session.add(file2)
-        session.flush()
-        job2 = Job(file_id=file2.id, status="pending")
-        session.add(job2)
-        session.commit()
-        job2_id = job2.id
-    with session_factory() as session:
-        claim_next(session, WORKER_ID)  # claims job2 (job1 already active)
-
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(
-        session_factory, tmp_path, [LoadedPlugin(plugin=plugin, weight=1.0, config=None, daily_budget=1)]
-    )
-
-    await process_job(job1_id, deps)
-    assert plugin.call_count == 1
-    assert get_job(session_factory, job1_id).status == "matched"
-
-    await process_job(job2_id, deps)
-    await deps.sonarr_client.close()
-
-    # Budget (1/day) already spent by job1 -- job2's execution is skipped
-    # and synthesized as an abstain instead of calling the plugin again.
-    assert plugin.call_count == 1
-    assert get_job(session_factory, job2_id).status == "inconclusive"
-
-    with session_factory() as session:
-        rows = session.execute(
-            select(PluginResultRow).where(PluginResultRow.job_id == job2_id)
-        ).scalars().all()
-        assert rows == []  # budget-skip is not persisted as a plugin_results row
-
-
-@respx.mock
-async def test_plugin_daily_budget_resets_after_utc_day_rollover(tmp_path, session_factory):
-    mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
-    job_id, _ = make_pending_job(session_factory, tmp_path)
-
-    # A plugin_results row from "yesterday" must not count toward today's
-    # budget.
-    with session_factory() as session:
-        row = PluginResultRow(
-            job_id=job_id,
-            plugin_name="fake",
-            plugin_version="1.0.0",
-            status="ok",
-            candidates=[],
-            normalized=[],
-            input_fingerprint="stale",
-            created_at=datetime.now(UTC) - timedelta(days=1),
-        )
-        session.add(row)
-        session.commit()
-
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(
-        session_factory, tmp_path, [LoadedPlugin(plugin=plugin, weight=1.0, config=None, daily_budget=1)]
-    )
-
-    await process_job(job_id, deps)
-    await deps.sonarr_client.close()
-
-    assert plugin.call_count == 1
-    assert get_job(session_factory, job_id).status == "matched"
+# NOTE (court-core Task 10): `PluginConfig.daily_budget` enforcement lived in
+# the now-deleted `_run_plugin_stage` (`deps.plugins[i].daily_budget`,
+# checked against `_plugin_executions_today`). The court executor
+# (`dag/executor.py`) has no equivalent per-node execution-budget concept,
+# and `PipelineDeps` no longer carries a `plugins: list[LoadedPlugin]` for a
+# budget check to run against -- experts are resolved through `registry`/
+# `court_doc` instead. The two tests that lived here
+# (`test_plugin_daily_budget_synthesizes_abstain_after_reached`,
+# `test_plugin_daily_budget_resets_after_utc_day_rollover`) are deleted
+# rather than adapted: `Settings.plugins.identifiers[name].daily_budget`
+# itself is slated for removal in Task 11 (config.py's `plugins:`/`scoring:`
+# -> `court:`/`extensions:` swap), so daily-execution-budget enforcement
+# needs a new home in the court architecture (a judge? executor-level
+# config?) rather than a stopgap reimplementation here. Flagged in the
+# Task 10 completion report as a functional gap needing an explicit design
+# decision, not silently dropped.
 
 
 @respx.mock
 async def test_asset_extraction_cached_across_runs(tmp_path, session_factory, fake_extractors):
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     await process_job(job_id, deps)
     counts_after_first = (
@@ -896,8 +925,8 @@ async def test_asset_extraction_cached_across_runs(tmp_path, session_factory, fa
 async def test_phash_corpus_written_on_matched_above_threshold(tmp_path, session_factory):
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)], thresholds=Thresholds(phash_store=0.9))
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin], thresholds=Thresholds(phash_store=0.9))
 
     await process_job(job_id, deps)
     await deps.sonarr_client.close()
@@ -914,9 +943,9 @@ async def test_phash_corpus_written_on_matched_above_threshold(tmp_path, session
 async def test_phash_corpus_not_written_below_threshold(tmp_path, session_factory):
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
+    plugin = register(claimed_only(0.9))
     deps = make_deps(
-        session_factory, tmp_path, [loaded(plugin)], thresholds=Thresholds(phash_store=0.95)
+        session_factory, tmp_path, [plugin], thresholds=Thresholds(phash_store=0.95)
     )
 
     await process_job(job_id, deps)
@@ -969,8 +998,8 @@ async def test_dupe_info_persisted_on_verdict_when_similar_frame_hash_exists(tmp
         session.commit()
         other_file_id = other_file.id
 
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     await process_job(job_id, deps)
     await deps.sonarr_client.close()
@@ -986,8 +1015,8 @@ async def test_dupe_info_persisted_on_verdict_when_similar_frame_hash_exists(tmp
 async def test_dupe_info_absent_when_no_similar_frame_hash(tmp_path, session_factory):
     mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
     job_id, _ = make_pending_job(session_factory, tmp_path)
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     await process_job(job_id, deps)
     await deps.sonarr_client.close()
@@ -1012,8 +1041,8 @@ async def test_worker_pool_processes_seeded_job_end_to_end(tmp_path, session_fac
         job.heartbeat_at = None
         session.commit()
 
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
 
     pool = WorkerPool({"main": deps}, {}, pool_size=1, lease_timeout_s=5.0)
     await pool.start()
@@ -1041,8 +1070,8 @@ async def test_paused_pool_does_not_claim_jobs(tmp_path, session_factory):
         job.heartbeat_at = None
         session.commit()
 
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)], throttle=ThrottleConfig(paused=True))
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin], throttle=ThrottleConfig(paused=True))
     pool = WorkerPool({"main": deps}, {}, pool_size=1, lease_timeout_s=5.0)
     await pool.start()
     try:
@@ -1077,9 +1106,9 @@ async def test_active_hours_window_blocks_claims_outside_window(tmp_path, sessio
         session.commit()
 
     # "12" (noon UTC, per the fixed clock above) is outside "00-01".
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
+    plugin = register(claimed_only(0.9))
     deps = make_deps(
-        session_factory, tmp_path, [loaded(plugin)], throttle=ThrottleConfig(active_hours="00-01")
+        session_factory, tmp_path, [plugin], throttle=ThrottleConfig(active_hours="00-01")
     )
     pool = WorkerPool({"main": deps}, {}, pool_size=1, lease_timeout_s=5.0)
     await pool.start()
@@ -1135,9 +1164,9 @@ async def test_jobs_per_hour_throttle_limits_claims(tmp_path, session_factory):
         session.commit()
         job2_id = job2.id
 
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
+    plugin = register(claimed_only(0.9))
     deps = make_deps(
-        session_factory, tmp_path, [loaded(plugin)], throttle=ThrottleConfig(jobs_per_hour=1)
+        session_factory, tmp_path, [plugin], throttle=ThrottleConfig(jobs_per_hour=1)
     )
     pool = WorkerPool({"main": deps}, {}, pool_size=1, lease_timeout_s=5.0)
     await pool.start()
@@ -1225,8 +1254,8 @@ async def test_stop_cancels_in_flight_job_promptly(tmp_path, session_factory, mo
 
     monkeypatch.setattr("impostarr.worker.process_job", slow_process_job)
 
-    plugin = ConfigurablePlugin("fake", claimed_only(0.9))
-    deps = make_deps(session_factory, tmp_path, [loaded(plugin)])
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
     pool = WorkerPool({"main": deps}, {}, pool_size=1, lease_timeout_s=5.0)
 
     await pool.start()

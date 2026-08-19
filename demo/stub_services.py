@@ -24,7 +24,7 @@ keyed on that slice length, not the source file's own duration (see
 ## /v1/chat/completions
 
 `subs-llm` sends a prompt containing an excerpt of the file's embedded
-subtitles (see `impostarr_plugin_subs_llm.plugin._build_prompt`). Every
+subtitles (see `impostarr_expert_subs_llm.plugin._build_prompt`). Every
 content set's dialogue contains one deterministic line — "Log entry
 episode <N>" (see `generate_media.py`'s `dialogue_lines`) — naming its own
 canonical episode number; this endpoint regexes that line out of the

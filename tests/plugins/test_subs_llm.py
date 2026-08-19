@@ -10,7 +10,7 @@ import respx
 
 from impostarr.llm import _JSON_REMINDER, LlmProvider
 from impostarr.plugins.base import AssetBundle, ClaimedIdent, SeriesContext
-from impostarr_plugin_subs_llm.plugin import SubsLlmConfig, SubsLlmPlugin
+from impostarr_expert_subs_llm.plugin import SubsLlmConfig, SubsLlmPlugin
 
 BASE_URL = "https://llm.test/v1"
 

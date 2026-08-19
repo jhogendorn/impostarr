@@ -477,3 +477,128 @@ def test_file_size_accepts_values_beyond_32_bit_int(engine):
     with session_factory() as session:
         reloaded = session.get(File, file_id)
         assert reloaded.size == large_size
+
+
+def _make_file_and_job(session, status="pending"):
+    instance = Instance(name="main", url="http://sonarr:8989")
+    session.add(instance)
+    session.flush()
+    file = File(
+        instance_id=instance.id,
+        sonarr_path="/tv/Show/S01E01.mkv",
+        local_path="/media/tv/Show/S01E01.mkv",
+        size=1,
+        content_hash="hash",
+        series_id=1,
+        episode_ids=[1],
+        episode_file_id=1,
+        quality={},
+        languages=[],
+    )
+    session.add(file)
+    session.flush()
+    job = Job(file_id=file.id, status=status)
+    session.add(job)
+    session.flush()
+    return job
+
+
+def test_plugin_result_accepts_skipped_status(engine):
+    session_factory = make_session_factory(engine)
+    with session_factory() as session:
+        job = _make_file_and_job(session)
+        plugin_result = PluginResult(
+            job_id=job.id,
+            plugin_name="logodds",
+            plugin_version="0.1.0",
+            status="skipped",
+            reason="short-circuited by an earlier ok tier",
+            input_fingerprint="fp-skipped",
+        )
+        session.add(plugin_result)
+        session.commit()
+
+        assert session.query(PluginResult).filter_by(status="skipped").count() == 1
+
+
+def test_plugin_result_status_check_constraint_rejects_invalid_value(engine):
+    session_factory = make_session_factory(engine)
+    with session_factory() as session:
+        job = _make_file_and_job(session)
+        plugin_result = PluginResult(
+            job_id=job.id,
+            plugin_name="logodds",
+            plugin_version="0.1.0",
+            status="bogus-status",
+            input_fingerprint="fp-bogus",
+        )
+        session.add(plugin_result)
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
+def test_plugin_result_node_identity_and_stats_columns_round_trip(engine):
+    session_factory = make_session_factory(engine)
+    with session_factory() as session:
+        job = _make_file_and_job(session)
+        plugin_result = PluginResult(
+            job_id=job.id,
+            plugin_name="transcript-llm",
+            plugin_version="0.1.0",
+            status="ok",
+            candidates=[{"confidence": 0.9}],
+            normalized=[{"episode_ids": [1]}],
+            input_fingerprint="fp-node",
+            node_path="root.tier[0].transcript-llm",
+            node_config_fingerprint="cfg-abc123",
+            node_label="transcript-llm",
+            parent_path="root.tier[0]",
+            duration_s=1.5,
+            tokens_in=1200,
+            tokens_out=80,
+            cost=0.0042,
+            provider="anthropic",
+            model="claude-sonnet",
+        )
+        session.add(plugin_result)
+        session.commit()
+        plugin_result_id = plugin_result.id
+
+    with session_factory() as session:
+        reloaded = session.get(PluginResult, plugin_result_id)
+        assert reloaded.node_path == "root.tier[0].transcript-llm"
+        assert reloaded.node_config_fingerprint == "cfg-abc123"
+        assert reloaded.node_label == "transcript-llm"
+        assert reloaded.parent_path == "root.tier[0]"
+        assert reloaded.duration_s == 1.5
+        assert reloaded.tokens_in == 1200
+        assert reloaded.tokens_out == 80
+        assert reloaded.cost == 0.0042
+        assert reloaded.provider == "anthropic"
+        assert reloaded.model == "claude-sonnet"
+
+
+def test_plugin_result_node_identity_and_stats_columns_default_to_none(engine):
+    session_factory = make_session_factory(engine)
+    with session_factory() as session:
+        job = _make_file_and_job(session)
+        plugin_result = PluginResult(
+            job_id=job.id,
+            plugin_name="whisper-subs",
+            plugin_version="0.1.0",
+            status="abstain",
+            input_fingerprint="fp-no-node",
+        )
+        session.add(plugin_result)
+        session.commit()
+
+        assert plugin_result.node_path is None
+        assert plugin_result.node_config_fingerprint is None
+        assert plugin_result.node_label is None
+        assert plugin_result.parent_path is None
+        assert plugin_result.duration_s is None
+        assert plugin_result.tokens_in is None
+        assert plugin_result.tokens_out is None
+        assert plugin_result.cost is None
+        assert plugin_result.provider is None
+        assert plugin_result.model is None

@@ -50,6 +50,22 @@ annotated reference: [examples/impostarr.yml](examples/impostarr.yml). Any
 value can also be set via env var (`IMPOSTARR__SECTION__KEY`, or JSON for
 list/object-valued keys) — env always wins over the file.
 
+**Breaking change:** the old `plugins:` (external sources + per-plugin
+`enabled`/`weight`/`options`) and `scoring:` (fusion/outlier-rejection
+tuning) sections are gone, replaced by three sections that match the
+[court engine](#plugins): `court: <name>` selects the installed court
+(`default` ships in the image and reproduces the old engine's behaviour
+exactly — logodds fusion with outlier rejection over all three bundled
+experts); `extensions.sources` is the boot-time pip-install list for
+external expert/judge/court packages (renamed from `plugins.sources`,
+same venv-overlay mechanism); `experts.<name>` replaces
+`plugins.identifiers.<name>.options` for operator-local per-expert config
+(endpoints, credentials, model choices) — there is no more per-expert
+`enabled`/`weight`/`daily_budget`: which experts run, and how their
+opinions are weighted, is now entirely a property of the installed court
+document. See [examples/impostarr.yml](examples/impostarr.yml) for the
+full annotated shape.
+
 ## Dry run
 
 `dry_run: true` (top-level in `impostarr.yml`) is strongly recommended for
@@ -85,12 +101,6 @@ persist to `impostarr.yml`; on restart the pool goes back to `paused`'s
 configured value. The UI's header shows an amber "Paused" badge and a
 Pause/Resume button when active; `GET /api/v1/status` also exposes it
 (`paused`).
-
-**Per-plugin daily budget**: any plugin's `options` block can set
-`daily_budget` (max real executions — not cache hits — per UTC day); once
-reached, further calls are skipped and synthesized as an abstain
-("daily budget reached") instead of hitting the plugin, e.g. to cap a
-paid/rate-limited LLM backend independently of overall job throughput.
 
 **Reference-subtitle quota**: OpenSubtitles' own daily download quota
 (`refsubs.daily_quota`) usage is surfaced in `GET /api/v1/status`
@@ -150,12 +160,20 @@ name); `workers.whisper_device` is faster-whisper-only. `whisper-cpp` and
 
 ## Plugins
 
-Identifier plugins are the pluggable comparison engines behind Impostarr's
-verification: each one inspects a file's extracted assets (transcript,
-embedded subtitles, frame hashes, ...) and returns candidate episode
-identities with confidence scores, which are combined into the file's
-overall verification score. Plugins are discovered via a Python entry-point
-group, configured per-plugin in `impostarr.yml` under `plugins.identifiers`.
+Identifier plugins ("experts", in the court engine's taxonomy) are the
+pluggable comparison engines behind Impostarr's verification: each one
+inspects a file's extracted assets (transcript, embedded subtitles, frame
+hashes, ...) and returns candidate episode identities with confidence
+scores. Which experts run for a given file, and how their opinions fuse
+into the file's overall verification score, is decided by the installed
+**court** (`court:` in `impostarr.yml`, default: `default`) — a document
+convening experts and judges, see
+[docs/specs/2026-08-19-court-design.md](docs/specs/2026-08-19-court-design.md).
+Experts are discovered via a Python entry-point group; operator-local
+per-expert options (endpoints, credentials, model choices) are configured
+in `impostarr.yml` under `experts.<name>`, overlaid onto whatever the
+installed court document authored for that expert (operator wins on
+conflict).
 
 Transcriber backends (see GPU section above) are also an entry-point group
 (`impostarr.transcribers`), following the same discovery model but with a
@@ -246,14 +264,14 @@ Evidence records which provider actually served each result (`provider`).
 `whisper-subs`, `subs-llm`, and `transcript-llm` are themselves ordinary
 third-party-style plugins bundled with Impostarr for convenience, not
 special-cased code: each lives in its own package under `src/`
-(`src/impostarr_plugin_whisper_subs/`, `src/impostarr_plugin_subs_llm/`,
-`src/impostarr_plugin_transcript_llm/`), registers its own entry point,
+(`src/impostarr_expert_whisper_subs/`, `src/impostarr_expert_subs_llm/`,
+`src/impostarr_expert_transcript_llm/`), registers its own entry point,
 defines its own config model, and imports only from `impostarr.plugins.*`
 (plus, for the two LLM plugins, the shared `impostarr.llm` client) — mostly
 what an external plugin package looks like. Use any of the three as a
 reference implementation.
 
-Plugins are discovered via the `impostarr.identifiers` entry-point group.
+Plugins are discovered via the `impostarr.experts` entry-point group.
 Subclass `IdentifierPlugin` (`impostarr.plugins.base.IdentifierPlugin`), set
 `name`, `version`, and optionally `config_model` (a pydantic `BaseModel` —
 its fields become the `options` block in `impostarr.yml`), and implement:
@@ -275,13 +293,17 @@ plugins) — no need to write your own.
 Register the entry point in your plugin package's `pyproject.toml`:
 
 ```toml
-[project.entry-points."impostarr.identifiers"]
+[project.entry-points."impostarr.experts"]
 my-plugin = "my_package.my_plugin:MyPlugin"
 ```
 
-Install it by adding a pinned pip spec to `plugins.sources` in
+Install it by adding a pinned pip spec to `extensions.sources` in
 `impostarr.yml` (e.g. `git+https://...@v1.0#subdirectory=my-plugin`) —
 Impostarr installs it into a dedicated venv overlay at container boot.
+Then add it to a court document's `hears:` (the installed `default` court
+or your own — see
+[docs/specs/2026-08-19-court-design.md](docs/specs/2026-08-19-court-design.md))
+so the executor actually convenes it.
 
 ## Demo / e2e
 

@@ -24,10 +24,21 @@ whisper = ["faster-whisper>=1.0"]
 whispercpp = ["pywhispercpp>=1.2"]
 postgres = ["psycopg[binary]>=3.2"]
 
-[project.entry-points."impostarr.identifiers"]
-whisper-subs = "impostarr_plugin_whisper_subs:WhisperSubsPlugin"
-subs-llm = "impostarr_plugin_subs_llm:SubsLlmPlugin"
-transcript-llm = "impostarr_plugin_transcript_llm:TranscriptLlmPlugin"
+[project.entry-points."impostarr.experts"]
+whisper-subs = "impostarr_expert_whisper_subs:WhisperSubsPlugin"
+subs-llm = "impostarr_expert_subs_llm:SubsLlmPlugin"
+transcript-llm = "impostarr_expert_transcript_llm:TranscriptLlmPlugin"
+
+[project.entry-points."impostarr.judges"]
+linear = "impostarr_judge_linear:LinearJudge"
+logodds = "impostarr_judge_logodds:LogoddsJudge"
+consensus = "impostarr_judge_consensus:ConsensusJudge"
+calibrate = "impostarr_judge_calibrate:CalibrateJudge"
+tier = "impostarr_judge_tier:TierJudge"
+fallback = "impostarr_judge_fallback:FallbackJudge"
+
+[project.entry-points."impostarr.courts"]
+default = "impostarr_court_default:court.yml"
 
 [project.entry-points."impostarr.transcribers"]
 faster-whisper = "impostarr.plugins.transcribers:faster_whisper_factory"
@@ -53,9 +64,16 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = [
     "src/impostarr",
-    "src/impostarr_plugin_whisper_subs",
-    "src/impostarr_plugin_subs_llm",
-    "src/impostarr_plugin_transcript_llm",
+    "src/impostarr_expert_whisper_subs",
+    "src/impostarr_expert_subs_llm",
+    "src/impostarr_expert_transcript_llm",
+    "src/impostarr_judge_linear",
+    "src/impostarr_judge_logodds",
+    "src/impostarr_judge_consensus",
+    "src/impostarr_judge_calibrate",
+    "src/impostarr_judge_tier",
+    "src/impostarr_judge_fallback",
+    "src/impostarr_court_default",
 ]
 
 [tool.pytest.ini_options]

@@ -6,9 +6,10 @@ are in `jobs.py`.
 Worker identity: `start()` mints a distinct `worker_id` per worker-loop
 task (`_mint_worker_id(base, n)`), via a shallow `dataclasses.replace()` of
 each instance's `PipelineDeps` with only `worker_id` overridden — the
-`session_factory`/`sonarr_client`/`plugins`/`series_cache` (+ its lock)
-stay shared references across the copies, so the in-process series-context
-cache is still pooled per instance, not fragmented per task. Sharing one
+`session_factory`/`sonarr_client`/`court_doc`/`registry`/`series_cache`
+(+ its lock) stay shared references across the copies, so the in-process
+series-context cache is still pooled per instance, not fragmented per
+task. Sharing one
 `worker_id` across concurrent worker-loop tasks would reopen the Task 5
 clobber *inside* a single pool: task A claims a job, stalls past the lease
 timeout, the reaper requeues it, task B (same `worker_id`) reclaims it, and

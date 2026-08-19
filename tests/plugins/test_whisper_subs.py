@@ -4,8 +4,8 @@ from pathlib import Path
 from typing import Any
 
 from impostarr.plugins.base import AssetBundle, ClaimedIdent, SeriesContext
-from impostarr_plugin_whisper_subs import plugin as whisper_subs
-from impostarr_plugin_whisper_subs.plugin import WhisperSubsConfig, WhisperSubsPlugin
+from impostarr_expert_whisper_subs import plugin as whisper_subs
+from impostarr_expert_whisper_subs.plugin import WhisperSubsConfig, WhisperSubsPlugin
 
 
 class StubRefSubs:

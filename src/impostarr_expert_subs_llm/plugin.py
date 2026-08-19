@@ -49,7 +49,7 @@ lazily created and owned by the underlying `LlmClient`, closable via this
 plugin's `aclose()`.
 
 Provider failover: the actual HTTP/retry machinery lives in
-`impostarr.llm.LlmClient` (shared with `impostarr_plugin_transcript_llm`),
+`impostarr.llm.LlmClient` (shared with `impostarr_expert_transcript_llm`),
 imported here rather than reimplemented — an intentional, documented
 exception to "importing only from `impostarr.plugins.*`" above: `llm.py`
 is shared plugin-facing infrastructure, same category as

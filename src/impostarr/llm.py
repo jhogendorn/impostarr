@@ -1,6 +1,6 @@
 """Shared LLM chat-completions client with ordered-provider failover.
 
-Extracted from `impostarr_plugin_subs_llm`'s original HTTP machinery so it
+Extracted from `impostarr_expert_subs_llm`'s original HTTP machinery so it
 can be reused by any identifier plugin that talks to an OpenAI-compatible
 `/chat/completions` endpoint (subs-llm today, transcript-llm next).
 

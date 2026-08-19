@@ -1,20 +1,22 @@
 """Identifier plugin discovery/loading and the boot-time external installer.
 
 `load_plugins` discovers `IdentifierPlugin` subclasses via the
-`impostarr.identifiers` entry-point group, applies per-plugin config from
-`Settings.plugins.identifiers` (keyed by entry point name), and skips
-disabled plugins. When a plugin declares `config_model`, its options are
-validated into that model and passed to the constructor as `plugin_cls(config=
-validated_config)`, landing on `IdentifierPlugin.config`; plugins with no
-`config_model` are instantiated bare (`plugin_cls()`). A single plugin's
-discovery/instantiation failure (import error, bad class, bad options, wrong
-type) is logged and skipped, never crashes the loader. Configured identifier
-names with no matching discovered entry point are logged as a warning
-(likely a typo or an external plugin that failed to install).
+`impostarr.experts` entry-point group and instantiates each with its
+`config_model`'s own defaults (`plugin_cls(config=config_model())`), or bare
+(`plugin_cls()`) when `config_model` is `None`. These are prototype
+instances the registry keys by name/class/version -- actual per-node config
+is a call-site value the court executor applies fresh
+(`dag/executor.py`'s `_run_expert` builds a new instance per node from the
+court document's `config:`, itself already merged with
+`Settings.experts[name]` by `dag.loader.load_court`'s "Config merge rule"),
+so nothing here reads operator settings anymore; `load_plugins` takes no
+`Settings` argument. A single plugin's discovery/instantiation failure
+(import error, bad class, wrong type) is logged and skipped, never crashes
+the loader.
 
 `ensure_external_plugins` installs pinned external plugin distributions
-(`Settings.plugins.sources`) into a dedicated venv overlay (spec: "installed
-at container boot into a dedicated venv overlay persisted under
+(`Settings.extensions.sources`) into a dedicated venv overlay (spec:
+"installed at container boot into a dedicated venv overlay persisted under
 `/config/plugins/venv`"), gated on a lock-hash of the sorted spec list so
 unchanged specs are a no-op on every boot after the first. `uv venv` creates
 the overlay if missing; `uv pip install --python <overlay>/bin/python`
@@ -25,6 +27,15 @@ so entry points installed into it become discoverable. It is intentionally
 NOT called by `load_plugins` — wiring extraction/discovery order is the
 composition root's job (`main.py`), which must call it before
 `load_plugins` at startup.
+
+`load_judges` mirrors `load_plugins`' discovery/error-handling shape for
+the `impostarr.judges` entry-point group, but judges are stateless
+(`JudgePlugin.weigh` takes `config` per call rather than binding it at
+construction, per `plugins/judge.py`'s docstring), so there is no
+per-plugin `Settings` config to thread through at load time: the registry
+is just `{entry point name: bare JudgePlugin instance}`. As with
+`load_plugins`, one judge's discovery/instantiation failure or wrong-type
+result is logged and skipped, never crashes the loader.
 """
 
 from __future__ import annotations
@@ -39,12 +50,13 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from ..config import Settings
 from .base import IdentifierPlugin
+from .judge import JudgePlugin
 
 logger = logging.getLogger(__name__)
 
-ENTRY_POINT_GROUP = "impostarr.identifiers"
+ENTRY_POINT_GROUP = "impostarr.experts"
+JUDGE_ENTRY_POINT_GROUP = "impostarr.judges"
 LOCK_FILENAME = "plugins.lock"
 UV_TIMEOUT_S = 300
 
@@ -52,18 +64,12 @@ UV_TIMEOUT_S = 300
 @dataclass
 class LoadedPlugin:
     plugin: IdentifierPlugin
-    weight: float
     config: BaseModel | None
-    # Max plugin EXECUTIONS per UTC day (PluginConfig.daily_budget); None =
-    # unlimited. Enforced by pipeline.py's `_run_plugin_stage`, not here --
-    # the loader only threads the configured value through.
-    daily_budget: int | None = None
 
 
-def load_plugins(settings: Settings) -> list[LoadedPlugin]:
+def load_plugins() -> list[LoadedPlugin]:
     loaded: list[LoadedPlugin] = []
     eps = list(entry_points(group=ENTRY_POINT_GROUP))
-    discovered_names = {ep.name for ep in eps}
 
     for ep in eps:
         try:
@@ -72,15 +78,9 @@ def load_plugins(settings: Settings) -> list[LoadedPlugin]:
             logger.exception("failed to load identifier plugin entry point %r", ep.name)
             continue
 
-        plugin_cfg = settings.plugins.identifiers.get(ep.name)
-        if plugin_cfg is not None and not plugin_cfg.enabled:
-            continue
-        weight = plugin_cfg.weight if plugin_cfg is not None else 1.0
-        options = plugin_cfg.options if plugin_cfg is not None else {}
-
         try:
             config_model = getattr(plugin_cls, "config_model", None)
-            config = config_model(**options) if config_model is not None else None
+            config = config_model() if config_model is not None else None
             plugin = plugin_cls(config=config) if config_model is not None else plugin_cls()
         except Exception:
             logger.exception("failed to instantiate identifier plugin %r", ep.name)
@@ -92,14 +92,37 @@ def load_plugins(settings: Settings) -> list[LoadedPlugin]:
             )
             continue
 
-        daily_budget = plugin_cfg.daily_budget if plugin_cfg is not None else None
-        loaded.append(LoadedPlugin(plugin=plugin, weight=weight, config=config, daily_budget=daily_budget))
-
-    for name in settings.plugins.identifiers:
-        if name not in discovered_names:
-            logger.warning("configured identifier plugin %r has no matching entry point", name)
+        loaded.append(LoadedPlugin(plugin=plugin, config=config))
 
     return loaded
+
+
+def load_judges() -> dict[str, JudgePlugin]:
+    judges: dict[str, JudgePlugin] = {}
+    eps = list(entry_points(group=JUDGE_ENTRY_POINT_GROUP))
+
+    for ep in eps:
+        try:
+            judge_cls = ep.load()
+        except Exception:
+            logger.exception("failed to load judge plugin entry point %r", ep.name)
+            continue
+
+        try:
+            judge = judge_cls()
+        except Exception:
+            logger.exception("failed to instantiate judge plugin %r", ep.name)
+            continue
+
+        if not isinstance(judge, JudgePlugin):
+            logger.error(
+                "entry point %r did not produce a JudgePlugin instance: %r", ep.name, judge
+            )
+            continue
+
+        judges[ep.name] = judge
+
+    return judges
 
 
 def _run_uv(cmd: list[str]) -> bool:
