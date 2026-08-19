@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { CandidateScore, NodeReportNode, NormalizedCandidate } from '../api/types'
+import type { CandidateScore, EpisodeLabel, NodeReportNode, NormalizedCandidate } from '../api/types'
 import {
   candidateEpisodeIds,
+  candidateKeyText,
   flattenReport,
   formatCost,
   formatDuration,
@@ -124,6 +125,49 @@ describe('candidateEpisodeIds', () => {
 
   it('returns null for junk', () => {
     expect(candidateEpisodeIds({ kind: 'junk' })).toBeNull()
+  })
+})
+
+describe('candidateKeyText', () => {
+  const labels: Record<string, EpisodeLabel> = {
+    '100': { id: 100, season: 1, episode: 1, title: 'Pilot', tvdb_id: 1 },
+    '200': { id: 200, season: 1, episode: 2, title: 'Second Episode', tvdb_id: 2 },
+    '300': { id: 300, season: 2, episode: 1, title: 'S2 opener', tvdb_id: 3 },
+  }
+
+  it('renders a single resolved in_series id as "SxxEyy — Title"', () => {
+    expect(candidateKeyText({ kind: 'in_series', episode_ids: [100] }, labels)).toBe('S01E01 — "Pilot"')
+  })
+
+  it('renders a resolved in_series id with no title as bare "SxxEyy"', () => {
+    const noTitle: Record<string, EpisodeLabel> = { '400': { id: 400, season: 1, episode: 4, title: null, tvdb_id: null } }
+    expect(candidateKeyText({ kind: 'in_series', episode_ids: [400] }, noTitle)).toBe('S01E04')
+  })
+
+  it('combines multiple ids sharing a season into one "SxxEyyEzz — Title"', () => {
+    expect(candidateKeyText({ kind: 'in_series', episode_ids: [100, 200] }, labels)).toBe('S01E01E02 — "Pilot"')
+  })
+
+  it('comma-joins per-id SxxEyy when ids span different seasons', () => {
+    expect(candidateKeyText({ kind: 'in_series', episode_ids: [100, 300] }, labels)).toBe('S01E01, S02E01')
+  })
+
+  it('falls back to "#<id>" for an id with no episode_labels entry', () => {
+    expect(candidateKeyText({ kind: 'in_series', episode_ids: [999] }, labels)).toBe('#999')
+  })
+
+  it('renders "different series" with tvdb/imdb ids for a cross_series key', () => {
+    expect(candidateKeyText({ kind: 'cross_series', external_ids: { tvdb: 999, imdb: 'tt123' } }, {})).toBe(
+      'different series (tvdb 999, imdb tt123)',
+    )
+  })
+
+  it('renders bare "different series" for a cross_series key with no known ids', () => {
+    expect(candidateKeyText({ kind: 'cross_series', external_ids: {} }, {})).toBe('different series')
+  })
+
+  it('renders "no match" for a junk key', () => {
+    expect(candidateKeyText({ kind: 'junk' }, {})).toBe('no match')
   })
 })
 

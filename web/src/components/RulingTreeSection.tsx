@@ -6,6 +6,7 @@ import { formatPercent, scoreBandClass } from '../lib/format'
 import { normalizedAnnotation } from '../lib/inspectData'
 import {
   candidateEpisodeIds,
+  candidateKeyText,
   flattenReport,
   formatCost,
   formatDuration,
@@ -107,6 +108,7 @@ function CandidateRow({
   const episodeIds = candidateEpisodeIds(score.key)
   const clickable = episodeIds !== null && episodeIds.length > 0
   const evidenceTitle = JSON.stringify(score.evidence)
+  const candidateTitle = candidateKeyText(score.key, detail.episode_labels) + (claimed ? ' (claimed)' : '')
   // The row wrapper is `display: contents` (no box of its own, so a shared
   // grid can subgrid it) — a background/hover class on it never paints and
   // its `title` tooltip never surfaces, so both live on each cell instead.
@@ -133,22 +135,21 @@ function CandidateRow({
           }
         : {})}
     >
-      <div className={`truncate ${cellClass}`} title={evidenceTitle}>
+      <div className={`truncate ${cellClass}`} title={candidateTitle}>
         {renderCandidateKey(score.key, detail)}
         {claimed && <span className="ml-1 text-slate-400">(claimed)</span>}
       </div>
       <div
         className={`text-right ${cellClass} ${score.derived ? 'italic text-slate-500' : scoreBandClass(score.confidence)}`}
-        title={evidenceTitle}
       >
         {formatPercent(score.confidence)}
       </div>
-      <div className={cellClass} title={evidenceTitle}>
+      <div className={cellClass}>
         <span className={`rounded px-1.5 ${SOURCE_CHIP_CLASS[chip]}`}>{chip}</span>
       </div>
       <div className={`truncate ${cellClass}`} title={evidenceTitle}>
         {evidenceEntries.map(([k, v]) => (
-          <span key={k} className="mr-1 rounded bg-slate-800 px-1.5 text-slate-400">
+          <span key={k} className="mr-1 rounded bg-slate-800 px-1.5 text-slate-400" title={`${k}=${JSON.stringify(v)}`}>
             {k}={truncate(JSON.stringify(v), 24)}
           </span>
         ))}

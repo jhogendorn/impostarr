@@ -323,6 +323,44 @@ describe('RulingTreeSection', () => {
     }
   })
 
+  it('gives the candidate cell its own plain-text title, not the evidence JSON', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    // OK Expert's claimed candidate: key { in_series, episode_ids: [100] } -> label 100 is "Pilot"
+    const cell = within(band).getByText('(claimed)').closest('div[title]')!
+    expect(cell.getAttribute('title')).toBe('S01E01 — "Pilot" (claimed)')
+  })
+
+  it('gives the candidate cell a raw #<id> title when the episode has no label', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.missing-label-expert"]')!
+    const cell = within(band).getByText('#999').closest('div[title]')!
+    expect(cell.getAttribute('title')).toBe('#999')
+  })
+
+  it('gives the candidate cell a "different series" title for a cross_series key', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root"]')!
+    const cell = within(band).getByText('different series').closest('div[title]')!
+    expect(cell.getAttribute('title')).toBe('different series (tvdb 999)')
+  })
+
+  it('gives each evidence chip its own untruncated k=value title', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    const chip = within(band).getByText('hint="strong match"')
+    expect(chip.getAttribute('title')).toBe('hint="strong match"')
+  })
+
+  it('removes the title attribute from the conf and source cells', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    const confCell = within(band).getByText('70%')
+    expect(confCell).not.toHaveAttribute('title')
+    const sourceChipEl = within(band).getByText('measured')
+    expect(sourceChipEl.parentElement).not.toHaveAttribute('title')
+  })
+
   it('fires onSelectEpisode on Enter and Space keydown of a clickable row', async () => {
     const user = userEvent.setup()
     const onSelectEpisode = vi.fn()
