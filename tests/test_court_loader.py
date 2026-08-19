@@ -1,0 +1,263 @@
+"""Tests for `impostarr.dag.loader`: data-only wheel discovery of court
+packages via `importlib.metadata`, and registry validation of the resulting
+`CourtDocument`.
+
+Fake court distributions are built as real wheel-shaped directory trees
+(`<pkg>.dist-info/{METADATA,RECORD,entry_points.txt}` + the package dir) in
+`tmp_path`, so `importlib.metadata.distributions(path=[...])` discovers and
+parses them for real -- this genuinely exercises the metadata path rather
+than mocking `entry_points()` return values. `loader._distributions` is the
+only monkeypatched seam.
+"""
+
+from __future__ import annotations
+
+import csv
+import textwrap
+from collections.abc import Sequence
+from importlib.metadata import EntryPoint, distributions
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from impostarr.dag import loader as loader_mod
+from impostarr.dag.loader import CourtLoaderError, Registry, build_registry, load_court
+from impostarr.dag.report import NodeReport
+from impostarr.plugins.base import (
+    AssetBundle,
+    ClaimedIdent,
+    IdentifierPlugin,
+    PluginResult,
+    SeriesContext,
+)
+from impostarr.plugins.judge import ChildHandle, JudgePlugin
+from impostarr.plugins.loader import LoadedPlugin
+
+
+class FakeExpertPlugin(IdentifierPlugin):
+    name = "fake-expert"
+    version = "1.0.0"
+    config_model = None
+
+    async def identify(
+        self, claimed: ClaimedIdent, assets: AssetBundle, ctx: SeriesContext
+    ) -> PluginResult:
+        return PluginResult(status="abstain", reason="fake")
+
+
+class FakeJudgeConfig(BaseModel):
+    threshold: float = 0.5
+
+
+class FakeJudgePlugin(JudgePlugin):
+    name = "fake-judge"
+    version = "1.0.0"
+    pure = True
+    order_sensitive = False
+    config_model = FakeJudgeConfig
+
+    async def weigh(self, children: Sequence[ChildHandle], config: BaseModel) -> NodeReport:
+        del children, config
+        return NodeReport(node_path="court[0]", plugin=self.name, kind="judge", status="abstain", reason="fake")
+
+
+def _registry() -> Registry:
+    experts = [LoadedPlugin(plugin=FakeExpertPlugin(), weight=1.0, config=None)]
+    judges = {"fake-judge": FakeJudgePlugin()}
+    return build_registry(experts, judges)
+
+
+def _write_record(dist_info: Path, rows: list[tuple[str, str, str]]) -> None:
+    with open(dist_info / "RECORD", "w", newline="") as f:
+        writer = csv.writer(f)
+        for row in rows:
+            writer.writerow(row)
+
+
+def _build_court_dist(
+    tmp_path: Path,
+    *,
+    pkg: str = "fake_court",
+    version: str = "1.0.0",
+    court_yml: str,
+    ep_name: str = "default",
+    extra_py_files: dict[str, int] | None = None,
+    init_size: int = 0,
+) -> Path:
+    """Builds a wheel-shaped install tree under `tmp_path` declaring one
+    `impostarr.courts` entry point pointing at `<pkg>/court.yml`.
+
+    `extra_py_files` maps relative-path -> byte size for additional `.py`
+    files to ship: written to disk (RECORD's `files` property drops entries
+    whose path doesn't exist) with that many bytes, matching RECORD's size
+    field. `init_size` lets a test make `__init__.py` non-empty.
+    """
+    dist_info = tmp_path / f"{pkg}-{version}.dist-info"
+    dist_info.mkdir(parents=True)
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+
+    (dist_info / "METADATA").write_text(
+        textwrap.dedent(f"""\
+            Metadata-Version: 2.1
+            Name: {pkg.replace('_', '-')}
+            Version: {version}
+            """)
+    )
+    (dist_info / "entry_points.txt").write_text(
+        f"[impostarr.courts]\n{ep_name} = {pkg}:court.yml\n"
+    )
+    (pkg_dir / "__init__.py").write_text("x" * init_size)
+    (pkg_dir / "court.yml").write_text(court_yml)
+
+    rows = [
+        (f"{pkg}/__init__.py", "", str(init_size)),
+        (f"{pkg}/court.yml", "", str(len(court_yml.encode()))),
+        (f"{dist_info.name}/METADATA", "", ""),
+        (f"{dist_info.name}/entry_points.txt", "", ""),
+        (f"{dist_info.name}/RECORD", "", ""),
+    ]
+    for relpath, size in (extra_py_files or {}).items():
+        (pkg_dir / relpath).write_bytes(b"x" * size)
+        rows.append((f"{pkg}/{relpath}", "", str(size)))
+    _write_record(dist_info, rows)
+
+    return tmp_path
+
+
+def _patch_distributions(monkeypatch, path: Path) -> None:
+    monkeypatch.setattr(loader_mod, "_distributions", lambda: distributions(path=[str(path)]))
+
+
+_HAPPY_COURT_YML = textwrap.dedent("""\
+    name: default
+    court:
+      - judge: fake-judge
+        config:
+          threshold: 0.7
+        hears:
+          - expert: fake-expert
+    """)
+
+
+def test_load_court_happy_path(tmp_path, monkeypatch):
+    path = _build_court_dist(tmp_path, court_yml=_HAPPY_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    doc = load_court("default", _registry())
+
+    assert doc.name == "default"
+    assert doc.root.plugin == "fake-judge"
+    assert doc.root.hears[0].plugin == "fake-expert"
+
+
+def test_load_court_never_calls_entry_point_load(tmp_path, monkeypatch):
+    path = _build_court_dist(tmp_path, court_yml=_HAPPY_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    def _boom(self: EntryPoint) -> Any:
+        raise AssertionError("court loader must never call EntryPoint.load()")
+
+    monkeypatch.setattr(EntryPoint, "load", _boom)
+
+    doc = load_court("default", _registry())
+
+    assert doc.name == "default"
+
+
+def test_module_bearing_wheel_rejected_names_the_file(tmp_path, monkeypatch):
+    path = _build_court_dist(
+        tmp_path, court_yml=_HAPPY_COURT_YML, extra_py_files={"plugin.py": 123}
+    )
+    _patch_distributions(monkeypatch, path)
+
+    with pytest.raises(CourtLoaderError, match="plugin.py"):
+        load_court("default", _registry())
+
+
+def test_nonempty_init_rejected(tmp_path, monkeypatch):
+    path = _build_court_dist(tmp_path, court_yml=_HAPPY_COURT_YML, init_size=10)
+    _patch_distributions(monkeypatch, path)
+
+    with pytest.raises(CourtLoaderError, match="__init__.py"):
+        load_court("default", _registry())
+
+
+def test_unknown_court_name_lists_available(tmp_path, monkeypatch):
+    path = _build_court_dist(tmp_path, court_yml=_HAPPY_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    with pytest.raises(CourtLoaderError, match="default") as exc_info:
+        load_court("nonexistent", _registry())
+
+    assert "nonexistent" in str(exc_info.value)
+
+
+_MISSING_EXPERT_COURT_YML = textwrap.dedent("""\
+    name: default
+    court:
+      - judge: fake-judge
+        config:
+          threshold: 0.7
+        hears:
+          - expert: missing-expert
+    """)
+
+
+def test_unknown_plugin_reference_names_path_and_lists_available(tmp_path, monkeypatch):
+    path = _build_court_dist(tmp_path, court_yml=_MISSING_EXPERT_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    with pytest.raises(CourtLoaderError) as exc_info:
+        load_court("default", _registry())
+
+    message = str(exc_info.value)
+    assert "court[0].hears[0]" in message
+    assert "missing-expert" in message
+    assert "fake-expert" in message
+
+
+_BAD_CONFIG_COURT_YML = textwrap.dedent("""\
+    name: default
+    court:
+      - judge: fake-judge
+        config:
+          threshold: not-a-number
+        hears:
+          - expert: fake-expert
+    """)
+
+
+def test_bad_judge_config_names_path_and_fields(tmp_path, monkeypatch):
+    path = _build_court_dist(tmp_path, court_yml=_BAD_CONFIG_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    with pytest.raises(CourtLoaderError) as exc_info:
+        load_court("default", _registry())
+
+    message = str(exc_info.value)
+    assert "court[0]" in message
+    assert "threshold" in message
+
+
+def test_build_registry_keys_experts_by_plugin_name():
+    experts = [LoadedPlugin(plugin=FakeExpertPlugin(), weight=1.0, config=None)]
+    judges = {"fake-judge": FakeJudgePlugin()}
+
+    registry = build_registry(experts, judges)
+
+    assert set(registry.experts) == {"fake-expert"}
+    assert set(registry.judges) == {"fake-judge"}
+
+
+def test_discover_uses_real_distribution_metadata_api(tmp_path, monkeypatch):
+    """Sanity check that the fixture itself is discoverable via the real
+    `importlib.metadata` API, independent of our loader code."""
+    path = _build_court_dist(tmp_path, court_yml=_HAPPY_COURT_YML)
+    dists = list(distributions(path=[str(path)]))
+    assert len(dists) == 1
+    eps = [ep for ep in dists[0].entry_points if ep.group == "impostarr.courts"]
+    assert len(eps) == 1
+    assert eps[0].value == "fake_court:court.yml"
