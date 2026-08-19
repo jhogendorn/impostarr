@@ -2,7 +2,7 @@ import { Gavel, Search } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { CandidateScore, EpisodeLabel, JobDetail, NodeReportNode, NormalizedCandidate } from '../api/types'
-import { formatScore, scoreBandClass } from '../lib/format'
+import { formatPercent, scoreBandClass } from '../lib/format'
 import { normalizedAnnotation } from '../lib/inspectData'
 import {
   candidateEpisodeIds,
@@ -141,7 +141,7 @@ function CandidateRow({
         className={`text-right ${cellClass} ${score.derived ? 'italic text-slate-500' : scoreBandClass(score.confidence)}`}
         title={evidenceTitle}
       >
-        {formatScore(score.confidence)}
+        {formatPercent(score.confidence)}
       </div>
       <div className={cellClass} title={evidenceTitle}>
         <span className={`rounded px-1.5 ${SOURCE_CHIP_CLASS[chip]}`}>{chip}</span>

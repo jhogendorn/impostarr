@@ -190,7 +190,7 @@ describe('RulingTreeSection', () => {
     const derivedChips = screen.getAllByText('derived')
     expect(derivedChips.length).toBeGreaterThan(0)
     // the confidence cell for the derived candidate is italic/slate, not band-coloured
-    const confCell = screen.getByText('0.00')
+    const confCell = screen.getByText('0%')
     expect(confCell.className).toContain('italic')
     expect(confCell.className).toContain('text-slate-500')
   })
