@@ -24,6 +24,7 @@ from impostarr.assets.transcribe import (
 from impostarr.config import Settings, SonarrInstance, Thresholds, ThrottleConfig, TrashConfig
 from impostarr.dag.document import CourtDocument, CourtNode
 from impostarr.dag.loader import Registry
+from impostarr.dag.report import NodeReport
 from impostarr.db import init_db, make_session_factory
 from impostarr.jobs import LeaseLost, claim_next, reap_stale, release
 from impostarr.models import (
@@ -499,6 +500,32 @@ async def test_matched_outcome(tmp_path, session_factory):
     assert len(verdicts) == 1
     assert verdicts[0].outcome == "matched"
     assert verdicts[0].s_claimed == pytest.approx(0.9)
+
+
+@respx.mock
+async def test_verdict_ruling_populated_with_court_ruling_tree(tmp_path, session_factory):
+    """Direct coverage of the `ruling` column actually being POPULATED by
+    process_job (not just present on the model) -- it's the canonical tree
+    for the API/inspect panel, since plugin_results rows are append-only
+    across reruns with no run-id and can't be reconstructed unambiguously
+    from rows alone."""
+    mock_series_and_episodes(42, [episode_json(555, episode_number=2)])
+    job_id, _ = make_pending_job(session_factory, tmp_path)
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
+
+    await process_job(job_id, deps)
+    await deps.sonarr_client.close()
+
+    verdict = get_verdicts(session_factory, job_id)[0]
+    assert verdict.ruling is not None
+
+    ruling = NodeReport.model_validate(verdict.ruling)
+    assert ruling.model_dump(mode="json") == verdict.ruling  # lossless round-trip
+    assert ruling.plugin == "fake-expert"
+    assert ruling.kind == "expert"
+    assert ruling.status == "ok"
+    assert ruling.candidates[0].confidence == pytest.approx(0.9)
 
 
 @respx.mock

@@ -41,6 +41,7 @@ from impostarr.db import init_db, make_session_factory
 from impostarr.discovery import Discoverer
 from impostarr.pipeline import PipelineDeps
 from impostarr.plugins.loader import (
+    LoadedPlugin,
     activate_plugin_overlay,
     ensure_external_plugins,
     load_judges,
@@ -119,6 +120,25 @@ def _build_interim_court(settings: Settings, registry: Registry) -> CourtDocumen
     return doc.model_copy(update={"root": _inject_expert_config(doc.root, registry)})
 
 
+def _warn_unenforced_daily_budgets(loaded_plugins: list[LoadedPlugin]) -> None:
+    """Logs one warning per expert configured with `PluginConfig.daily_budget`
+    set (not `None`): the court engine has no equivalent per-node execution-
+    budget concept (see `config.py`'s `daily_budget` docstring and
+    `docs/BACKLOG.md` item 5) and silently ignores it, so an operator relying
+    on the old cap being enforced needs to know it isn't, at startup, rather
+    than discovering it from an unexpectedly large provider bill.
+    """
+    for loaded in loaded_plugins:
+        if loaded.daily_budget is not None:
+            logger.warning(
+                "expert %r is configured with daily_budget=%s, but the court engine does "
+                "not enforce per-expert execution budgets (unenforced pending re-homing, "
+                "see docs/BACKLOG.md item 5)",
+                loaded.plugin.name,
+                loaded.daily_budget,
+            )
+
+
 @dataclass
 class InstanceRuntime:
     """Per-Sonarr-instance runtime handles that routes look up via
@@ -189,6 +209,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ensure_external_plugins(settings.plugins.sources, settings.state_dir, plugin_venv_dir)
     activate_plugin_overlay(plugin_venv_dir)
     loaded_plugins = load_plugins(settings)
+    _warn_unenforced_daily_budgets(loaded_plugins)
     loaded_judges = load_judges()
     registry = build_registry(loaded_plugins, loaded_judges)
     court_doc = _build_interim_court(settings, registry)
