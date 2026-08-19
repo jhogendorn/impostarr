@@ -65,6 +65,57 @@ class LlmContentError(RuntimeError):
     on this; it's a failure of that response, not of provider reachability."""
 
 
+class Roster(BaseModel):
+    """Whole-series episode roster for LLM prompts.
+
+    Each episode gets an opaque ref (`e<episode_id>`) so the model answers
+    with our own token instead of season/episode numbers -- see
+    `docs/llm-identification.md`: models reliably pick the right episode but
+    emit the wrong number for it, so the ref (never the number) is the
+    authoritative answer channel. `lines` render as title (+ synopsis when
+    present) per episode, one per roster entry; `refs` holds the ref ->
+    Sonarr episode-id map for local resolution.
+    """
+
+    lines: list[str]
+    refs: dict[str, int]
+
+    def render(self) -> str:
+        return "\n".join(self.lines)
+
+    def resolve(self, ref: str) -> int | None:
+        """Maps a ref the model returned back to a Sonarr episode id, or
+        `None` if it doesn't match any ref we issued -- never a guess.
+        Tolerates the ref being wrapped in brackets (e.g. `"[e688]"`), as
+        observed from real providers under `json_object` mode."""
+        ref = ref.strip()
+        if ref.startswith("[") and ref.endswith("]"):
+            ref = ref[1:-1]
+        return self.refs.get(ref)
+
+
+def build_episode_roster(episodes: list[dict[str, Any]]) -> Roster:
+    """Builds a `Roster` covering the whole series -- never scoped to the
+    claimed season, since scoping hides cross-season misplacement (see
+    `docs/llm-identification.md`). `episodes` is `SeriesContext.episodes`:
+    Sonarr-shaped dicts with `id`, `season_number`, `episode_number`,
+    `title`, and optionally `overview` (the synopsis). A missing synopsis
+    renders a title-only line rather than dropping the episode."""
+    lines = []
+    refs: dict[str, int] = {}
+    for ep in sorted(
+        episodes, key=lambda e: (e.get("season_number", 0), e.get("episode_number", 0))
+    ):
+        ref = f"e{ep['id']}"
+        refs[ref] = ep["id"]
+        line = f"[{ref}] {ep.get('title', '')}"
+        overview = ep.get("overview")
+        if overview:
+            line += f" — {overview}"
+        lines.append(line)
+    return Roster(lines=lines, refs=refs)
+
+
 def build_episode_candidates(
     llm_season: int,
     llm_episodes: list[int],
