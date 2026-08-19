@@ -351,7 +351,7 @@ produced an `ok` `plugin_results` entry, proving `subs-llm` actually ran.
 
 The stack is left running afterwards for interactive inspection at
 `http://localhost:8484` — open the queue, click into the remediated job,
-and look at its plugin results and remediation log. Pass `--down` for CI
+and look at its ruling tree and remediation log. Pass `--down` for CI
 mode (tears the stack down after asserting).
 
 Teardown: `(cd demo && docker compose down -v)`. Every run starts by
