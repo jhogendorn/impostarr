@@ -88,6 +88,35 @@ describe('InspectModal (v4)', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it('pins the Close button to the DialogPanel corner, above the sticky header, with a comfortable hit area', async () => {
+    getJobMock.mockResolvedValue(jobDetailFixture)
+    render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)
+
+    const closeButton = await screen.findByRole('button', { name: 'Close' })
+    const dialogPanel = document.body.querySelector('.max-w-7xl')!
+
+    // Direct child of the rounded DialogPanel itself (not the sticky
+    // header, which only scrolls with the header's own stacking context),
+    // so its inset reads against the modal's real top-right corner.
+    expect(closeButton.parentElement).toBe(dialogPanel)
+    expect(dialogPanel).toHaveClass('relative')
+
+    // Symmetric inset from both edges, and above the sticky header's z-20
+    // so it's never overlapped or covered while the body scrolls.
+    expect(closeButton).toHaveClass('absolute')
+    expect(closeButton).toHaveClass('right-3')
+    expect(closeButton).toHaveClass('top-3')
+    expect(closeButton).toHaveClass('z-30')
+
+    // Comfortable hit area (~32px) beyond just the glyph's own box.
+    expect(closeButton).toHaveClass('h-8')
+    expect(closeButton).toHaveClass('w-8')
+
+    // Icon/aria semantics unchanged.
+    expect(closeButton).toHaveAttribute('aria-label', 'Close')
+    expect(closeButton).toHaveTextContent('✕')
+  })
+
   it('the dialog panel carries the elevated indigo glow treatment', async () => {
     getJobMock.mockResolvedValue(jobDetailFixture)
     render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)

@@ -115,8 +115,22 @@ function InspectModal({ jobId, open, onClose, onChanged }: InspectModalProps) {
     <Dialog open={open} onClose={onClose} className="relative z-50">
       <DialogBackdrop className="fixed inset-0 bg-black/70" />
       <div className="fixed inset-0 flex items-center justify-center p-4">
-        <DialogPanel className="glow-elevated flex max-h-[85vh] w-[90vw] max-w-7xl flex-col overflow-hidden rounded-lg bg-slate-900 text-slate-100">
+        <DialogPanel className="glow-elevated relative flex max-h-[85vh] w-[90vw] max-w-7xl flex-col overflow-hidden rounded-lg bg-slate-900 text-slate-100">
           <DialogTitle className="sr-only">{`Job #${jobId} inspect panel`}</DialogTitle>
+
+          {/* Positioned against DialogPanel itself (not the sticky header
+           * below, which is only a scrolling child) so the inset reads
+           * against the modal's own top-right corner and radius, and
+           * z-30 so it stays above the sticky header's z-20 rather than
+           * scrolling as part of the banner row. */}
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+            className="absolute right-3 top-3 z-30 flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+          >
+            ✕
+          </button>
 
           {/* Scroll container is a separate element from the rounded,
            * clipping DialogPanel above: `position: sticky` combined with
@@ -136,19 +150,12 @@ function InspectModal({ jobId, open, onClose, onChanged }: InspectModalProps) {
              * gap from the modal's top edge to the banner reads the same as
              * the side gaps (previously pt-4, visibly tighter than px-6). */}
             <div className="sticky top-0 z-20 border-b border-slate-800 bg-slate-900 px-6 pb-4 pt-6">
-              <button
-                type="button"
-                aria-label="Close"
-                onClick={onClose}
-                className="absolute right-4 top-3 z-10 rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-              >
-                ✕
-              </button>
               {/* Sections A (banner) + B (action bar) now share one
                * bordered/glow section (item 3) instead of two separate
-               * blocks. pr-10 clears the absolutely-positioned close button
-               * — kept on the banner's own line only (not the whole section)
-               * so ActionBar's row keeps its full width. */}
+               * blocks. pr-10 clears the close button pinned to the
+               * DialogPanel corner above — kept on the banner's own line
+               * only (not the whole section) so ActionBar's row keeps its
+               * full width. */}
               <div className="glow-panel rounded-lg p-4">
                 <div className="pr-10">{detail && <ProposedActionBanner job={detail} hoverKey={hoverKey} />}</div>
                 {detail && selectedEpisodeId !== null && (
