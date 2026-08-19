@@ -8,7 +8,7 @@ from .base import (
     PluginResult,
     SeriesContext,
 )
-from .judge import ChildHandle, JudgePlugin
+from .judge import ChildHandle, JudgeContext, JudgePlugin
 from .loader import (
     LoadedPlugin,
     activate_plugin_overlay,
@@ -25,6 +25,7 @@ __all__ = [
     "ClaimedIdent",
     "ExternalIds",
     "IdentifierPlugin",
+    "JudgeContext",
     "JudgePlugin",
     "LoadedPlugin",
     "PluginResult",

@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from pydantic import BaseModel
 
 from impostarr.dag import NodeReport
-from impostarr.plugins import ChildHandle, JudgePlugin
+from impostarr.plugins import ChildHandle, JudgeContext, JudgePlugin
 
 
 class _FakeConfig(BaseModel):
@@ -25,6 +25,18 @@ class _FakeChildHandle:
         return self._report
 
 
+class _FakeJudgeContext:
+    """Minimal stand-in for the executor's real JudgeContext -- unused by
+    `_FakeJudge` below, which does no composition, so both methods simply
+    signal "not needed for this test" rather than doing real work."""
+
+    def resolve_judge(self, name: str) -> JudgePlugin:
+        raise KeyError(name)
+
+    def handle_for(self, report: NodeReport) -> ChildHandle:
+        return _FakeChildHandle(label=None, plugin="wrapped", kind="judge", report=report)
+
+
 class _FakeJudge(JudgePlugin):
     name = "fake-judge"
     version = "1.0.0"
@@ -32,7 +44,9 @@ class _FakeJudge(JudgePlugin):
     order_sensitive = False
     config_model = _FakeConfig
 
-    async def weigh(self, children: Sequence[ChildHandle], config: BaseModel) -> NodeReport:
+    async def weigh(
+        self, children: Sequence[ChildHandle], config: BaseModel, ctx: JudgeContext
+    ) -> NodeReport:
         return NodeReport(
             node_path="court[0]",
             plugin=self.name,
@@ -60,6 +74,12 @@ def test_child_handle_is_structural_protocol():
     assert isinstance(handle, ChildHandle)
 
 
+def test_judge_context_is_structural_protocol():
+    # Same story as ChildHandle: a plain object with the right shape
+    # satisfies JudgeContext without inheriting from it.
+    assert isinstance(_FakeJudgeContext(), JudgeContext)
+
+
 def test_judge_plugin_exposes_metadata():
     judge = _FakeJudge()
     assert judge.name == "fake-judge"
@@ -83,7 +103,7 @@ async def test_weigh_returns_node_report():
             candidates=[],
         ),
     )
-    report = await judge.weigh([handle], _FakeConfig())
+    report = await judge.weigh([handle], _FakeConfig(), _FakeJudgeContext())
     assert isinstance(report, NodeReport)
     assert report.status == "ok"
     assert report.kind == "judge"
@@ -91,6 +111,6 @@ async def test_weigh_returns_node_report():
 
 async def test_weigh_with_no_children_abstains():
     judge = _FakeJudge()
-    report = await judge.weigh([], _FakeConfig())
+    report = await judge.weigh([], _FakeConfig(), _FakeJudgeContext())
     assert report.status == "abstain"
     assert report.reason == "no children"

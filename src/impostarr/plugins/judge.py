@@ -26,6 +26,17 @@ composition, not an embedded alternative algorithm.
 serves multiple court-document nodes with different configs (e.g. two
 `logodds` nodes, one with `reject_outliers: true` and one without), so
 config can't be bound once at construction time.
+
+`weigh()` also takes a `JudgeContext`, the executor-constructed handle to
+config-level composition (spec: "one thing per plugin" — a judge MAY
+reference another judge by name, e.g. `tier`'s `fuse_with: logodds`, but
+that is composition, never an embedded alternative algorithm).
+`ctx.resolve_judge(name)` looks the named judge up in the registry (never
+the judge's own job — judges never touch the registry directly);
+`ctx.handle_for(report)` wraps an already-evaluated `NodeReport` as a
+`ChildHandle` so one judge can convene another over reports it has already
+heard (`evaluate()` on that handle returns the wrapped report without
+re-executing anything).
 """
 
 from __future__ import annotations
@@ -50,6 +61,25 @@ class ChildHandle(Protocol):
     async def evaluate(self) -> NodeReport: ...
 
 
+@runtime_checkable
+class JudgeContext(Protocol):
+    """Executor-constructed context passed to `weigh()`, resolving
+    config-level composition (`fuse_with: logodds` and the like) without a
+    judge ever touching the plugin registry directly.
+
+    `resolve_judge(name)` returns the registered `JudgePlugin` instance for
+    `name` (raises `KeyError` for an unregistered name). `handle_for(report)`
+    wraps an already-evaluated `NodeReport` as a `ChildHandle` whose
+    `evaluate()` returns that report verbatim, without re-executing
+    anything -- this is how e.g. `tier` convenes another judge over the
+    reports it has heard so far.
+    """
+
+    def resolve_judge(self, name: str) -> JudgePlugin: ...
+
+    def handle_for(self, report: NodeReport) -> ChildHandle: ...
+
+
 class JudgePlugin(ABC):
     """Base class for judge plugins, discovered via the `impostarr.judges`
     entry-point group.
@@ -69,4 +99,6 @@ class JudgePlugin(ABC):
     config_model: ClassVar[type[BaseModel]]
 
     @abstractmethod
-    async def weigh(self, children: Sequence[ChildHandle], config: BaseModel) -> NodeReport: ...
+    async def weigh(
+        self, children: Sequence[ChildHandle], config: BaseModel, ctx: JudgeContext
+    ) -> NodeReport: ...
