@@ -29,6 +29,8 @@ whisper-subs = "impostarr_expert_whisper_subs:WhisperSubsPlugin"
 subs-llm = "impostarr_expert_subs_llm:SubsLlmPlugin"
 transcript-llm = "impostarr_expert_transcript_llm:TranscriptLlmPlugin"
 
+[project.entry-points."impostarr.judges"]
+
 [project.entry-points."impostarr.transcribers"]
 faster-whisper = "impostarr.plugins.transcribers:faster_whisper_factory"
 whisper-cpp = "impostarr.plugins.transcribers:whisper_cpp_factory"

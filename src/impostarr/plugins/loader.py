@@ -25,6 +25,15 @@ so entry points installed into it become discoverable. It is intentionally
 NOT called by `load_plugins` — wiring extraction/discovery order is the
 composition root's job (`main.py`), which must call it before
 `load_plugins` at startup.
+
+`load_judges` mirrors `load_plugins`' discovery/error-handling shape for
+the `impostarr.judges` entry-point group, but judges are stateless
+(`JudgePlugin.weigh` takes `config` per call rather than binding it at
+construction, per `plugins/judge.py`'s docstring), so there is no
+per-plugin `Settings` config to thread through at load time: the registry
+is just `{entry point name: bare JudgePlugin instance}`. As with
+`load_plugins`, one judge's discovery/instantiation failure or wrong-type
+result is logged and skipped, never crashes the loader.
 """
 
 from __future__ import annotations
@@ -41,10 +50,12 @@ from pydantic import BaseModel
 
 from ..config import Settings
 from .base import IdentifierPlugin
+from .judge import JudgePlugin
 
 logger = logging.getLogger(__name__)
 
 ENTRY_POINT_GROUP = "impostarr.experts"
+JUDGE_ENTRY_POINT_GROUP = "impostarr.judges"
 LOCK_FILENAME = "plugins.lock"
 UV_TIMEOUT_S = 300
 
@@ -100,6 +111,34 @@ def load_plugins(settings: Settings) -> list[LoadedPlugin]:
             logger.warning("configured identifier plugin %r has no matching entry point", name)
 
     return loaded
+
+
+def load_judges() -> dict[str, JudgePlugin]:
+    judges: dict[str, JudgePlugin] = {}
+    eps = list(entry_points(group=JUDGE_ENTRY_POINT_GROUP))
+
+    for ep in eps:
+        try:
+            judge_cls = ep.load()
+        except Exception:
+            logger.exception("failed to load judge plugin entry point %r", ep.name)
+            continue
+
+        try:
+            judge = judge_cls()
+        except Exception:
+            logger.exception("failed to instantiate judge plugin %r", ep.name)
+            continue
+
+        if not isinstance(judge, JudgePlugin):
+            logger.error(
+                "entry point %r did not produce a JudgePlugin instance: %r", ep.name, judge
+            )
+            continue
+
+        judges[ep.name] = judge
+
+    return judges
 
 
 def _run_uv(cmd: list[str]) -> bool:

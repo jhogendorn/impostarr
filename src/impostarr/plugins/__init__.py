@@ -9,7 +9,13 @@ from .base import (
     SeriesContext,
 )
 from .judge import ChildHandle, JudgePlugin
-from .loader import LoadedPlugin, activate_plugin_overlay, ensure_external_plugins, load_plugins
+from .loader import (
+    LoadedPlugin,
+    activate_plugin_overlay,
+    ensure_external_plugins,
+    load_judges,
+    load_plugins,
+)
 
 __all__ = [
     "AssetBundle",
@@ -25,5 +31,6 @@ __all__ = [
     "SeriesContext",
     "activate_plugin_overlay",
     "ensure_external_plugins",
+    "load_judges",
     "load_plugins",
 ]
