@@ -30,6 +30,7 @@ subs-llm = "impostarr_expert_subs_llm:SubsLlmPlugin"
 transcript-llm = "impostarr_expert_transcript_llm:TranscriptLlmPlugin"
 
 [project.entry-points."impostarr.judges"]
+linear = "impostarr_judge_linear:LinearJudge"
 
 [project.entry-points."impostarr.transcribers"]
 faster-whisper = "impostarr.plugins.transcribers:faster_whisper_factory"
@@ -58,6 +59,7 @@ packages = [
     "src/impostarr_expert_whisper_subs",
     "src/impostarr_expert_subs_llm",
     "src/impostarr_expert_transcript_llm",
+    "src/impostarr_judge_linear",
 ]
 
 [tool.pytest.ini_options]
