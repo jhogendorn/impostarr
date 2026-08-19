@@ -1,8 +1,9 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { EpisodeLabel, JobDetail, NodeReportNode } from '../api/types'
 import { flattenReport } from '../lib/rulingTree'
 import RulingTreeSection from './RulingTreeSection'
+import { jobDetailFixture } from './testFixtures'
 
 const EMPTY_STATS = { duration_s: null, tokens_in: null, tokens_out: null, cost: null, provider: null, model: null }
 
@@ -74,6 +75,35 @@ const skippedExpert: NodeReportNode = {
   stats: EMPTY_STATS,
 }
 
+/** Two ids ([100, 300]) sharing a season, both present in `episodeLabels` —
+ * exercises the "shared season" combined-EpisodeRef branch of
+ * `renderCandidateKey`. */
+const multiEpisodeExpert: NodeReportNode = {
+  node_path: 'root.multi-episode-expert',
+  label: 'Multi Episode Expert',
+  plugin: 'multi-episode-expert-plugin',
+  kind: 'expert',
+  status: 'ok',
+  candidates: [{ key: { kind: 'in_series', episode_ids: [100, 300] }, confidence: 0.6, evidence: {}, derived: false }],
+  reason: null,
+  children: [],
+  stats: EMPTY_STATS,
+}
+
+/** A single id (999) with no `episodeLabels` entry at all — exercises the
+ * missing-label `#<id>` fallback branch of `renderCandidateKey`. */
+const missingLabelExpert: NodeReportNode = {
+  node_path: 'root.missing-label-expert',
+  label: 'Missing Label Expert',
+  plugin: 'missing-label-expert-plugin',
+  kind: 'expert',
+  status: 'ok',
+  candidates: [{ key: { kind: 'in_series', episode_ids: [999] }, confidence: 0.4, evidence: {}, derived: false }],
+  reason: null,
+  children: [],
+  stats: EMPTY_STATS,
+}
+
 const rootJudge: NodeReportNode = {
   node_path: 'root',
   label: null,
@@ -91,69 +121,45 @@ const rootJudge: NodeReportNode = {
     },
   ],
   reason: null,
-  children: [okExpert, abstainExpert, errorExpert, skippedExpert],
+  children: [okExpert, abstainExpert, errorExpert, skippedExpert, multiEpisodeExpert, missingLabelExpert],
   stats: EMPTY_STATS,
 }
 
 const episodeLabels: Record<string, EpisodeLabel> = {
   '100': { id: 100, season: 1, episode: 1, title: 'Pilot', tvdb_id: 378653 },
   '200': { id: 200, season: 1, episode: 2, title: 'Second Episode', tvdb_id: 378654 },
+  '300': { id: 300, season: 1, episode: 3, title: 'Third Episode', tvdb_id: 378655 },
 }
 
-function jobDetailFixture(reportTree: NodeReportNode | null): JobDetail {
+function buildDetail(reportTree: NodeReportNode | null): JobDetail {
   return {
-    job: { id: 42, status: 'quarantine', attempts: 1, created_at: '2026-08-01T00:00:00Z', updated_at: '2026-08-02T00:00:00Z' },
-    instance: 'main',
-    external_ids: null,
-    file: {
-      series_id: 10,
-      episode_ids: [100],
-      episode_file_id: 555,
-      sonarr_path: '/media/Show/Season 01/Show.S01E01.mkv',
-      local_path: null,
-      size: null,
-      content_hash: null,
-      quality: null,
-      languages: null,
-      history_id: null,
-      download_id: null,
-      source_title: null,
-      indexer: null,
-      guid: null,
-    },
-    plugin_results: [],
-    verdict: null,
+    ...jobDetailFixture,
     report_tree: reportTree,
-    assets: [],
     episode_labels: episodeLabels,
-    series_episodes: [],
-    reference_subtitles: [],
-    frame_hash_present: false,
-    frame_hash: null,
-    phash_corpus: null,
-  } as JobDetail
+    file: { ...jobDetailFixture.file, episode_ids: [100] },
+  }
 }
 
 describe('RulingTreeSection', () => {
   it('returns null when report_tree is null', () => {
-    const { container } = render(<RulingTreeSection detail={jobDetailFixture(null)} onSelectEpisode={vi.fn()} />)
+    const { container } = render(<RulingTreeSection detail={buildDetail(null)} onSelectEpisode={vi.fn()} />)
     expect(container).toBeEmptyDOMElement()
   })
 
   it('renders the "Ruling" heading', () => {
-    render(<RulingTreeSection detail={jobDetailFixture(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
     expect(screen.getByRole('heading', { name: 'Ruling' })).toBeInTheDocument()
   })
 
   it('renders all 9 header labels', () => {
-    render(<RulingTreeSection detail={jobDetailFixture(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
     for (const label of ['node', 'candidate', 'conf', 'source', 'evidence', 'time', 'tokens', 'cost', 'model']) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
   })
 
   it('renders one band per flattenReport entry', () => {
-    const detail = jobDetailFixture(rootJudge)
+    const detail = buildDetail(rootJudge)
     render(<RulingTreeSection detail={detail} onSelectEpisode={vi.fn()} />)
     const flat = flattenReport(rootJudge)
     for (const { node } of flat) {
@@ -164,7 +170,7 @@ describe('RulingTreeSection', () => {
   })
 
   it('renders node display names, label overriding plugin', () => {
-    render(<RulingTreeSection detail={jobDetailFixture(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
     // okExpert has a label -> shows label, not plugin name
     expect(screen.getByText('OK Expert')).toBeInTheDocument()
     expect(screen.queryByText('ok-expert-plugin')).not.toBeInTheDocument()
@@ -173,13 +179,13 @@ describe('RulingTreeSection', () => {
   })
 
   it('shows a (claimed) marker on the claimed candidate row', () => {
-    render(<RulingTreeSection detail={jobDetailFixture(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
     const claimedMarkers = screen.getAllByText('(claimed)')
     expect(claimedMarkers.length).toBeGreaterThan(0)
   })
 
   it('renders a derived candidate italic with a "derived" source chip', () => {
-    render(<RulingTreeSection detail={jobDetailFixture(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
     const derivedChips = screen.getAllByText('derived')
     expect(derivedChips.length).toBeGreaterThan(0)
     // the confidence cell for the derived candidate is italic/slate, not band-coloured
@@ -189,24 +195,25 @@ describe('RulingTreeSection', () => {
   })
 
   it('renders a "measured" source chip for a non-derived expert candidate', () => {
-    render(<RulingTreeSection detail={jobDetailFixture(rootJudge)} onSelectEpisode={vi.fn()} />)
-    expect(screen.getByText('measured')).toBeInTheDocument()
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    expect(within(band).getByText('measured')).toBeInTheDocument()
   })
 
   it('renders a "fused" source chip for a non-derived judge candidate', () => {
-    render(<RulingTreeSection detail={jobDetailFixture(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
     expect(screen.getAllByText('fused').length).toBeGreaterThan(0)
   })
 
   it('renders abstain/error/skipped reason rows with the right prefix', () => {
-    render(<RulingTreeSection detail={jobDetailFixture(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
     expect(screen.getByText('abstain: no subtitle track found')).toBeInTheDocument()
     expect(screen.getByText('error: provider timeout')).toBeInTheDocument()
     expect(screen.getByText('skipped: (no reason given)')).toBeInTheDocument()
   })
 
   it('renders formatted stats for a node with values, and "—" for a node with null stats', () => {
-    render(<RulingTreeSection detail={jobDetailFixture(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
     expect(screen.getByText('41.3s')).toBeInTheDocument()
     expect(screen.getByText('14.2k / 400')).toBeInTheDocument()
     expect(screen.getByText('$0.0041')).toBeInTheDocument()
@@ -214,5 +221,22 @@ describe('RulingTreeSection', () => {
     // root judge's stats are all null -> em-dashes
     const rootBand = document.querySelector('[data-node-path="root"]')!
     expect(rootBand.textContent).toContain('—')
+  })
+
+  it('renders a single combined SxxEyyEzz reference for a multi-id in_series candidate sharing a season', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.multi-episode-expert"]')!
+    // one combined reference: a single "S01" prefix immediately followed by
+    // both episode segments, not two separate "S01Exx" refs joined by ", "
+    expect(band.textContent).toContain('S01E01E03')
+    expect(band.textContent).not.toContain(',')
+    expect(within(band).getByRole('link', { name: 'E01' })).toBeInTheDocument()
+    expect(within(band).getByRole('link', { name: 'E03' })).toBeInTheDocument()
+  })
+
+  it('renders the raw #<id> text for an in_series candidate id with no episode_labels entry', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.missing-label-expert"]')!
+    expect(within(band).getByText('#999')).toBeInTheDocument()
   })
 })
