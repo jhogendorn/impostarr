@@ -129,7 +129,12 @@ def _node(
 
 
 class FakeExpertConfig(BaseModel):
-    label: str = "expert"
+    # `tag`, not `label`: this is a call-tracking marker for CALL_LOG, distinct
+    # from the real document `label:` concept (`CourtNode.label` /
+    # `NodeReport.label`) -- the earlier name collision here is exactly what
+    # let the label-stamping bug (behaviour: label must be stamped in
+    # evaluate_node's model_copy) slip past these tests.
+    tag: str = "expert"
     confidence: float = 0.9
     status: str = "ok"
     normalizes_to_claimed: bool = True
@@ -146,7 +151,7 @@ class FakeExpert(IdentifierPlugin):
         self, claimed: ClaimedIdent, assets: AssetBundle, ctx: SeriesContext
     ) -> PluginResult:
         cfg = self.config if isinstance(self.config, FakeExpertConfig) else FakeExpertConfig()
-        CALL_LOG.append(cfg.label)
+        CALL_LOG.append(cfg.tag)
         if cfg.delay:
             await asyncio.sleep(cfg.delay)
         if cfg.raises:
@@ -228,7 +233,7 @@ async def test_judge_context_resolve_and_handle_for(session_factory):
     job_id = make_job(session_factory)
     doc_root = _node(
         "court[0]", "judge", "context-probe",
-        hears=[_node("court[0].hears[0]", "expert", "fake-expert", config={"label": "e0"})],
+        hears=[_node("court[0].hears[0]", "expert", "fake-expert", config={"tag": "e0"})],
     )
     registry = _registry({"context-probe": ContextProbeJudge()})
     from impostarr.dag.document import CourtDocument
@@ -252,7 +257,7 @@ async def test_expert_leaf_normalizes_and_flags_claimed(session_factory):
         name="test",
         root=_node(
             "court[0]", "expert", "fake-expert",
-            config={"label": "solo", "confidence": 0.77, "normalizes_to_claimed": True},
+            config={"tag": "solo", "confidence": 0.77, "normalizes_to_claimed": True},
         ),
     )
     report = await run_court(doc, _registry({}), make_job_ctx(job_id), session_factory)
@@ -276,7 +281,7 @@ async def test_expert_leaf_claimed_key_rule_derives_zero_when_no_match(session_f
         name="test",
         root=_node(
             "court[0]", "expert", "fake-expert",
-            config={"label": "disputer", "confidence": 0.9, "normalizes_to_claimed": False},
+            config={"tag": "disputer", "confidence": 0.9, "normalizes_to_claimed": False},
         ),
     )
     report = await run_court(doc, _registry({}), make_job_ctx(job_id), session_factory)
@@ -312,8 +317,8 @@ async def test_stamped_report_round_trips_losslessly(session_factory):
         root=_node(
             "court[0]", "judge", "gather-two",
             hears=[
-                _node("court[0].hears[0]", "expert", "fake-expert", config={"label": "c0"}),
-                _node("court[0].hears[1]", "expert", "fake-expert", config={"label": "c1"}),
+                _node("court[0].hears[0]", "expert", "fake-expert", config={"tag": "c0"}),
+                _node("court[0].hears[1]", "expert", "fake-expert", config={"tag": "c1"}),
             ],
         ),
     )
@@ -334,7 +339,7 @@ async def test_expert_result_cached_across_runs(session_factory):
     job_id = make_job(session_factory)
     doc = CourtDocument(
         name="test",
-        root=_node("court[0]", "expert", "fake-expert", config={"label": "cacheme"}),
+        root=_node("court[0]", "expert", "fake-expert", config={"tag": "cacheme"}),
     )
     ctx = make_job_ctx(job_id)
 
@@ -361,7 +366,7 @@ async def test_expert_result_cached_candidates_match_exactly(session_factory):
         name="test",
         root=_node(
             "court[0]", "expert", "fake-expert",
-            config={"label": "cache-candidates", "confidence": 0.63, "normalizes_to_claimed": False},
+            config={"tag": "cache-candidates", "confidence": 0.63, "normalizes_to_claimed": False},
         ),
     )
     ctx = make_job_ctx(job_id)
@@ -385,13 +390,13 @@ async def test_expert_result_not_cached_when_config_differs(session_factory):
     ctx = make_job_ctx(job_id)
 
     doc_a = CourtDocument(
-        name="a", root=_node("court[0]", "expert", "fake-expert", config={"label": "variant"}),
+        name="a", root=_node("court[0]", "expert", "fake-expert", config={"tag": "variant"}),
     )
     doc_b = CourtDocument(
         name="b",
         root=_node(
             "court[0]", "expert", "fake-expert",
-            config={"label": "variant", "confidence": 0.42},
+            config={"tag": "variant", "confidence": 0.42},
         ),
     )
 
@@ -409,7 +414,7 @@ async def test_abstain_result_not_cached(session_factory):
     doc = CourtDocument(
         name="test",
         root=_node(
-            "court[0]", "expert", "fake-expert", config={"label": "flaky", "status": "abstain"},
+            "court[0]", "expert", "fake-expert", config={"tag": "flaky", "status": "abstain"},
         ),
     )
 
@@ -431,8 +436,8 @@ async def test_persists_one_row_per_node_report(session_factory):
         root=_node(
             "court[0]", "judge", "gather-two",
             hears=[
-                _node("court[0].hears[0]", "expert", "fake-expert", config={"label": "c0"}),
-                _node("court[0].hears[1]", "expert", "fake-expert", config={"label": "c1"}),
+                _node("court[0].hears[0]", "expert", "fake-expert", config={"tag": "c0"}),
+                _node("court[0].hears[1]", "expert", "fake-expert", config={"tag": "c1"}),
             ],
         ),
     )
@@ -462,7 +467,7 @@ async def test_cache_hit_still_persists_a_new_row(session_factory):
     job_id = make_job(session_factory)
     doc = CourtDocument(
         name="test",
-        root=_node("court[0]", "expert", "fake-expert", config={"label": "twice"}),
+        root=_node("court[0]", "expert", "fake-expert", config={"tag": "twice"}),
     )
     ctx = make_job_ctx(job_id)
 
@@ -472,6 +477,44 @@ async def test_cache_hit_still_persists_a_new_row(session_factory):
     rows = rows_for(session_factory, job_id)
     assert len(rows) == 2
     assert all(r.status == "ok" for r in rows)
+
+
+# -- behaviour 5: label stamping --------------------------------------------
+
+
+async def test_label_stamped_on_report_and_persisted_row(session_factory):
+    """`label` is a declared `NodeReport` field (`dag/report.py`), exactly
+    like `node_path` -- `evaluate_node`'s `model_copy(update=...)` must set
+    it from the document's `CourtNode.label`, same as it does for
+    `node_path`/`stats`, or the serialized tree Task 10 attaches to
+    verdicts would carry no labels while the DB rows do (they already get
+    `node_label` from the `CourtNode` passed to `_persist`, independent of
+    this)."""
+    from impostarr.dag.document import CourtDocument
+
+    job_id = make_job(session_factory)
+    doc = CourtDocument(
+        name="test",
+        root=_node(
+            "court[0]", "judge", "gather-two",
+            hears=[
+                _node(
+                    "court[0].hears[0]", "expert", "fake-expert",
+                    config={"tag": "c0"}, label="free experts",
+                ),
+                _node("court[0].hears[1]", "expert", "fake-expert", config={"tag": "c1"}),
+            ],
+        ),
+    )
+    registry = _registry({"gather-two": GatherJudge()})
+    report = await run_court(doc, registry, make_job_ctx(job_id), session_factory)
+
+    labeled_child = next(c for c in report.children if c.node_path == "court[0].hears[0]")
+    assert labeled_child.label == "free experts"
+
+    rows = rows_for(session_factory, job_id)
+    by_path = {r.node_path: r for r in rows}
+    assert by_path["court[0].hears[0]"].node_label == "free experts"
 
 
 # -- behaviour 6: concurrency ------------------------------------------
@@ -506,8 +549,8 @@ async def test_order_sensitive_judge_never_runs_unheard_child(session_factory):
         root=_node(
             "court[0]", "judge", "stop-after-first",
             hears=[
-                _node("court[0].hears[0]", "expert", "fake-expert", config={"label": "first"}),
-                _node("court[0].hears[1]", "expert", "fake-expert", config={"label": "second"}),
+                _node("court[0].hears[0]", "expert", "fake-expert", config={"tag": "first"}),
+                _node("court[0].hears[1]", "expert", "fake-expert", config={"tag": "second"}),
             ],
         ),
     )
@@ -530,11 +573,11 @@ async def test_non_order_sensitive_children_evaluate_concurrently(session_factor
             hears=[
                 _node(
                     "court[0].hears[0]", "expert", "fake-expert",
-                    config={"label": "slow0", "delay": 0.15},
+                    config={"tag": "slow0", "delay": 0.15},
                 ),
                 _node(
                     "court[0].hears[1]", "expert", "fake-expert",
-                    config={"label": "slow1", "delay": 0.15},
+                    config={"tag": "slow1", "delay": 0.15},
                 ),
             ],
         ),
@@ -559,12 +602,12 @@ async def test_unreached_children_stamped_skipped(session_factory):
         root=_node(
             "court[0]", "judge", "stop-after-first",
             hears=[
-                _node("court[0].hears[0]", "expert", "fake-expert", config={"label": "first"}),
+                _node("court[0].hears[0]", "expert", "fake-expert", config={"tag": "first"}),
                 _node(
                     "court[0].hears[1]", "judge", "gather-two",
                     hears=[
-                        _node("court[0].hears[1].hears[0]", "expert", "fake-expert", config={"label": "nested0"}),
-                        _node("court[0].hears[1].hears[1]", "expert", "fake-expert", config={"label": "nested1"}),
+                        _node("court[0].hears[1].hears[0]", "expert", "fake-expert", config={"tag": "nested0"}),
+                        _node("court[0].hears[1].hears[1]", "expert", "fake-expert", config={"tag": "nested1"}),
                     ],
                 ),
             ],
@@ -617,8 +660,8 @@ async def test_purity_violation_replaces_report_with_error(session_factory):
         root=_node(
             "court[0]", "judge", "lying-pure",
             hears=[
-                _node("court[0].hears[0]", "expert", "fake-expert", config={"label": "heard"}),
-                _node("court[0].hears[1]", "expert", "fake-expert", config={"label": "unheard"}),
+                _node("court[0].hears[0]", "expert", "fake-expert", config={"tag": "heard"}),
+                _node("court[0].hears[1]", "expert", "fake-expert", config={"tag": "unheard"}),
             ],
         ),
     )
@@ -639,7 +682,7 @@ async def test_duration_stamped_on_evaluated_nodes(session_factory):
     job_id = make_job(session_factory)
     doc = CourtDocument(
         name="test",
-        root=_node("court[0]", "expert", "fake-expert", config={"label": "timed"}),
+        root=_node("court[0]", "expert", "fake-expert", config={"tag": "timed"}),
     )
     report = await run_court(doc, _registry({}), make_job_ctx(job_id), session_factory)
 
@@ -665,6 +708,12 @@ class RaisingJudge(JudgePlugin):
 
 
 async def test_raising_judge_becomes_error_report_and_run_continues(session_factory):
+    """`RaisingJudge` is `order_sensitive = False`, so its child is eagerly
+    started (`asyncio.create_task`) before `weigh()` is even called -- and
+    `weigh()` here raises immediately without touching `children` at all.
+    Pin that the eager sibling still evaluates and persists regardless: the
+    executor's post-`weigh()` `asyncio.gather(*(h.finish() ...))` must run
+    even down the exception path, not skip it."""
     from impostarr.dag.document import CourtDocument
 
     job_id = make_job(session_factory)
@@ -672,7 +721,7 @@ async def test_raising_judge_becomes_error_report_and_run_continues(session_fact
         name="test",
         root=_node(
             "court[0]", "judge", "raising",
-            hears=[_node("court[0].hears[0]", "expert", "fake-expert", config={"label": "sibling"})],
+            hears=[_node("court[0].hears[0]", "expert", "fake-expert", config={"tag": "sibling"})],
         ),
     )
     registry = _registry({"raising": RaisingJudge()})
@@ -680,10 +729,13 @@ async def test_raising_judge_becomes_error_report_and_run_continues(session_fact
 
     assert report.status == "error"
     assert "judge boom" in (report.reason or "")
+    assert CALL_LOG == ["sibling"]  # eager sibling still ran despite weigh() raising
 
     rows = rows_for(session_factory, job_id)
     by_path = {r.node_path: r for r in rows}
     assert by_path["court[0]"].status == "error"
+    assert by_path["court[0].hears[0]"].status == "ok"
+    assert by_path["court[0].hears[0]"].plugin_name == "fake-expert"
 
 
 # -- behaviour 10: no dry-run branch anywhere in this module ---------------

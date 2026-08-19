@@ -82,11 +82,14 @@ skipped row has no cache-key meaning (skipped: nothing ran; judge: not
 cached), so both reuse `node_config_fingerprint` there -- a defensible
 filler, not a second cache dimension.
 
-**node_path stamping.** Every report a judge returns declares `node_path=""`
-(`dag/report.py`'s documented placeholder); this module stamps the
-document-derived positional path (`CourtNode.node_path`, already computed
-by `dag/document.py` at parse time -- purely structural, independent of
-`label`) onto whatever report it obtains -- for a leaf, the report this
+**node_path/label stamping.** Every report a judge returns declares
+`node_path=""` (`dag/report.py`'s documented placeholder) and doesn't know
+its own `label` at all -- `weigh()` has no reason to set either, since both
+are document-tree facts about the node being evaluated, not something the
+judge algorithm computes. This module stamps both, from the `CourtNode`
+being evaluated (`node.node_path`, already computed by `dag/document.py` at
+parse time -- purely structural, independent of `label`; and `node.label`
+itself) onto whatever report it obtains -- for a leaf, the report this
 module built itself; for a judge, whatever `weigh()` returned (replaced with
 an error report first, if a purity violation was caught) -- immediately
 before persisting/returning it. Reports already embedded in a parent's
@@ -343,6 +346,7 @@ class _Executor:
         stamped = report.model_copy(
             update={
                 "node_path": node.node_path,
+                "label": node.label,
                 "stats": report.stats.model_copy(update={"duration_s": duration}),
             }
         )
@@ -565,6 +569,10 @@ class _Executor:
     ) -> None:
         if raw_candidates is not None:
             candidates_json = [c.model_dump(mode="json") for c in raw_candidates]
+            # Pre-existing duplication, acknowledged not fixed here: this
+            # normalize() call re-derives what _score_candidates() already
+            # computed for report.candidates -- change both together if
+            # normalize()'s semantics ever change.
             normalized_json = [
                 normalize(c, self.job_ctx.series_ctx, self.job_ctx.claimed).model_dump(mode="json")
                 for c in raw_candidates
