@@ -311,6 +311,18 @@ describe('RulingTreeSection', () => {
     expect(nonClickableWrapper).not.toHaveAttribute('tabindex')
   })
 
+  it('top-aligns the node cell and the four stat cells instead of centering them', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    const cells = Array.from(band.children) as HTMLElement[]
+    // gridColumn 1 (node) plus the four stat cells (6-9): time, tokens, cost, model
+    const topAligned = [cells[0], cells[2], cells[3], cells[4], cells[5]]
+    for (const cell of topAligned) {
+      expect(cell.className).toContain('items-start')
+      expect(cell.className).not.toContain('items-center')
+    }
+  })
+
   it('fires onSelectEpisode on Enter and Space keydown of a clickable row', async () => {
     const user = userEvent.setup()
     const onSelectEpisode = vi.fn()

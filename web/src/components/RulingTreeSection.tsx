@@ -179,7 +179,7 @@ function NodeBand({
       className="mb-2 grid gap-x-3 rounded-lg border border-slate-800 bg-slate-900/60 p-2"
       style={{ gridTemplateColumns: RULING_GRID_COLUMNS }}
     >
-      <div style={{ gridColumn: 1, paddingLeft: 16 + depth * 40 }} className="flex items-center">
+      <div style={{ gridColumn: 1, paddingLeft: 16 + depth * 40 }} className="flex items-start">
         <span
           ref={(el) => registerBox(node.node_path, el)}
           className={`relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 text-[13px] ${STATUS_BOX[node.status]}`}
@@ -199,19 +199,19 @@ function NodeBand({
           {node.status}: {node.reason ?? '(no reason given)'}
         </div>
       )}
-      <div style={{ gridColumn: 6 }} className="flex items-center justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
+      <div style={{ gridColumn: 6 }} className="flex items-start justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
         {formatDuration(node.stats.duration_s)}
       </div>
-      <div style={{ gridColumn: 7 }} className="flex items-center justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
+      <div style={{ gridColumn: 7 }} className="flex items-start justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
         {formatTokens(node.stats.tokens_in, node.stats.tokens_out)}
       </div>
-      <div style={{ gridColumn: 8 }} className="flex items-center justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
+      <div style={{ gridColumn: 8 }} className="flex items-start justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
         {formatCost(node.stats.cost)}
       </div>
       <div
         style={{ gridColumn: 9 }}
         title={modelInfo.title ?? undefined}
-        className="flex items-center text-xs text-slate-400 tabular-nums whitespace-nowrap"
+        className="flex items-start text-xs text-slate-400 tabular-nums whitespace-nowrap"
       >
         {modelInfo.text}
       </div>
