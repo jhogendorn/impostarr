@@ -90,7 +90,7 @@ Behaviours:
 - `identify()` still never raises; abstain/error taxonomy unchanged.
 - Evidence carries `evidence_quotes`, `numbering_disagreement`, provenance.
 
-- [ ] Failing tests → implement → green → commit `feat(subs-llm): opaque-ref identification`.
+- [x] Failing tests → implement → green → commit `feat(subs-llm): opaque-ref identification`.
 
 ### Task 4: Rebuild `transcript-llm` identically
 
