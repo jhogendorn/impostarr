@@ -162,6 +162,85 @@ court:
         parse_court_document(text)
 
 
+def test_both_judge_and_expert_rejects():
+    text = """\
+name: bad
+court:
+  - judge: logodds
+    expert: whisper-subs
+"""
+    with pytest.raises(CourtDocumentError, match=r"court\[0\]"):
+        parse_court_document(text)
+
+
+def test_hears_scalar_int_rejects():
+    text = """\
+name: bad
+court:
+  - judge: logodds
+    hears: 5
+"""
+    with pytest.raises(CourtDocumentError, match=r"court\[0\]: hears: must be a list"):
+        parse_court_document(text)
+
+
+def test_hears_scalar_bool_rejects():
+    text = """\
+name: bad
+court:
+  - judge: logodds
+    hears: true
+"""
+    with pytest.raises(CourtDocumentError, match=r"court\[0\]: hears: must be a list"):
+        parse_court_document(text)
+
+
+def test_config_list_rejects():
+    text = """\
+name: bad
+court:
+  - expert: whisper-subs
+    config: []
+"""
+    with pytest.raises(CourtDocumentError, match=r"court\[0\]: config: must be a mapping"):
+        parse_court_document(text)
+
+
+def test_config_false_rejects():
+    text = """\
+name: bad
+court:
+  - expert: whisper-subs
+    config: false
+"""
+    with pytest.raises(CourtDocumentError, match=r"court\[0\]: config: must be a mapping"):
+        parse_court_document(text)
+
+
+def test_config_absent_defaults_to_empty_dict():
+    text = """\
+name: ok
+court:
+  - expert: whisper-subs
+"""
+    doc = parse_court_document(text)
+    assert doc.root.config == {}
+
+
+def test_pydantic_error_translated_single_line_no_url():
+    text = """\
+name: bad
+court:
+  - expert: 123
+"""
+    with pytest.raises(CourtDocumentError) as excinfo:
+        parse_court_document(text)
+    message = str(excinfo.value)
+    assert "court[0]" in message
+    assert "https://" not in message
+    assert "\n" not in message
+
+
 def test_missing_name_raises_court_document_error():
     text = """\
 court:

@@ -34,7 +34,10 @@ stable across runs of the same document text and independent of `label`
 (labels are for humans; paths are the identity used for persistence and
 caching once the executor exists, so they must never move under a rename).
 The `court:` list is constrained to exactly one element, so the root is
-always `court[0]`.
+always `court[0]`. Per the spec, `node_path` is only the tree-structural
+half of a node's persistence/caching identity; the other half — a
+fingerprint of its `config:` — is the executor's job (Task 8), not this
+module's, since this layer never inspects `config:` contents.
 
 Top-level `snippets:` is a semantically-ignored parking spot for YAML
 anchors (see the spec's "Court document grammar" section) — this module
@@ -96,7 +99,17 @@ def parse_court_document(text: str) -> CourtDocument:
     try:
         return CourtDocument(name=data.get("name"), root=root)
     except ValidationError as exc:
-        raise CourtDocumentError(f"document: {exc}") from exc
+        raise _translate_validation_error("document", exc) from exc
+
+
+def _translate_validation_error(prefix: str, exc: ValidationError) -> CourtDocumentError:
+    """One error voice: pydantic's multi-line, URL-bearing dump never escapes
+    this module. Only the first error is surfaced — enough to point the
+    author at the fix — as `{prefix}: {field}: {msg}`.
+    """
+    first = exc.errors()[0]
+    field = ".".join(str(part) for part in first["loc"]) or "?"
+    return CourtDocumentError(f"{prefix}: {field}: {first['msg']}")
 
 
 def _parse_node(raw: Any, path: str) -> CourtNode:
@@ -114,7 +127,9 @@ def _parse_node(raw: Any, path: str) -> CourtNode:
 
     kind: Literal["judge", "expert"] = "judge" if has_judge else "expert"
     plugin = raw[kind]
-    config = raw.get("config") or {}
+    config = raw.get("config", {})
+    if not isinstance(config, dict):
+        raise CourtDocumentError(f"{path}: config: must be a mapping")
     label = raw.get("label")
 
     if kind == "expert":
@@ -125,6 +140,8 @@ def _parse_node(raw: Any, path: str) -> CourtNode:
         hears_raw = raw.get("hears")
         if not hears_raw:
             raise CourtDocumentError(f"{path}: judge nodes require a non-empty hears:")
+        if not isinstance(hears_raw, list):
+            raise CourtDocumentError(f"{path}: hears: must be a list")
         hears = [_parse_node(child, f"{path}.hears[{i}]") for i, child in enumerate(hears_raw)]
 
     try:
@@ -132,4 +149,4 @@ def _parse_node(raw: Any, path: str) -> CourtNode:
             node_path=path, kind=kind, plugin=plugin, config=config, label=label, hears=hears
         )
     except ValidationError as exc:
-        raise CourtDocumentError(f"{path}: {exc}") from exc
+        raise _translate_validation_error(path, exc) from exc
