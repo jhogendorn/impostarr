@@ -140,17 +140,16 @@ applies it when the delay elapses unless a human intervenes.
   episode, language), independent of job/DB rows, so deleting job data never
   re-spends quota. Add **negative-result caching** (searched, found nothing)
   with a TTL.
-- **More subtitle providers.** Primary investigation: use **Bazarr as a
-  meta-provider** — it already fans out to ~40 providers with credentials,
-  quotas and anti-captcha handled, and manages the same Sonarr library.
-  Determine whether its API can fetch subtitles for an arbitrary episode
-  without attaching them to a file; if so it likely replaces per-provider
-  integration wholesale. Otherwise integrate tvsubtitles.net, addic7ed.com,
-  subdl.com alongside OpenSubtitles.
-  Also evaluate Bazarr's existing **sidecar `.srt` files on disk** — zero API
-  cost, but note the independence caveat: a sidecar was fetched for *that
-  file* based on its claimed identity, so it is weak evidence for confirming
-  the same episode and strong evidence only for cross-episode comparison.
+- **More subtitle providers.** The Bazarr-as-meta-provider investigation is
+  **resolved: not viable** (no content-return endpoint; episodes without
+  files don't exist to it — see `docs/integrations.md` § Bazarr). So:
+  integrate tvsubtitles.net, addic7ed.com, subdl.com alongside
+  OpenSubtitles, and build the one Bazarr read that is worth having —
+  **sidecar inventory** via `GET /api/episodes` (existing on-disk `.srt`
+  paths per episode; zero API cost). Independence caveat on sidecars stands:
+  a sidecar was fetched for *that file* based on its claimed identity, so it
+  is weak evidence for confirming the same episode and strong evidence only
+  for cross-episode comparison.
 
 ## 8. UI: icon actions and bulk column design
 
