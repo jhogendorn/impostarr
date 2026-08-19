@@ -114,8 +114,13 @@ court documents"). `_check_no_secrets` walks the court document's OWN
 expert node whose config contains a key from `_SECRET_KEYS`
 (`api_key`/`password`/`token`/`credential`/`secret`) -- court documents are
 shareable, so a credential baked into one would leak to everyone who
-installs it. Checking only the pre-overlay tree means the operator's own
-`expert_overrides` -- the correct place for a real credential -- is exempt
+installs it. The scan (`_find_secret_key_paths`) recurses through nested
+dicts AND lists, any depth -- a top-level-only scan misses real config
+shapes like the LLM experts' `providers: [{api_key: ...}, ...]` failover
+list -- and the raised error names the full nested path (e.g.
+`config.providers[0].api_key`), not just the bare key. Checking only the
+pre-overlay tree means the operator's own `expert_overrides` -- the
+correct place for a real credential, however deeply nested -- is exempt
 by construction, never scanned.
 """
 
@@ -379,16 +384,38 @@ def load_court(
 
 def _check_no_secrets(node: CourtNode) -> None:
     if node.kind == "expert":
-        bad = _SECRET_KEYS & set(node.config)
-        if bad:
+        paths = _find_secret_key_paths(node.config, "config")
+        if paths:
             raise CourtLoaderError(
                 f"{node.node_path}: config for {node.plugin!r} contains secret key(s) "
-                f"{sorted(bad)}; secrets never live in court documents; put it in "
+                f"at {sorted(paths)}; secrets never live in court documents; put it in "
                 "impostarr.yml experts:"
             )
         return
     for child in node.hears:
         _check_no_secrets(child)
+
+
+def _find_secret_key_paths(value: Any, path: str) -> list[str]:
+    """Recursively walks a config value -- dicts AND lists, any depth --
+    collecting the dotted/bracketed path (e.g. `config.providers[0].api_key`)
+    to every key in `_SECRET_KEYS`. A top-level-only scan misses real
+    shapes: the LLM experts' `providers:` failover list nests `api_key`
+    inside list elements (`providers: [{api_key: ...}, ...]`), and a
+    court-document author could equally nest credentials inside an
+    ordinary sub-dict. `path` is the already-built path to `value` itself
+    (e.g. `"config"` for a node's top-level config dict)."""
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, sub in value.items():
+            if key in _SECRET_KEYS:
+                found.append(f"{path}.{key}")
+                continue
+            found.extend(_find_secret_key_paths(sub, f"{path}.{key}"))
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            found.extend(_find_secret_key_paths(item, f"{path}[{i}]"))
+    return found
 
 
 def _apply_expert_overrides(

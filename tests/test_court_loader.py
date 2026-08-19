@@ -195,6 +195,9 @@ _HAPPY_COURT_YML = textwrap.dedent("""\
     """)
 
 
+# -- discovery ----------------------------------------------------------
+
+
 def test_load_court_happy_path(tmp_path, monkeypatch):
     path = _build_court_dist(tmp_path, court_yml=_HAPPY_COURT_YML)
     _patch_distributions(monkeypatch, path)
@@ -218,6 +221,9 @@ def test_load_court_never_calls_entry_point_load(tmp_path, monkeypatch):
     doc = load_court("default", _registry())
 
     assert doc.name == "default"
+
+
+# -- data-only enforcement -----------------------------------------------
 
 
 def test_module_bearing_wheel_rejected_names_the_file(tmp_path, monkeypatch, caplog):
@@ -297,6 +303,9 @@ def test_broken_wheel_is_skipped_good_court_still_loads(tmp_path, monkeypatch, c
     assert any("bad-court" in record.message for record in caplog.records)
 
 
+# -- locate/read failures -------------------------------------------------
+
+
 def test_missing_target_file_wrapped_as_court_loader_error(tmp_path):
     """`_read_court_text` must wrap FileNotFoundError/OSError as
     `CourtLoaderError` so the one-exception-family contract holds."""
@@ -321,6 +330,9 @@ def test_missing_target_file_is_skipped_during_discovery(tmp_path, monkeypatch, 
     assert any("broken-pointer" in record.message for record in caplog.records)
 
 
+# -- duplicate/unknown court names -----------------------------------------
+
+
 def test_duplicate_court_name_across_distributions_fails_closed(tmp_path, monkeypatch):
     _build_court_dist(tmp_path, pkg="fake_court_a", court_yml=_HAPPY_COURT_YML)
     _build_court_dist(tmp_path, pkg="fake_court_b", court_yml=_HAPPY_COURT_YML)
@@ -343,6 +355,8 @@ def test_unknown_court_name_lists_available(tmp_path, monkeypatch):
 
     assert "nonexistent" in str(exc_info.value)
 
+
+# -- registry validation ---------------------------------------------------
 
 _MISSING_EXPERT_COURT_YML = textwrap.dedent("""\
     name: default
@@ -558,6 +572,96 @@ def test_secret_key_in_operator_overlay_is_exempt(tmp_path, monkeypatch):
     node = _find_node(doc.root, "fake-configurable-expert")
     assert node is not None
     assert node.config["api_key"] == "sk-operator-secret"
+
+
+_SECRET_NESTED_IN_PROVIDERS_LIST_COURT_YML = textwrap.dedent("""\
+    name: default
+    court:
+      - judge: fake-judge
+        config:
+          threshold: 0.7
+        hears:
+          - expert: fake-configurable-expert
+            config:
+              provider: court-provider
+              providers:
+                - name: primary
+                  base_url: http://ollama:11434/v1
+                  api_key: sk-leaked-in-the-shared-document
+    """)
+
+
+def test_secret_key_nested_in_providers_list_rejected(tmp_path, monkeypatch):
+    """Reviewer-reproduced bypass: the real LLM experts' config shape nests
+    `api_key` inside `providers: [{...}, ...]` list elements, which the
+    top-level-only scan never saw. The denylist must recurse through
+    dicts AND lists, any depth, naming the nested key path."""
+    path = _build_court_dist(
+        tmp_path, court_yml=_SECRET_NESTED_IN_PROVIDERS_LIST_COURT_YML
+    )
+    _patch_distributions(monkeypatch, path)
+
+    with pytest.raises(CourtLoaderError) as exc_info:
+        load_court("default", _registry())
+
+    message = str(exc_info.value)
+    assert "config.providers[0].api_key" in message
+    assert "secrets never live in court documents" in message
+    assert "impostarr.yml experts:" in message
+    assert "court[0].hears[0]" in message
+
+
+_SECRET_DOUBLY_NESTED_DICT_COURT_YML = textwrap.dedent("""\
+    name: default
+    court:
+      - judge: fake-judge
+        config:
+          threshold: 0.7
+        hears:
+          - expert: fake-configurable-expert
+            config:
+              provider: court-provider
+              auth:
+                oauth:
+                  token: sk-leaked-two-dicts-deep
+    """)
+
+
+def test_secret_key_doubly_nested_in_dicts_rejected(tmp_path, monkeypatch):
+    path = _build_court_dist(
+        tmp_path, court_yml=_SECRET_DOUBLY_NESTED_DICT_COURT_YML
+    )
+    _patch_distributions(monkeypatch, path)
+
+    with pytest.raises(CourtLoaderError) as exc_info:
+        load_court("default", _registry())
+
+    message = str(exc_info.value)
+    assert "config.auth.oauth.token" in message
+
+
+def test_secret_key_nested_in_operator_overlay_still_exempt(tmp_path, monkeypatch):
+    """Pins the exemption's ordering: the secrets check runs against the
+    court document's OWN (pre-overlay) tree, then the overlay is merged in
+    afterward -- so a nested secret arriving only via `expert_overrides`
+    (e.g. an operator's own `providers:` failover list) must never be
+    scanned at all, regardless of how deeply nested it is."""
+    path = _build_court_dist(tmp_path, court_yml=_CONFIGURABLE_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    doc = load_court(
+        "default",
+        _registry(),
+        expert_overrides={
+            "fake-configurable-expert": {
+                "providers": [{"name": "primary", "api_key": "sk-operator-nested-secret"}]
+            }
+        },
+    )
+
+    node = _find_node(doc.root, "fake-configurable-expert")
+    assert node is not None
+    assert node.config["providers"][0]["api_key"] == "sk-operator-nested-secret"
 
 
 # -- find_spec fallback safety -----------------------------------------------

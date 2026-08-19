@@ -24,6 +24,7 @@ import pytest
 from impostarr.config import Settings
 from impostarr.dag.document import CourtNode
 from impostarr.dag.loader import CourtLoaderError, build_registry, load_court
+from impostarr.main import create_app
 from impostarr.plugins.loader import load_judges, load_plugins
 
 
@@ -82,3 +83,13 @@ def test_unresolvable_court_name_raises_court_loader_error():
 
     with pytest.raises(CourtLoaderError, match="does-not-exist"):
         load_court(settings.court, registry, expert_overrides=settings.experts)
+
+
+def test_create_app_unresolvable_court_name_fails_fast(tmp_path):
+    """Direct coverage for `create_app`'s except-block itself (the test
+    above only covers `load_court` raising `CourtLoaderError` in
+    isolation): an unresolvable court name must surface all the way out of
+    `create_app` as a `RuntimeError` naming the court, not start a process
+    that would fail every job."""
+    with pytest.raises(RuntimeError, match="does-not-exist"):
+        create_app(Settings(state_dir=tmp_path / "state", court="does-not-exist"))
