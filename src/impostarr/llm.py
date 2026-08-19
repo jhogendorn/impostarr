@@ -580,49 +580,6 @@ def build_identified_candidates(
     return candidates
 
 
-def build_episode_candidates(
-    llm_season: int,
-    llm_episodes: list[int],
-    llm_confidence: float,
-    claimed_season: int,
-    claimed_episodes: list[int],
-    llm_evidence: dict[str, Any],
-) -> list[Candidate]:
-    """Shared claimed/derived candidate-building logic for LLM episode-
-    identification plugins (subs-llm, transcript-llm): if the LLM's answer
-    already IS the claimed episode, that's the only candidate returned;
-    otherwise the LLM's answer becomes one candidate and a second, derived
-    candidate represents "the claimed episode, at low confidence"
-    (1 - llm_confidence) -- so the claimed ident is always represented."""
-    llm_candidate = Candidate(
-        confidence=llm_confidence,
-        ident=CandidateIdent(series="claimed", season=llm_season, episodes=llm_episodes),
-        numbering="tvdb",
-        evidence=llm_evidence,
-    )
-    identified_claimed = llm_season == claimed_season and set(llm_episodes) == set(claimed_episodes)
-    if identified_claimed:
-        return [llm_candidate]
-    claimed_candidate = Candidate(
-        confidence=max(0.0, 1.0 - llm_confidence),
-        ident=CandidateIdent(series="claimed", season=claimed_season, episodes=list(claimed_episodes)),
-        numbering="tvdb",
-        evidence={"source": "derived"},
-    )
-    return [llm_candidate, claimed_candidate]
-
-
-def episode_json_valid(data: dict[str, Any]) -> bool:
-    """Shape validator for the shared `{season, episodes, confidence,
-    reasoning}` episode-identification JSON contract, used by both
-    subs-llm and transcript-llm as `chat_json`'s `validate` callback --
-    lives here (rather than in either plugin package) so both can use it
-    without a disallowed cross-plugin import. A syntactically-valid reply
-    missing the required keys (or with `episodes` not a list) triggers the
-    retry-with-reminder rather than failing outright."""
-    return "season" in data and "episodes" in data and isinstance(data["episodes"], list)
-
-
 def _is_insufficient_quota_body(text: str) -> bool:
     try:
         data = json.loads(text)

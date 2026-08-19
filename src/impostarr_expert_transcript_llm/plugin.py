@@ -1,31 +1,36 @@
 """`transcript-llm` identifier plugin.
 
-Sibling of `impostarr_expert_subs_llm`: same LLM episode-identification
-contract (`{season, episodes, confidence, reasoning}` JSON), same provider-
-failover client (`impostarr.llm.LlmClient`), same claimed/derived
-candidate-building logic (`impostarr.llm.build_episode_candidates`) — but
-the evidence fed to the model is the job's *whisper transcript*
-(`AssetBundle.transcript`) instead of embedded subtitles, so it also works
-for files with no burned-in/embedded subs, as long as whisper transcription
-ran.
+Sibling of `impostarr_expert_subs_llm`: same shared LLM identification
+engine (`impostarr.llm.identify_episode` -- whole-series opaque-ref roster,
+strict schema, ref-authoritative resolution -- plus the hoisted candidate-
+assembly helpers `same_season`/`filter_usable_candidates`/
+`build_identified_candidates`) -- but the evidence fed to the model is the
+job's *whisper transcript* (`AssetBundle.transcript`) instead of embedded
+subtitles, so it also works for files with no burned-in/embedded subs, as
+long as whisper transcription ran.
 
-ASR-tuned prompt: a whisper transcript is machine-generated and noisier
-than an authored subtitle track (misheard words, run-on segments, no
-speaker labels) — the prompt says so explicitly ("this is an automatic
-speech recognition transcript; expect errors") so the model doesn't over-
-trust exact wording the way it reasonably would for real subtitles.
+ASR-tuned evidence text: a whisper transcript is machine-generated and
+noisier than an authored subtitle track (misheard words, run-on segments,
+no speaker labels), so the evidence text handed to `identify_episode` opens
+with an explicit disclaimer ("this is an automatic speech recognition
+transcript; expect errors") ahead of the transcript itself, so the model
+doesn't over-trust exact wording the way it reasonably would for real
+subtitles.
 
 Segment cap: only the first `max_segments` transcript segments (default
-100) are sent, mirroring subs-llm's `max_cues` — keeps the prompt bounded
+100) are sent, mirroring subs-llm's `max_cues` -- keeps the prompt bounded
 for long transcripts without materially hurting identification (episode-
 identifying content tends to appear early: cold opens, title cards,
-recaps).
+recaps). `segment_count` is this plugin's `extra_evidence` contribution to
+`build_identified_candidates` (subs-llm's equivalent is `cue_count`).
 
 Abstains when there's no transcript, or fewer than `min_segments` (default
-20) segments — mirrors whisper-subs' own `min_lines` guard, since a very
-short transcript is weak identification evidence regardless of technique.
+20) segments -- mirrors whisper-subs' own `min_lines` guard and subs-llm's
+"no embedded subtitles" guard, since a very short transcript is weak
+identification evidence regardless of technique. These two abstain paths
+are transcript-specific and have no subs-llm equivalent.
 
-This package is a standalone, installable plugin — it depends on
+This package is a standalone, installable plugin -- it depends on
 `impostarr` (for the `IdentifierPlugin` contract and the shared `llm`
 module) but is not part of the `impostarr` package itself, and does not
 import from `impostarr_expert_subs_llm` (or any other plugin package):
@@ -45,8 +50,10 @@ from impostarr.llm import (
     LlmContentError,
     LlmProvider,
     LlmUnavailable,
-    build_episode_candidates,
-    episode_json_valid,
+    build_episode_roster,
+    build_identified_candidates,
+    filter_usable_candidates,
+    identify_episode,
 )
 from impostarr.plugins.base import (
     AssetBundle,
@@ -60,12 +67,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 _MAX_ATTEMPTS = 2
-
-
-class _LlmError(RuntimeError):
-    """Raised for any LLM-call failure (provider-unavailable fallthrough
-    exhausted, or a content failure); caught once in `identify` and mapped
-    to a PluginResult(status="error")."""
+_ASR_DISCLAIMER = (
+    "This is an automatic speech recognition transcript; expect errors -- misheard "
+    "words, run-on or truncated sentences, and no speaker labels. Weigh the overall "
+    "content and events described over exact wording."
+)
 
 
 class TranscriptLlmConfig(BaseModel):
@@ -86,48 +92,6 @@ class TranscriptLlmConfig(BaseModel):
         return [LlmProvider(name="default", base_url=self.base_url, model=self.model, api_key=self.api_key)]
 
 
-def _clamp01(value: float) -> float:
-    return max(0.0, min(1.0, value))
-
-
-def _build_prompt(ctx: SeriesContext, claimed: ClaimedIdent, segments: list[dict[str, Any]]) -> str:
-    series_title = ctx.series.get("title", "the series")
-    season_episodes = sorted(
-        (ep for ep in ctx.episodes if ep.get("season_number") == claimed.season),
-        key=lambda ep: ep["episode_number"],
-    )
-    has_titles = any(ep.get("title") for ep in season_episodes)
-
-    if has_titles:
-        lines = []
-        for ep in season_episodes:
-            line = f"- Episode {ep['episode_number']}: {ep.get('title')}"
-            overview = ep.get("overview")
-            if overview:
-                line += f" — {overview}"
-            lines.append(line)
-        episode_list = "\n".join(lines)
-        titles_note = ""
-    else:
-        episode_list = "\n".join(f"- Episode {ep['episode_number']}" for ep in season_episodes)
-        titles_note = "\n(Episode titles are unavailable; only episode numbers are listed.)"
-
-    transcript_text = "\n".join(seg.get("text", "").strip() for seg in segments)
-
-    return (
-        f'You are identifying which episode of the TV series "{series_title}" a video file '
-        "contains, based on a whisper transcript of its audio. This is an automatic speech "
-        "recognition transcript; expect errors -- misheard words, run-on or truncated "
-        "sentences, and no speaker labels. Weigh the overall content and events described "
-        "over exact wording.\n\n"
-        f"Season {claimed.season} episodes:{titles_note}\n{episode_list}\n\n"
-        f"Transcript excerpt ({len(segments)} segments):\n{transcript_text}\n\n"
-        "Which episode (season, episode number(s)) is this? Reply with JSON only, in exactly "
-        'this form: {"season": <int>, "episodes": [<int>, ...], "confidence": <0..1>, '
-        '"reasoning": <string>}.'
-    )
-
-
 class TranscriptLlmPlugin(IdentifierPlugin):
     name = "transcript-llm"
     version = "1.0.0"
@@ -142,18 +106,9 @@ class TranscriptLlmPlugin(IdentifierPlugin):
 
     async def aclose(self) -> None:
         """Closes the lazily-created owned client, if any. No-op when an
-        `httpx.AsyncClient` was injected — the injector owns that
+        `httpx.AsyncClient` was injected -- the injector owns that
         lifecycle."""
         await self._llm.aclose()
-
-    async def _call_llm(self, prompt: str) -> tuple[dict[str, Any], str]:
-        messages: list[dict[str, str]] = [{"role": "user", "content": prompt}]
-        try:
-            return await self._llm.chat_json(
-                messages, validate=episode_json_valid, max_attempts=_MAX_ATTEMPTS
-            )
-        except (LlmUnavailable, LlmContentError) as exc:
-            raise _LlmError(str(exc)) from exc
 
     async def identify(
         self, claimed: ClaimedIdent, assets: AssetBundle, ctx: SeriesContext
@@ -170,41 +125,43 @@ class TranscriptLlmPlugin(IdentifierPlugin):
             return PluginResult(status="abstain", reason="no LLM configured")
 
         segments = segments[: self.config.max_segments]
-        prompt = _build_prompt(ctx, claimed, segments)
+        transcript_text = "\n".join(seg.get("text", "").strip() for seg in segments)
+        evidence_text = f"{_ASR_DISCLAIMER}\n\n{transcript_text}"
+        series_title = ctx.series.get("title", "the series")
 
         try:
-            data, provider_name = await self._call_llm(prompt)
-            llm_season = int(data["season"])
-            llm_episodes = [int(e) for e in data["episodes"]]
-            llm_confidence = _clamp01(float(data.get("confidence", 0.0)))
-            reasoning = str(data.get("reasoning", ""))
-            provider_model = next(
-                (p.model for p in self._llm.providers if p.name == provider_name), self.config.model
+            # `build_episode_roster` fails loudly (KeyError) on a malformed
+            # Sonarr episode dict -- kept inside this try so identify()'s
+            # never-raises contract holds even then.
+            roster = build_episode_roster(ctx.episodes)
+            result = await identify_episode(
+                self._llm, roster, series_title, evidence_text, max_attempts=_MAX_ATTEMPTS
             )
-
-            candidates = build_episode_candidates(
-                llm_season,
-                llm_episodes,
-                llm_confidence,
-                claimed.season,
-                claimed.episodes,
-                {
-                    "reasoning": reasoning,
-                    "segment_count": len(segments),
-                    "model": provider_model,
-                    "provider": provider_name,
-                },
-            )
-        except _LlmError as exc:
+        except (LlmUnavailable, LlmContentError) as exc:
             logger.warning("transcript-llm call failed: %s", exc)
             return PluginResult(status="error", reason=str(exc))
-        except (KeyError, TypeError, ValueError) as exc:
-            logger.exception("transcript-llm returned an unusable response")
-            return PluginResult(status="error", reason=f"malformed LLM response: {exc}")
         except Exception as exc:
             # Belt-and-braces, matching subs-llm/whisper-subs: an identifier
             # plugin must never raise out of identify().
             logger.exception("transcript-llm identify failed")
             return PluginResult(status="error", reason=f"transcript-llm failed: {exc}")
+
+        usable, abstain_reason = filter_usable_candidates(result, roster)
+        if abstain_reason is not None:
+            # No decision was rendered when the response is completely
+            # empty (or every candidate was unusable): a derived dispute
+            # needs a real asserted alternative to anchor its confidence on
+            # (docs/scoring.md "Evidence integrity"), and there isn't one
+            # here -- an arbitrary constant would itself be fabrication, so
+            # this abstains instead of guessing at a confidence.
+            return PluginResult(status="abstain", reason=abstain_reason)
+
+        try:
+            candidates = build_identified_candidates(
+                result, usable, roster, claimed, {"segment_count": len(segments)}
+            )
+        except Exception as exc:
+            logger.exception("transcript-llm returned an unusable response")
+            return PluginResult(status="error", reason=f"malformed LLM response: {exc}")
 
         return PluginResult(status="ok", candidates=candidates)
