@@ -30,18 +30,11 @@ thresholds:
   auto_min_evidence: 1
   phash_store: 0.9
 
-plugins:
-  identifiers:
-    whisper-subs:
-      enabled: true
-      weight: 1.0
-    subs-llm:
-      enabled: true
-      weight: 1.0
-      options:
-        base_url: http://stub-services:8000/v1
-        model: stub
-        api_key: ""
+experts:
+  subs-llm:
+    base_url: http://stub-services:8000/v1
+    model: stub
+    api_key: ""
 
 refsubs:
   manual_dir: /config/refsubs_manual

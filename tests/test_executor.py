@@ -193,7 +193,7 @@ class GatherJudge(JudgePlugin):
 
 
 def _registry(judges: dict[str, JudgePlugin]) -> Registry:
-    experts = [LoadedPlugin(plugin=FakeExpert(), weight=1.0, config=None)]
+    experts = [LoadedPlugin(plugin=FakeExpert(), config=None)]
     return Registry(experts={e.plugin.name: e for e in experts}, judges=judges)
 
 

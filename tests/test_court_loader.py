@@ -89,10 +89,9 @@ class FakeJudgePlugin(JudgePlugin):
 
 def _registry() -> Registry:
     experts = [
-        LoadedPlugin(plugin=FakeExpertPlugin(), weight=1.0, config=None),
+        LoadedPlugin(plugin=FakeExpertPlugin(), config=None),
         LoadedPlugin(
             plugin=FakeConfigurableExpertPlugin(),
-            weight=1.0,
             config=FakeConfigurableExpertConfig(),
         ),
     ]
@@ -388,7 +387,7 @@ def test_bad_judge_config_names_path_and_fields(tmp_path, monkeypatch):
 
 
 def test_build_registry_keys_experts_by_plugin_name():
-    experts = [LoadedPlugin(plugin=FakeExpertPlugin(), weight=1.0, config=None)]
+    experts = [LoadedPlugin(plugin=FakeExpertPlugin(), config=None)]
     judges = {"fake-judge": FakeJudgePlugin()}
 
     registry = build_registry(experts, judges)

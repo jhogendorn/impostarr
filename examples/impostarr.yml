@@ -59,78 +59,78 @@ thresholds:
   # is added to the local corpus used for future frame-hash comparisons.
   phash_store: 0.9
 
-# How per-candidate confidences from multiple plugins are pooled into the
-# single score `thresholds` above routes on is now a property of the
-# installed court (experts + judges), not a top-level config section here —
-# see docs/scoring.md for the logodds judge's fusion/outlier-rejection
-# rationale and docs/specs/2026-08-19-court-design.md for the court
-# document format.
+# Which installed court (impostarr.courts entry point) decides which
+# experts/judges run and how their opinions fuse into the score
+# `thresholds` above routes on. "default" ships in the image and
+# reproduces the original engine's behaviour: logodds fusion with outlier
+# rejection over all three bundled experts, no tiers. See
+# docs/specs/2026-08-19-court-design.md for the court document format and
+# docs/scoring.md for the logodds judge's fusion/outlier-rejection
+# rationale. Install a different court (e.g. a community
+# impostarr-court-anime package) by adding its pip spec to
+# extensions.sources below, then set court to its document name.
+court: default
 
-# External identifier plugins.
-plugins:
-  # Pinned pip specs for external plugin collections, installed at boot
-  # into a dedicated venv overlay. Supports git+https://...@tag#subdirectory=...
+# Boot-time installer for external expert/judge/court packages.
+extensions:
+  # Pinned pip specs, installed into a dedicated venv overlay at container
+  # boot. Supports git+https://...@tag#subdirectory=... specs.
   sources: []
-  # Per-plugin config keyed by plugin name.
-  identifiers:
-    whisper-subs:
-      enabled: true
-      weight: 1.0 # inert: logodds (this interim court's judge) is unweighted -- linear is the weighted judge. Section replaced wholesale in the config swap.
-      # Max EXECUTIONS (identify() calls, not cache hits) per UTC day for
-      # this plugin; unset = unlimited. Exceeding it skips the call and
-      # synthesizes an abstain ("daily budget reached") instead -- a
-      # per-plugin companion to the pool-wide throttle: section above,
-      # useful for capping a paid/rate-limited backend independently of
-      # overall job throughput. Available on every plugin, not just this one.
-      # daily_budget: 500
-      options:
-        min_lines: 20 # minimum transcript segments required to attempt a comparison
-        min_compared: 10 # reference lines below which match confidence is discounted
-    subs-llm:
-      enabled: true
-      weight: 1.0 # inert: logodds (this interim court's judge) is unweighted -- linear is the weighted judge. Section replaced wholesale in the config swap.
-      options:
-        base_url: http://ollama:11434/v1
-        model: llama3
-        api_key: CHANGE_ME
-        # Example: any OpenAI-compatible endpoint works here (Ollama,
-        # LocalAI, llama.cpp server, vLLM) — no API key needed for a local
-        # Ollama instance.
-        # base_url: http://ollama:11434/v1
-        # model: llama3.1
-        # api_key: ""
-        #
-        # Optional ordered provider failover list -- takes precedence over
-        # base_url/model/api_key above when set. Tried in order; falls
-        # through to the next provider only when one looks unavailable
-        # (401/402/403/429, an insufficient_quota error body, a persistent
-        # 5xx, or a transport error) -- not on a bad/unparseable reply from
-        # a reachable provider, which surfaces as an error instead.
-        # providers:
-        #   - name: primary
-        #     base_url: http://ollama:11434/v1
-        #     model: llama3.1
-        #     api_key: ""
-        #   - name: fallback
-        #     base_url: https://api.openai.com/v1
-        #     model: gpt-4o-mini
-        #     api_key: CHANGE_ME
-    transcript-llm:
-      enabled: false
-      weight: 1.0 # inert: logodds (this interim court's judge) is unweighted -- linear is the weighted judge. Section replaced wholesale in the config swap.
-      options:
-        base_url: http://ollama:11434/v1
-        model: llama3
-        api_key: CHANGE_ME
-        min_segments: 20 # minimum transcript segments required to attempt identification
-        max_segments: 100 # transcript segments sent per request
-        # Same config shape as subs-llm above (base_url/model/api_key as
-        # the single-provider case, or an equivalent `providers:` failover
-        # list) -- identifies from the whisper transcript instead of
-        # embedded subtitles, so it also covers files with no embedded
-        # subs. Disabled by default since it duplicates subs-llm's job
-        # when both embedded subs and a transcript are available; useful
-        # as the LLM-based identifier when only a transcript exists.
+
+# Operator-local per-expert options: endpoints, credentials, model
+# choices -- deployment infrastructure that a shareable court document
+# must never carry (secrets are rejected if they appear in a court
+# document's own config: see docs/specs/2026-08-19-court-design.md's
+# "Config merge rule"). Keyed by expert plugin name; each expert node's
+# effective config is its court document config: overlaid by the matching
+# entry here, operator wins on conflict. Omitted experts run on their
+# config model's own defaults.
+experts:
+  whisper-subs:
+    min_lines: 20 # minimum transcript segments required to attempt a comparison
+    min_compared: 10 # reference lines below which match confidence is discounted
+  subs-llm:
+    base_url: http://ollama:11434/v1
+    model: llama3
+    api_key: CHANGE_ME
+    # Example: any OpenAI-compatible endpoint works here (Ollama,
+    # LocalAI, llama.cpp server, vLLM) — no API key needed for a local
+    # Ollama instance.
+    # base_url: http://ollama:11434/v1
+    # model: llama3.1
+    # api_key: ""
+    #
+    # Optional ordered provider failover list -- takes precedence over
+    # base_url/model/api_key above when set. Tried in order; falls
+    # through to the next provider only when one looks unavailable
+    # (401/402/403/429, an insufficient_quota error body, a persistent
+    # 5xx, or a transport error) -- not on a bad/unparseable reply from
+    # a reachable provider, which surfaces as an error instead.
+    # providers:
+    #   - name: primary
+    #     base_url: http://ollama:11434/v1
+    #     model: llama3.1
+    #     api_key: ""
+    #   - name: fallback
+    #     base_url: https://api.openai.com/v1
+    #     model: gpt-4o-mini
+    #     api_key: CHANGE_ME
+  # transcript-llm is disabled in the default court's default weighting
+  # only in the sense that it duplicates subs-llm's job whenever embedded
+  # subs are also available -- there is no per-expert enable/disable flag
+  # any more; remove an expert from the court document itself (or a
+  # community court that doesn't hear it) to actually stop it running.
+  transcript-llm:
+    base_url: http://ollama:11434/v1
+    model: llama3
+    api_key: CHANGE_ME
+    min_segments: 20 # minimum transcript segments required to attempt identification
+    max_segments: 100 # transcript segments sent per request
+    # Same config shape as subs-llm above (base_url/model/api_key as
+    # the single-provider case, or an equivalent `providers:` failover
+    # list) -- identifies from the whisper transcript instead of
+    # embedded subtitles, so it also covers files with no embedded
+    # subs.
 
 # Reference subtitle service (OpenSubtitles), shared by identifier plugins.
 refsubs:

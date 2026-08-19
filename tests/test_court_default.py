@@ -13,14 +13,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from impostarr.config import Settings
 from impostarr.dag.document import CourtNode
 from impostarr.dag.loader import build_registry, load_court
 from impostarr.plugins.loader import load_judges, load_plugins
 
 
 def _registry():
-    return build_registry(load_plugins(Settings()), load_judges())
+    return build_registry(load_plugins(), load_judges())
 
 
 def test_default_court_package_init_is_zero_bytes():

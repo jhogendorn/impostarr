@@ -8,7 +8,6 @@ from pydantic import ValidationError
 from impostarr.config import (
     DEFAULT_CONFIG_PATH,
     PathMapping,
-    PluginConfig,
     Settings,
     load_settings,
 )
@@ -42,6 +41,9 @@ def test_defaults_applied_when_sections_omitted(tmp_path):
     assert settings.trash.enabled is True
     assert settings.trash.dir == Path("/trash")
     assert settings.trash.retention_days == 14
+    assert settings.court == "default"
+    assert settings.extensions.sources == []
+    assert settings.experts == {}
 
 
 def test_missing_file_returns_defaults_only_settings(tmp_path):
@@ -140,9 +142,27 @@ def test_duplicate_sonarr_instance_names_rejected():
         )
 
 
-def test_plugin_config_negative_weight_rejected():
-    with pytest.raises(ValidationError):
-        PluginConfig(weight=-1.0)
+def test_court_extensions_experts_round_trip_from_yaml(tmp_path):
+    config_path = tmp_path / "impostarr.yml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "court": "anime",
+                "extensions": {"sources": ["git+https://example.test/court-anime@v1"]},
+                "experts": {
+                    "subs-llm": {"base_url": "http://ollama:11434/v1", "model": "llama3"},
+                },
+            }
+        )
+    )
+
+    settings = load_settings(config_path)
+
+    assert settings.court == "anime"
+    assert settings.extensions.sources == ["git+https://example.test/court-anime@v1"]
+    assert settings.experts == {
+        "subs-llm": {"base_url": "http://ollama:11434/v1", "model": "llama3"}
+    }
 
 
 def test_trash_config_round_trip_from_yaml(tmp_path):

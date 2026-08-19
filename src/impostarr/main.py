@@ -16,6 +16,18 @@ it off `ctx.refsubs`, e.g. `whisper-subs`), not something the loader
 injects into a plugin's constructor. Documented rather than "fixed" here —
 reworking the loader's construction protocol is out of scope for this
 task.
+
+**Court loading.** `settings.court` names the installed `impostarr.courts`
+entry point to convene; the registry of already-loaded experts/judges is
+built first (`load_plugins`/`load_judges` + `build_registry`), then
+`dag.loader.load_court(settings.court, registry, expert_overrides=
+settings.experts)` resolves and validates it, applying the operator's
+per-expert overlay (`settings.experts`, e.g. an LLM provider's `base_url`)
+onto the court's expert nodes per the "Config merge rule" (see
+`dag/loader.py`). An unresolvable court (unknown name, a plugin reference
+the registry can't satisfy, a bad `config:`) is a fail-fast startup error —
+`create_app` re-raises `CourtLoaderError` as `RuntimeError` with the
+original message, rather than starting a process that would fail every job.
 """
 
 from __future__ import annotations
@@ -35,13 +47,11 @@ from impostarr.api.events import EventBus
 from impostarr.api.logbuffer import RingBufferHandler
 from impostarr.api.routes import router
 from impostarr.config import Settings, SonarrInstance, load_settings
-from impostarr.dag.document import CourtDocument, CourtNode, parse_court_document
-from impostarr.dag.loader import Registry, build_registry
+from impostarr.dag.loader import CourtLoaderError, build_registry, load_court
 from impostarr.db import init_db, make_session_factory
 from impostarr.discovery import Discoverer
 from impostarr.pipeline import PipelineDeps
 from impostarr.plugins.loader import (
-    LoadedPlugin,
     activate_plugin_overlay,
     ensure_external_plugins,
     load_judges,
@@ -51,92 +61,6 @@ from impostarr.plugins.transcribers import load_transcriber
 from impostarr.refsubs import RefSubService
 from impostarr.sonarr import SonarrClient
 from impostarr.worker import WorkerPool
-
-logger = logging.getLogger(__name__)
-
-# TODO(court-core Task 11): this hardcodes the shape `impostarr_court_default`
-# will ship as a data-only court package (`docs/specs/2026-08-19-court-design.md`),
-# once `settings.court` exists to select it by name. For now it's the only
-# court `create_app` ever loads -- logodds root, outlier rejection on
-# (matching today's `ScoringConfig()` default), hearing all three shipped
-# experts. `_build_interim_court` below carries each expert's per-plugin
-# options from `settings.plugins.identifiers` forward onto its node
-# (`config:` here stays empty -- it's filled in per node at build time),
-# reproducing the pre-court engine's default behaviour exactly, including
-# operator-configured plugin options (e.g. an LLM provider's base_url).
-_INTERIM_DEFAULT_COURT_YAML = """
-name: interim-default
-court:
-  - judge: logodds
-    config: {reject_outliers: true}
-    hears:
-      - expert: whisper-subs
-      - expert: subs-llm
-      - expert: transcript-llm
-"""
-
-
-def _inject_expert_config(node: CourtNode, registry: Registry) -> CourtNode:
-    """Recursively rebuilds `node`'s tree, replacing each expert node's
-    `config` with that plugin's already-loaded, settings-derived
-    `LoadedPlugin.config` (`Settings.plugins.identifiers[name].options`,
-    validated by `load_plugins` against the plugin's own `config_model`).
-
-    Without this, an expert node's config comes ONLY from the court
-    document's own `config:` (`dag/executor.py`'s `_run_expert` builds a
-    FRESH plugin instance per node evaluation from `node.config` alone --
-    it never falls back to `registry`'s prototype instance), so a bare
-    `expert: subs-llm` node with no static `config:` silently drops every
-    operator-configured option (e.g. an ollama `base_url`), leaving the
-    plugin running on its bare `config_model` defaults -- both LLM experts
-    would abstain "no LLM configured" on every job. Any config: already
-    present on the node (none, today) is kept as a base the settings-
-    derived values override, so a future court document authoring
-    per-node overrides still wins over nothing, loses only to an explicit
-    operator setting.
-    """
-    if node.kind == "expert":
-        loaded = registry.experts.get(node.plugin)
-        if loaded is None or loaded.config is None:
-            return node
-        config = {
-            **node.config,
-            **loaded.config.model_dump(mode="json", exclude_none=True),
-        }
-        return node.model_copy(update={"config": config})
-    hears = [_inject_expert_config(child, registry) for child in node.hears]
-    return node.model_copy(update={"hears": hears})
-
-
-def _build_interim_court(settings: Settings, registry: Registry) -> CourtDocument:
-    """Parses `_INTERIM_DEFAULT_COURT_YAML` and injects each expert node's
-    settings-derived config (see `_inject_expert_config`). The resulting
-    document never leaves this process -- it's handed straight to
-    `run_court()` per job -- so provider credentials living in an expert's
-    options stay server-side exactly as they do today via
-    `settings.plugins.identifiers[name].options`.
-    """
-    doc = parse_court_document(_INTERIM_DEFAULT_COURT_YAML)
-    return doc.model_copy(update={"root": _inject_expert_config(doc.root, registry)})
-
-
-def _warn_unenforced_daily_budgets(loaded_plugins: list[LoadedPlugin]) -> None:
-    """Logs one warning per expert configured with `PluginConfig.daily_budget`
-    set (not `None`): the court engine has no equivalent per-node execution-
-    budget concept (see `config.py`'s `daily_budget` docstring and
-    `docs/BACKLOG.md` item 5) and silently ignores it, so an operator relying
-    on the old cap being enforced needs to know it isn't, at startup, rather
-    than discovering it from an unexpectedly large provider bill.
-    """
-    for loaded in loaded_plugins:
-        if loaded.daily_budget is not None:
-            logger.warning(
-                "expert %r is configured with daily_budget=%s, but the court engine does "
-                "not enforce per-expert execution budgets (unenforced pending re-homing, "
-                "see docs/BACKLOG.md item 5)",
-                loaded.plugin.name,
-                loaded.daily_budget,
-            )
 
 
 @dataclass
@@ -206,13 +130,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     impostarr_logger.addHandler(log_buffer)
 
     plugin_venv_dir = settings.state_dir / "plugins" / "venv"
-    ensure_external_plugins(settings.plugins.sources, settings.state_dir, plugin_venv_dir)
+    ensure_external_plugins(settings.extensions.sources, settings.state_dir, plugin_venv_dir)
     activate_plugin_overlay(plugin_venv_dir)
-    loaded_plugins = load_plugins(settings)
-    _warn_unenforced_daily_budgets(loaded_plugins)
+    loaded_plugins = load_plugins()
     loaded_judges = load_judges()
     registry = build_registry(loaded_plugins, loaded_judges)
-    court_doc = _build_interim_court(settings, registry)
+    try:
+        court_doc = load_court(settings.court, registry, expert_overrides=settings.experts)
+    except CourtLoaderError as exc:
+        raise RuntimeError(f"failed to load court {settings.court!r}: {exc}") from exc
 
     transcriber = load_transcriber(settings)
     event_bus = EventBus()

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import (
@@ -48,24 +49,11 @@ class Thresholds(BaseModel):
     phash_store: float = 0.9
 
 
-class PluginConfig(BaseModel):
-    enabled: bool = True
-    weight: float = Field(default=1.0, ge=0)
-    options: dict = Field(default_factory=dict)
-    # Max plugin EXECUTIONS (identify() calls, not cache hits) per UTC day;
-    # None = unlimited. UNENFORCED as of the court engine (court-core Task
-    # 10): the old enforcement point (pipeline.py's `_run_plugin_stage`) is
-    # deleted, and the court executor (`dag/executor.py`) has no equivalent
-    # per-node execution-budget concept. Verified the live deployment never
-    # sets this, so nothing running regresses. Its future home is tracked
-    # in `docs/BACKLOG.md` item 5 (operator-level budgets in impostarr.yml,
-    # enforced at the executor's expert boundary, never in court documents).
-    daily_budget: int | None = None
-
-
-class PluginsConfig(BaseModel):
+class ExtensionsConfig(BaseModel):
+    # Pinned pip specs for external expert/judge/court packages, installed
+    # at boot into a dedicated venv overlay (replaces the pre-court-engine
+    # `plugins.sources`). Supports git+https://...@tag#subdirectory=... specs.
     sources: list[str] = Field(default_factory=list)
-    identifiers: dict[str, PluginConfig] = Field(default_factory=dict)
 
 
 class RefSubsConfig(BaseModel):
@@ -151,7 +139,17 @@ class Settings(BaseSettings):
 
     sonarr: list[SonarrInstance] = Field(default_factory=list)
     thresholds: Thresholds = Field(default_factory=Thresholds)
-    plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+    # Name of the installed court (`impostarr.courts` entry point) that
+    # decides which experts/judges run and how their opinions fuse into a
+    # score. See docs/specs/2026-08-19-court-design.md.
+    court: str = "default"
+    extensions: ExtensionsConfig = Field(default_factory=ExtensionsConfig)
+    # Operator-local per-expert options (endpoints, credentials, model
+    # choices), keyed by expert plugin name -- deployment infra that a
+    # shareable court document must never carry. Overlaid onto the loaded
+    # court's expert nodes at startup, operator wins on conflict (see
+    # `dag.loader.load_court`'s "Config merge rule").
+    experts: dict[str, dict[str, Any]] = Field(default_factory=dict)
     refsubs: RefSubsConfig = Field(default_factory=RefSubsConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
     db: DbConfig = Field(default_factory=DbConfig)

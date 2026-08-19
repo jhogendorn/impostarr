@@ -72,13 +72,16 @@ genuinely low (e.g. empty/garbage reference content, or the "formulaic
 dialogue" baseline where several episodes cluster in a narrow band) — that
 IS a real measurement and is reported as-is, not suppressed.
 
-Plugin config wiring: the loader (`impostarr.plugins.loader`) validates
-`Settings.plugins.identifiers["whisper-subs"].options` into `WhisperSubsConfig`
-and passes it to the constructor as `config`, per the `IdentifierPlugin` base
-class's `__init__(self, config=None)` convention (stored on `self.config`).
-This plugin overrides `__init__` only to default `self.config` to
-`WhisperSubsConfig()` when no config is supplied (e.g. direct instantiation
-in tests), rather than leaving it `None`.
+Plugin config wiring: at court-execution time, the court executor
+(`impostarr.dag.executor`) builds a fresh instance per node, validating that
+node's effective config (its court-document `config:`, overlaid by
+`Settings.experts["whisper-subs"]` -- see `dag.loader.load_court`'s "Config
+merge rule") into `WhisperSubsConfig` and passing it to the constructor as
+`config`, per the `IdentifierPlugin` base class's `__init__(self,
+config=None)` convention (stored on `self.config`). This plugin overrides
+`__init__` only to default `self.config` to `WhisperSubsConfig()` when no
+config is supplied (e.g. direct instantiation in tests), rather than
+leaving it `None`.
 
 This package is a standalone, installable plugin — it depends on
 `impostarr` (for the `IdentifierPlugin` contract and `parse_srt`) but is not

@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from importlib.metadata import entry_points
 from typing import Any
 
-from impostarr.config import PluginConfig, Settings
 from impostarr.plugins import loader
 from impostarr.plugins.loader import ENTRY_POINT_GROUP
 from impostarr_expert_subs_llm import SubsLlmPlugin
@@ -42,60 +41,12 @@ def _patch_entry_points(monkeypatch, entry_points: list[FakeEntryPoint]) -> None
 
 def test_load_plugins_discovers_via_entry_point(monkeypatch):
     _patch_entry_points(monkeypatch, [FakeEntryPoint("fake", FakePlugin)])
-    settings = Settings()
 
-    loaded = loader.load_plugins(settings)
+    loaded = loader.load_plugins()
 
     assert len(loaded) == 1
     assert isinstance(loaded[0].plugin, FakePlugin)
-    assert loaded[0].weight == 1.0
-    assert loaded[0].config.confidence == 0.9  # FakePluginConfig default
-
-
-def test_disabled_plugin_skipped(monkeypatch):
-    _patch_entry_points(monkeypatch, [FakeEntryPoint("fake", FakePlugin)])
-    settings = Settings(plugins={"identifiers": {"fake": PluginConfig(enabled=False)}})
-
-    loaded = loader.load_plugins(settings)
-
-    assert loaded == []
-
-
-def test_weight_and_options_applied(monkeypatch):
-    _patch_entry_points(monkeypatch, [FakeEntryPoint("fake", FakePlugin)])
-    settings = Settings(
-        plugins={
-            "identifiers": {
-                "fake": PluginConfig(weight=2.5, options={"confidence": 0.3}),
-            }
-        }
-    )
-
-    loaded = loader.load_plugins(settings)
-
-    assert len(loaded) == 1
-    assert loaded[0].weight == 2.5
-    assert loaded[0].config.confidence == 0.3
-
-
-def test_daily_budget_threaded_through(monkeypatch):
-    _patch_entry_points(monkeypatch, [FakeEntryPoint("fake", FakePlugin)])
-    settings = Settings(
-        plugins={"identifiers": {"fake": PluginConfig(daily_budget=50)}}
-    )
-
-    loaded = loader.load_plugins(settings)
-
-    assert loaded[0].daily_budget == 50
-
-
-def test_daily_budget_defaults_to_none(monkeypatch):
-    _patch_entry_points(monkeypatch, [FakeEntryPoint("fake", FakePlugin)])
-    settings = Settings()
-
-    loaded = loader.load_plugins(settings)
-
-    assert loaded[0].daily_budget is None
+    assert loaded[0].config.confidence == 0.9  # FakePluginConfig default -- the ONLY source now
 
 
 def test_loader_survives_entry_point_load_error(monkeypatch, caplog):
@@ -106,10 +57,9 @@ def test_loader_survives_entry_point_load_error(monkeypatch, caplog):
             FakeEntryPoint("fake", FakePlugin),
         ],
     )
-    settings = Settings()
 
     with caplog.at_level(logging.ERROR, logger="impostarr.plugins.loader"):
-        loaded = loader.load_plugins(settings)
+        loaded = loader.load_plugins()
 
     assert len(loaded) == 1
     assert isinstance(loaded[0].plugin, FakePlugin)
@@ -124,10 +74,9 @@ def test_loader_survives_instantiation_error(monkeypatch, caplog):
             FakeEntryPoint("fake", FakePlugin),
         ],
     )
-    settings = Settings()
 
     with caplog.at_level(logging.ERROR, logger="impostarr.plugins.loader"):
-        loaded = loader.load_plugins(settings)
+        loaded = loader.load_plugins()
 
     assert len(loaded) == 1
     assert isinstance(loaded[0].plugin, FakePlugin)
@@ -135,46 +84,22 @@ def test_loader_survives_instantiation_error(monkeypatch, caplog):
 
 def test_loader_skips_non_identifier_plugin_instance(monkeypatch, caplog):
     _patch_entry_points(monkeypatch, [FakeEntryPoint("wrong-type", NotAPlugin)])
-    settings = Settings()
 
     with caplog.at_level(logging.ERROR, logger="impostarr.plugins.loader"):
-        loaded = loader.load_plugins(settings)
+        loaded = loader.load_plugins()
 
     assert loaded == []
     assert any("wrong-type" in record.message for record in caplog.records)
 
 
-def test_loader_passes_validated_config_into_plugin_instance(monkeypatch):
-    _patch_entry_points(monkeypatch, [FakeEntryPoint("fake", FakePlugin)])
-    settings = Settings(
-        plugins={"identifiers": {"fake": PluginConfig(options={"confidence": 0.3})}}
-    )
-
-    loaded = loader.load_plugins(settings)
-
-    assert len(loaded) == 1
-    assert loaded[0].plugin.config.confidence == 0.3
-
-
 def test_loader_instantiates_bare_when_no_config_model(monkeypatch):
     _patch_entry_points(monkeypatch, [FakeEntryPoint("no-config", NoConfigFakePlugin)])
-    settings = Settings()
 
-    loaded = loader.load_plugins(settings)
+    loaded = loader.load_plugins()
 
     assert len(loaded) == 1
     assert isinstance(loaded[0].plugin, NoConfigFakePlugin)
     assert loaded[0].plugin.config is None
-
-
-def test_loader_warns_on_configured_name_with_no_entry_point(monkeypatch, caplog):
-    _patch_entry_points(monkeypatch, [FakeEntryPoint("fake", FakePlugin)])
-    settings = Settings(plugins={"identifiers": {"typo-name": PluginConfig()}})
-
-    with caplog.at_level(logging.WARNING, logger="impostarr.plugins.loader"):
-        loader.load_plugins(settings)
-
-    assert any("typo-name" in record.message for record in caplog.records)
 
 
 def test_real_entry_points_resolve_both_bundled_plugins():

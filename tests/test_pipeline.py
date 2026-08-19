@@ -112,7 +112,7 @@ def make_deps(
         instance_cfg=cfg,
         court_doc=make_court(plugins),
         registry=Registry(
-            experts={"fake-expert": LoadedPlugin(plugin=FakeExpert(), weight=1.0, config=None)},
+            experts={"fake-expert": LoadedPlugin(plugin=FakeExpert(), config=None)},
             judges={"logodds": LogoddsJudge()},
         ),
         transcriber=transcriber if transcriber is not None else NullTranscriber(),
