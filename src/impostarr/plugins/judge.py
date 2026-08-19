@@ -6,17 +6,9 @@ that fuses/filters/routes their reports; `weigh()` must never raise, exactly
 as `identify()` on `IdentifierPlugin` (`plugins/base.py`) must never raise.
 
 This lives in its own module rather than alongside `IdentifierPlugin` in
-`base.py` because it needs `NodeReport`, and importing that here would close
-an import cycle: `base.py` is imported by `normalize.py` (for `Candidate`,
-`ClaimedIdent`, `SeriesContext`), and `impostarr.dag.report` used to import
-`NormalizedCandidate` from `normalize.py` too. `judge.py` is a sibling of
-`base.py` that imports `impostarr.dag` directly and is re-exported from
-`plugins/__init__.py` like any other plugin-contract symbol; that import is
-legal only because `dag/report.py` now gets `NormalizedCandidate` from the
-dependency-free leaf module `impostarr.candidates` instead of from
-`normalize.py` — see that module's docstring. Without that split, `dag`
-would still transitively import `plugins.base`, and this module's `..dag`
-import would cycle right back through `plugins/__init__.py`.
+`base.py` because it needs `NodeReport`, and this module imports
+`impostarr.dag` directly — see `impostarr.candidates` for why that import,
+and its re-export from `plugins/__init__.py`, is legal without cycling.
 
 `ChildHandle` is a `Protocol`, not an ABC: judges never construct or import
 the executor's concrete handle type, only see this structural shape. The
@@ -28,6 +20,12 @@ One algorithm per judge: config tunes behaviour, it never switches it (e.g.
 and is forbidden — those must be two separate judges). Config MAY reference
 another plugin by name (e.g. a `tier` judge's `fuse_with: logodds`) — that is
 composition, not an embedded alternative algorithm.
+
+`weigh()` takes `config` as a call argument rather than storing it on
+`self` the way `IdentifierPlugin.__init__` does: a single judge instance
+serves multiple court-document nodes with different configs (e.g. two
+`logodds` nodes, one with `reject_outliers: true` and one without), so
+config can't be bound once at construction time.
 """
 
 from __future__ import annotations

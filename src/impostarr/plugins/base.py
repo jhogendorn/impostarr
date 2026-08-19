@@ -6,12 +6,8 @@ Mirrors the spec's "Plugin contract" section exactly. A plugin receives
 This module covers the "expert" plugin kind (leaf nodes) only. The second
 kind, "judge" (interior nodes weighing child handles into a `NodeReport`),
 lives in the sibling module `plugins/judge.py` — one module per taxonomy
-kind, matching the spec's package layout. It also needs `NodeReport`, which
-this module deliberately doesn't import: `dag/report.py` used to depend on
-`normalize.py`, which imports from here, so a `NodeReport` import in this
-module would have closed a cycle; that dependency has since moved to the
-leaf module `impostarr.candidates` (see its docstring and `judge.py`'s),
-but the kind-per-module split stays regardless.
+kind, matching the spec's package layout; see `impostarr.candidates` for the
+import-graph rationale.
 
 Claimed-ident validation note: `PluginResult`'s `ok` validator only checks
 that *some* candidate has `ident.series == "claimed"` — i.e. references the

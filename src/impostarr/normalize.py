@@ -29,11 +29,8 @@ Mapping rules (spec "Plugin contract" / "Core normalizes..."):
 
 The candidate models (`InSeriesCandidate`, `CrossSeriesCandidate`,
 `JunkCandidate`, `NormalizedCandidate`, `Unnormalizable`, `EpisodeDict`) live
-in `impostarr.candidates`, a dependency-free leaf module, and are re-exported
-here for existing importers. They moved out so `dag/report.py` can import
-`NormalizedCandidate` without transitively importing `plugins/base.py` (this
-module's own `Candidate`/`ClaimedIdent`/`SeriesContext` import) — see
-`candidates.py`'s docstring.
+in `impostarr.candidates` and are re-exported here for existing importers —
+see `candidates.py` for the import-graph rationale.
 """
 
 from __future__ import annotations
