@@ -143,17 +143,17 @@ function buildDetail(reportTree: NodeReportNode | null): JobDetail {
 
 describe('RulingTreeSection', () => {
   it('returns null when report_tree is null', () => {
-    const { container } = render(<RulingTreeSection detail={buildDetail(null)} onSelectEpisode={vi.fn()} />)
+    const { container } = render(<RulingTreeSection detail={buildDetail(null)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     expect(container).toBeEmptyDOMElement()
   })
 
   it('renders the "Ruling" heading', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     expect(screen.getByRole('heading', { name: 'Ruling' })).toBeInTheDocument()
   })
 
   it('renders all 9 header labels', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     for (const label of ['node', 'candidate', 'conf', 'source', 'evidence', 'time', 'tokens', 'cost', 'model']) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
@@ -161,7 +161,7 @@ describe('RulingTreeSection', () => {
 
   it('renders one band per flattenReport entry', () => {
     const detail = buildDetail(rootJudge)
-    render(<RulingTreeSection detail={detail} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={detail} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const flat = flattenReport(rootJudge)
     for (const { node } of flat) {
       const path = node.node_path
@@ -171,7 +171,7 @@ describe('RulingTreeSection', () => {
   })
 
   it('renders node display names, label overriding plugin', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     // okExpert has a label -> shows label, not plugin name
     expect(screen.getByText('OK Expert')).toBeInTheDocument()
     expect(screen.queryByText('ok-expert-plugin')).not.toBeInTheDocument()
@@ -179,14 +179,39 @@ describe('RulingTreeSection', () => {
     expect(screen.getByText('root-judge-plugin')).toBeInTheDocument()
   })
 
-  it('shows a (claimed) marker on the claimed candidate row', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
-    const claimedMarkers = screen.getAllByText('(claimed)')
-    expect(claimedMarkers.length).toBeGreaterThan(0)
+  it('bolds and colours the candidate cell(s) whose episode ids include selectedEpisodeId', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={100} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    const selectedCell = within(band).getByTitle('S01E01 — "Pilot"')
+    expect(selectedCell.className).toContain('font-semibold')
+    expect(selectedCell.className).toContain('text-indigo-300')
+    // the other candidate in the same band (episode 200) is not selected
+    const otherCell = within(band).getByTitle('S01E02 — "Second Episode"')
+    expect(otherCell.className).not.toContain('font-semibold')
+    expect(otherCell.className).not.toContain('text-indigo-300')
+  })
+
+  it('does not highlight any row when selectedEpisodeId is null', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    const cell = within(band).getByTitle('S01E01 — "Pilot"')
+    expect(cell.className).not.toContain('font-semibold')
+    expect(cell.className).not.toContain('text-indigo-300')
+  })
+
+  it('moves the highlight to the row matching a different selectedEpisodeId', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={200} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    const nowSelected = within(band).getByTitle('S01E02 — "Second Episode"')
+    expect(nowSelected.className).toContain('font-semibold')
+    expect(nowSelected.className).toContain('text-indigo-300')
+    const noLongerSelected = within(band).getByTitle('S01E01 — "Pilot"')
+    expect(noLongerSelected.className).not.toContain('font-semibold')
+    expect(noLongerSelected.className).not.toContain('text-indigo-300')
   })
 
   it('renders a derived candidate italic with a "derived" source chip', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const derivedChips = screen.getAllByText('derived')
     expect(derivedChips.length).toBeGreaterThan(0)
     // the confidence cell for the derived candidate is italic/slate, not band-coloured
@@ -196,25 +221,25 @@ describe('RulingTreeSection', () => {
   })
 
   it('renders a "measured" source chip for a non-derived expert candidate', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
     expect(within(band).getByText('measured')).toBeInTheDocument()
   })
 
   it('renders a "fused" source chip for a non-derived judge candidate', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     expect(screen.getAllByText('fused').length).toBeGreaterThan(0)
   })
 
   it('renders abstain/error/skipped reason rows with the right prefix', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     expect(screen.getByText('abstain: no subtitle track found')).toBeInTheDocument()
     expect(screen.getByText('error: provider timeout')).toBeInTheDocument()
     expect(screen.getByText('skipped: (no reason given)')).toBeInTheDocument()
   })
 
   it('renders formatted stats for a node with values, and "—" for a node with null stats', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     expect(screen.getByText('41.3s')).toBeInTheDocument()
     expect(screen.getByText('14.2k / 400')).toBeInTheDocument()
     expect(screen.getByText('$0.0041')).toBeInTheDocument()
@@ -225,7 +250,7 @@ describe('RulingTreeSection', () => {
   })
 
   it('renders a single combined SxxEyyEzz reference for a multi-id in_series candidate sharing a season', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.multi-episode-expert"]')!
     // one combined reference: a single "S01" prefix immediately followed by
     // both episode segments, not two separate "S01Exx" refs joined by ", "
@@ -236,13 +261,13 @@ describe('RulingTreeSection', () => {
   })
 
   it('renders the raw #<id> text for an in_series candidate id with no episode_labels entry', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.missing-label-expert"]')!
     expect(within(band).getByText('#999')).toBeInTheDocument()
   })
 
   it('renders a measured SVG edge layer with one path+polygon per non-root node', () => {
-    const { container } = render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const { container } = render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const flat = flattenReport(rootJudge)
     const nonRootCount = flat.length - 1
     const svg = container.querySelector('svg[data-testid="ruling-tree-edges"]')!
@@ -256,10 +281,10 @@ describe('RulingTreeSection', () => {
   it('calls onSelectEpisode with the first episode id when clicking the claimed candidate row', async () => {
     const user = userEvent.setup()
     const onSelectEpisode = vi.fn()
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={onSelectEpisode} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={onSelectEpisode} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
     // the claimed row is the derived candidate with episode_ids [100]
-    const row = within(band).getByText('(claimed)').closest('[role="button"]')!
+    const row = within(band).getByTitle('S01E01 — "Pilot"').closest('[role="button"]')!
     await user.click(row)
     expect(onSelectEpisode).toHaveBeenCalledWith(100)
   })
@@ -267,7 +292,7 @@ describe('RulingTreeSection', () => {
   it('calls onSelectEpisode with the first id (100) when clicking a multi-episode candidate row', async () => {
     const user = userEvent.setup()
     const onSelectEpisode = vi.fn()
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={onSelectEpisode} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={onSelectEpisode} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.multi-episode-expert"]')!
     const row = within(band).getByRole('button')
     await user.click(row)
@@ -275,7 +300,7 @@ describe('RulingTreeSection', () => {
   })
 
   it('does not make the cross_series row clickable', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root"]')!
     const cell = within(band).getByText('different series').closest('div[title]')!
     const wrapper = cell.parentElement!
@@ -286,7 +311,7 @@ describe('RulingTreeSection', () => {
   })
 
   it('gives clickable candidate row cells a cursor-pointer and hover class', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
     const rows = within(band).getAllByRole('button')
     expect(rows.length).toBeGreaterThan(0)
@@ -301,7 +326,7 @@ describe('RulingTreeSection', () => {
   })
 
   it('gives clickable rows tabIndex 0 and leaves non-clickable rows untabbable', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const okBand = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
     const clickableRow = within(okBand).getAllByRole('button')[0]
     expect(clickableRow).toHaveAttribute('tabindex', '0')
@@ -312,7 +337,7 @@ describe('RulingTreeSection', () => {
   })
 
   it('top-aligns the node cell and the four stat cells instead of centering them', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
     const cells = Array.from(band.children) as HTMLElement[]
     // gridColumn 1 (node) plus the four stat cells (6-9): time, tokens, cost, model
@@ -324,36 +349,36 @@ describe('RulingTreeSection', () => {
   })
 
   it('gives the candidate cell its own plain-text title, not the evidence JSON', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
     // OK Expert's claimed candidate: key { in_series, episode_ids: [100] } -> label 100 is "Pilot"
-    const cell = within(band).getByText('(claimed)').closest('div[title]')!
-    expect(cell.getAttribute('title')).toBe('S01E01 — "Pilot" (claimed)')
+    const cell = within(band).getByTitle('S01E01 — "Pilot"')
+    expect(cell.getAttribute('title')).toBe('S01E01 — "Pilot"')
   })
 
   it('gives the candidate cell a raw #<id> title when the episode has no label', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.missing-label-expert"]')!
     const cell = within(band).getByText('#999').closest('div[title]')!
     expect(cell.getAttribute('title')).toBe('#999')
   })
 
   it('gives the candidate cell a "different series" title for a cross_series key', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root"]')!
     const cell = within(band).getByText('different series').closest('div[title]')!
     expect(cell.getAttribute('title')).toBe('different series (tvdb 999)')
   })
 
   it('gives each evidence chip its own untruncated k=value title', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
     const chip = within(band).getByText('hint="strong match"')
     expect(chip.getAttribute('title')).toBe('hint="strong match"')
   })
 
   it('removes the title attribute from the conf and source cells', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
     const confCell = within(band).getByText('70%')
     expect(confCell).not.toHaveAttribute('title')
@@ -362,10 +387,10 @@ describe('RulingTreeSection', () => {
   })
 
   it('renders a TVDB external-link icon anchor for an in_series candidate whose first episode has a tvdb_id', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
     // claimed candidate: episode_ids [100] -> episodeLabels['100'].tvdb_id 378653
-    const cell = within(band).getByText('(claimed)').closest('div[title]')!
+    const cell = within(band).getByTitle('S01E01 — "Pilot"')
     const icon = cell.querySelector('a[target="_blank"]')!
     expect(icon).toBeInTheDocument()
     expect(icon.getAttribute('href')).toBe('https://thetvdb.com/dereferrer/episode/378653')
@@ -373,7 +398,7 @@ describe('RulingTreeSection', () => {
   })
 
   it('does not render a TVDB icon for an in_series candidate with no episode_labels entry', () => {
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.missing-label-expert"]')!
     const cell = within(band).getByText('#999').closest('div[title]')!
     expect(cell.querySelector('a[target="_blank"]')).not.toBeInTheDocument()
@@ -382,9 +407,9 @@ describe('RulingTreeSection', () => {
   it('does not call onSelectEpisode when clicking an anchor inside a clickable row', async () => {
     const user = userEvent.setup()
     const onSelectEpisode = vi.fn()
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={onSelectEpisode} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={onSelectEpisode} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
-    const cell = within(band).getByText('(claimed)').closest('div[title]')!
+    const cell = within(band).getByTitle('S01E01 — "Pilot"')
     const link = cell.querySelector('a')!
     await user.click(link)
     expect(onSelectEpisode).not.toHaveBeenCalled()
@@ -393,9 +418,9 @@ describe('RulingTreeSection', () => {
   it('still calls onSelectEpisode when clicking a non-anchor part of a clickable row', async () => {
     const user = userEvent.setup()
     const onSelectEpisode = vi.fn()
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={onSelectEpisode} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={onSelectEpisode} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
-    const cell = within(band).getByText('(claimed)').closest('div[title]')!
+    const cell = within(band).getByTitle('S01E01 — "Pilot"')
     await user.click(cell)
     expect(onSelectEpisode).toHaveBeenCalledWith(100)
   })
@@ -403,9 +428,9 @@ describe('RulingTreeSection', () => {
   it('fires onSelectEpisode on Enter and Space keydown of a clickable row', async () => {
     const user = userEvent.setup()
     const onSelectEpisode = vi.fn()
-    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={onSelectEpisode} />)
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} selectedEpisodeId={null} onSelectEpisode={onSelectEpisode} />)
     const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
-    const row = within(band).getByText('(claimed)').closest('[role="button"]') as HTMLElement
+    const row = within(band).getByTitle('S01E01 — "Pilot"').closest('[role="button"]') as HTMLElement
     row.focus()
 
     await user.keyboard('{Enter}')

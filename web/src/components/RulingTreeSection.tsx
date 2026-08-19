@@ -12,7 +12,6 @@ import {
   formatDuration,
   formatModel,
   formatTokens,
-  isClaimedKey,
   RULING_GRID_COLUMNS,
   sourceChip,
   type FlatNode,
@@ -105,20 +104,22 @@ function CandidateRow({
   score,
   nodeKind,
   detail,
+  selectedEpisodeId,
   onSelectEpisode,
 }: {
   score: CandidateScore
   nodeKind: NodeReportNode['kind']
   detail: JobDetail
+  selectedEpisodeId: number | null
   onSelectEpisode: (episodeId: number) => void
 }) {
-  const claimed = isClaimedKey(score.key, detail.file.episode_ids)
   const chip = sourceChip(nodeKind, score)
   const evidenceEntries = Object.entries(score.evidence)
   const episodeIds = candidateEpisodeIds(score.key)
   const clickable = episodeIds !== null && episodeIds.length > 0
+  const selected = episodeIds !== null && selectedEpisodeId !== null && episodeIds.includes(selectedEpisodeId)
   const evidenceTitle = JSON.stringify(score.evidence)
-  const candidateTitle = candidateKeyText(score.key, detail.episode_labels) + (claimed ? ' (claimed)' : '')
+  const candidateTitle = candidateKeyText(score.key, detail.episode_labels)
   // The row wrapper is `display: contents` (no box of its own, so a shared
   // grid can subgrid it) — a background/hover class on it never paints and
   // its `title` tooltip never surfaces, so both live on each cell instead.
@@ -153,9 +154,8 @@ function CandidateRow({
           }
         : {})}
     >
-      <div className={`truncate ${cellClass}`} title={candidateTitle}>
+      <div className={`truncate ${cellClass} ${selected ? 'font-semibold text-indigo-300' : ''}`} title={candidateTitle}>
         {renderCandidateKey(score.key, detail)}
-        {claimed && <span className="ml-1 text-slate-400">(claimed)</span>}
         {tvdbUrl && (
           <a href={tvdbUrl} target="_blank" rel="noreferrer">
             <ExternalLink size={11} className="inline ml-1 text-slate-500 hover:text-indigo-300" />
@@ -186,12 +186,14 @@ function NodeBand({
   depth,
   detail,
   registerBox,
+  selectedEpisodeId,
   onSelectEpisode,
 }: {
   node: NodeReportNode
   depth: number
   detail: JobDetail
   registerBox: (path: string, el: HTMLElement | null) => void
+  selectedEpisodeId: number | null
   onSelectEpisode: (episodeId: number) => void
 }) {
   const Icon = node.kind === 'judge' ? Gavel : Search
@@ -215,7 +217,14 @@ function NodeBand({
       {node.status === 'ok' ? (
         <div style={{ gridColumn: '2 / 6', display: 'grid', gridTemplateColumns: 'subgrid' }}>
           {node.candidates.map((score, i) => (
-            <CandidateRow key={i} score={score} nodeKind={node.kind} detail={detail} onSelectEpisode={onSelectEpisode} />
+            <CandidateRow
+              key={i}
+              score={score}
+              nodeKind={node.kind}
+              detail={detail}
+              selectedEpisodeId={selectedEpisodeId}
+              onSelectEpisode={onSelectEpisode}
+            />
           ))}
         </div>
       ) : (
@@ -302,8 +311,18 @@ function Legend() {
  * layer drawing one edge per non-root node from its parent's node box to
  * its own. A candidate row whose key resolves to `in_series` episode ids
  * calls `onSelectEpisode` with the first id on click (cross_series/junk
- * rows and reason rows are not clickable). */
-function RulingTreeSection({ detail, onSelectEpisode }: { detail: JobDetail; onSelectEpisode: (episodeId: number) => void }) {
+ * rows and reason rows are not clickable). Rows whose candidate episode
+ * ids include `selectedEpisodeId` (the RHS preview selection) are
+ * highlighted bold/indigo instead of carrying a "(claimed)" text marker. */
+function RulingTreeSection({
+  detail,
+  selectedEpisodeId,
+  onSelectEpisode,
+}: {
+  detail: JobDetail
+  selectedEpisodeId: number | null
+  onSelectEpisode: (episodeId: number) => void
+}) {
   const reportTree = detail.report_tree
 
   const containerRef = useRef<HTMLDivElement>(null)
@@ -367,7 +386,15 @@ function RulingTreeSection({ detail, onSelectEpisode }: { detail: JobDetail; onS
           ))}
         </div>
         {flat.map(({ node, depth }) => (
-          <NodeBand key={node.node_path} node={node} depth={depth} detail={detail} registerBox={registerBox} onSelectEpisode={onSelectEpisode} />
+          <NodeBand
+            key={node.node_path}
+            node={node}
+            depth={depth}
+            detail={detail}
+            registerBox={registerBox}
+            selectedEpisodeId={selectedEpisodeId}
+            onSelectEpisode={onSelectEpisode}
+          />
         ))}
       </div>
     </section>

@@ -157,7 +157,7 @@ function InspectModal({ jobId, open, onClose, onChanged }: InspectModalProps) {
             <div className="mt-6 space-y-6 text-sm">
               <ComparisonSection detail={detail} selectedEpisodeId={selectedEpisodeId} candidates={candidates} />
               {detail.report_tree ? (
-                <RulingTreeSection detail={detail} onSelectEpisode={onSelectEpisode} />
+                <RulingTreeSection detail={detail} selectedEpisodeId={selectedEpisodeId} onSelectEpisode={onSelectEpisode} />
               ) : (
                 <PluginResultsSection detail={detail} />
               )}
