@@ -55,10 +55,11 @@ node (box) | candidate | conf | source | evidence | time | tokens | cost | model
 Match the flat table's existing behaviour, wired to the same `InspectModal`
 state:
 
-- Click a candidate row → select that episode (`selectedEpisodeId` /
-  `manualSelection`), driving the RHS "Content Identity" preview.
-- Hover a candidate row → `hoverKey` highlight, consistent with the rest of
-  the modal.
+- Click a candidate row → `InspectModal.onSelectEpisode(episodeId)` (first
+  episode id for multi-episode candidates), driving `selectedEpisodeId` and
+  the RHS "Content Identity" preview.
+- Hover a candidate row → row background highlight (local CSS only;
+  `hoverKey` is the proposed-action explainer state, not an episode hover).
 - Rows for candidates that can't map to an episode (junk/cross-series) are
   not clickable and show `cursor: default`.
 
