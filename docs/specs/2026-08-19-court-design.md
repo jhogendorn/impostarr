@@ -48,10 +48,12 @@ Rules:
   `JudgePlugin.order_sensitive: ClassVar[bool]` (plus name/version as
   today). Not entry-point extras, not manifest fields — one place,
   importable, type-checked. The judge contract lives in
-  `impostarr/plugins/judge.py` (a sibling of `base.py`, which keeps the
-  expert contract): `base.py` is imported by `normalize.py`, which
-  `dag/report.py` depends on, so the judge contract — which needs
-  `NodeReport` — must sit outside that chain to avoid an import cycle.
+  `impostarr/plugins/judge.py`, a sibling of `base.py` (expert contract) —
+  one module per taxonomy kind. The normalized-candidate types live in the
+  leaf module `impostarr/candidates.py` (pydantic/stdlib only; `normalize.py`
+  re-exports them) so `dag/report.py` never transitively imports the plugin
+  contract modules — this is what keeps the contract importable in every
+  import order without cycles.
 - Transcriber backends (`impostarr.transcribers`) are unchanged: extraction
   infrastructure, not court nodes.
 - "DAG" remains the correct term for the structure in architecture docs;
