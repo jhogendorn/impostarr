@@ -132,8 +132,10 @@ function InspectModal({ jobId, open, onClose, onChanged }: InspectModalProps) {
             {/* Sections A + B share this sticky header. No horizontal/top
              * padding on the scroll container above means this can sit
              * flush against the scrollport's real top edge — no
-             * negative-margin bleed trick needed. */}
-            <div className="sticky top-0 z-20 border-b border-slate-800 bg-slate-900 px-6 pb-4 pt-4">
+             * negative-margin bleed trick needed. pt-6 matches px-6 so the
+             * gap from the modal's top edge to the banner reads the same as
+             * the side gaps (previously pt-4, visibly tighter than px-6). */}
+            <div className="sticky top-0 z-20 border-b border-slate-800 bg-slate-900 px-6 pb-4 pt-6">
               <button
                 type="button"
                 aria-label="Close"
