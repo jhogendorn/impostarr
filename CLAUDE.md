@@ -73,15 +73,23 @@ Data flow for one file:
    pool-wide `jobs_per_hour` token bucket, runtime pause flag) is checked here.
 4. **`pipeline.py`** — `process_job` runs asset extraction (probe → audio →
    subs → frames → transcript, each cached by `assets.extract.fingerprint()`
-   against the `assets` table), dupe detection over stored frame hashes, the
-   plugin stage, scoring/routing, verdict persistence, remediation, and phash
-   corpus writes. DB access is synchronous inside the coroutine by design.
-5. **`normalize.py`** — pure mapping of plugin candidates to Sonarr episode
+   against the `assets` table), dupe detection over stored frame hashes, then
+   the court engine: `dag.executor.run_court()` evaluates the job's whole
+   expert/judge tree into a `NodeReport` ruling, `dag.adapter.
+   sheet_from_ruling()` derives the routing `ScoreSheet` from it, and
+   `route()` (below) turns that into the verdict. Also handles verdict
+   persistence, remediation, and phash corpus writes. DB access is
+   synchronous inside the coroutine by design.
+5. **`normalize.py`** — pure mapping of expert candidates to Sonarr episode
    ids (tvdb/tmdb/absolute/scene numbering, multi-episode all-or-nothing).
-6. **`scoring.py`** — pure `aggregate()` (pool per-candidate confidences into
-   `s_claimed`/`s_alt`) then `route()` (thresholds + per-instance auto flags →
-   `matched`/`quarantine`/`inconclusive`/`remediate`). No I/O, no series
-   context; it only sees normalized keys.
+   Invoked by the executor at the leaf boundary, not by `pipeline.py`
+   directly.
+6. **`scoring.py`** — routing only: `route()` (thresholds + per-instance auto
+   flags → `matched`/`quarantine`/`inconclusive`/`remediate`) plus the
+   `_key_repr`/`_kind_of_key` helpers `dag/adapter.py` reuses. Pure, no I/O.
+   Per-candidate confidence fusion (the old `aggregate()`) is now a judge's
+   job — judges own fusion, not core code (`impostarr_judge_linear`,
+   `impostarr_judge_logodds`; see `docs/scoring.md`).
 7. **`remediate.py`** — `remap` (hardlink into staging + Sonarr manual import)
    or `replace` (blocklist + delete + re-search, trashing via `trash.py`).
    Each step appends to `verdict.remediation_log` and commits before the next,
@@ -94,7 +102,7 @@ submission, approve/reject/replace/park/rerun, trash, backfill.
 
 ### Load-bearing invariants
 
-- **Plugins never fabricate evidence.** A `confidence` of `0.0` means "I
+- **Experts never fabricate evidence.** A `confidence` of `0.0` means "I
   compared and found no similarity", never "I could not measure this" — the
   latter must be an `abstain`. See `docs/scoring.md`; a regression here
   (`whisper-subs` emitting a fake 0.0) is what motivated log-odds fusion and
@@ -103,9 +111,26 @@ submission, approve/reject/replace/park/rerun, trash, backfill.
   environmental/transient; replaying them would freeze a job forever since the
   input fingerprint never changes. Rows are append-only (one per execution).
 - **`ok` results must include a candidate with `ident.series == "claimed"`**
-  (enforced by `PluginResult`'s validator). If none of a plugin's candidates
-  normalize to the claimed episode-id set, `aggregate()` treats it as a 0.0
-  report on the claimed key.
+  (enforced by `PluginResult`'s validator). If none of an expert's candidates
+  normalize to the claimed episode-id set, the executor stamps a *derived*
+  zero (`CandidateScore(confidence=0.0, derived=True, evidence={"claimed":
+  True})`) onto the claimed key rather than letting it go unmeasured —
+  see `dag/executor.py`'s "Claimed-key rule" for the full contract, and
+  `dag/report.py`'s `NodeReport` for the shape every node evaluation
+  produces.
+- **Courts never execute.** A court package is data-only: at most one empty
+  `__init__.py` on disk, no code the loader would ever import or run
+  (`dag/loader.py`'s data-only check). And **secrets never live in court
+  documents** — `_check_no_secrets` walks every node's `config:` for a
+  credential-shaped key and refuses to load the court if it finds one;
+  operator-local secrets belong in `settings.experts`, overlaid onto the
+  court's expert nodes at startup (operator wins on conflict).
+- **`verdict.ruling` is the canonical report tree.** The full `NodeReport`
+  the court produced is serialized onto the verdict row (`ruling` column)
+  for the inspect panel's evidence view; individual `plugin_results` rows
+  are append-only per node evaluation and are ambiguous across reruns on
+  their own — `ruling` is the one artifact that reconstructs "this job, this
+  run, this whole tree."
 - **`dry_run` suppresses only Sonarr API mutations and media-library
   filesystem writes.** Impostarr's own DB rows, extracted assets, and phash
   corpus still get written, and jobs still walk to `remediated`; suppressed
@@ -116,14 +141,26 @@ submission, approve/reject/replace/park/rerun, trash, backfill.
 
 ### Plugins
 
-`whisper-subs`, `subs-llm`, `transcript-llm` live in their own packages under
-`src/impostarr_expert_*/` and are ordinary third-party-shaped plugins — they
-import only from `impostarr.plugins.*` (plus `impostarr.llm`) and register via
-the `impostarr.experts` entry-point group in the root `pyproject.toml`.
-Use them as reference implementations; keep them free of private-core imports.
-Transcriber backends use the parallel `impostarr.transcribers` group with a
-factory-function convention (`plugins/transcribers.py`). The contract lives in
-`plugins/base.py` — `identify()` must never raise.
+Three plugin kinds, each a data-only-or-code wheel registered via its own
+entry-point group in the root `pyproject.toml`: **experts** (leaf nodes that
+do the actual identification work — `whisper-subs`, `subs-llm`,
+`transcript-llm`, each its own package under `src/impostarr_expert_*/`,
+registered via `impostarr.experts`) and **judges** (interior nodes that fuse
+or route their children's reports — `linear`, `logodds`, `consensus`,
+`calibrate`, `fallback`, `tier`, each under `src/impostarr_judge_*/`,
+registered via `impostarr.judges`). Experts and judges import only from
+`impostarr.plugins.*` (plus `impostarr.llm`); keep them free of private-core
+imports. **Courts** (`src/impostarr_court_default/`, registered via
+`impostarr.courts`) are the third kind but are data-only — a YAML document
+naming which experts/judges to run and how they're wired, never code (see
+"Courts never execute" above). The court document grammar (parsing/
+validating that YAML into a `CourtDocument`) lives in `impostarr/dag/
+document.py`; the executor that walks it, handles caching/persistence, and
+enforces the handles boundary between judges and their children lives in
+`impostarr/dag/executor.py` — see both modules' docstrings for the full
+contract. Transcriber backends use the parallel `impostarr.transcribers`
+group with a factory-function convention (`plugins/transcribers.py`). The
+expert contract lives in `plugins/base.py` — `identify()` must never raise.
 
 ### Config
 
@@ -132,6 +169,15 @@ factory-function convention (`plugins/transcribers.py`). The contract lives in
 always win. Every new option needs: the pydantic field with a docstring/comment
 explaining behaviour, an annotated entry in `examples/impostarr.yml`, and a
 README row if user-facing. Missing config file → defaults, not an error.
+The old `plugins:`/`scoring:` keys are gone, replaced by `court:` (the
+installed court's `impostarr.courts` entry-point name), `extensions:`
+(pinned pip specs for external expert/judge/court packages, installed at
+boot into a dedicated venv overlay), and `experts:` (operator-local
+per-expert options — endpoints, credentials, model choices — keyed by
+expert plugin name). `experts:` is overlaid onto the loaded court's expert
+nodes at startup; the operator's value wins on any key conflict with what
+the court document itself specifies (`dag.loader.load_court`'s config merge
+rule) — a shareable court document must never carry deployment infra.
 
 ### Database
 
@@ -188,7 +234,10 @@ button below") — it goes stale the moment anything moves.
   `Merge <branch>: <summary>` commit. Worktrees go in `.worktrees/`
   (gitignored).
 - `docs/` holds the original spec (`docs/specs/`), the PoC plan
-  (`docs/plans/`), `docs/scoring.md` (fusion/outlier rationale),
+  (`docs/plans/`), `docs/scoring.md` (now the `logodds` judge's design
+  rationale specifically — fusion strategies and outlier rejection moved
+  from `scoring.py` into judge packages; read "expert" for "plugin" and the
+  judge's own `config:` block for `ScoringConfig` throughout),
   `docs/BACKLOG.md` (agreed work whose shape is settled — startable without
   further decisions), `docs/integrations.md` (hard-won Sonarr/OpenSubtitles/provider
   behaviour — read before touching those clients), `docs/llm-identification.md`
