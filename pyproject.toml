@@ -34,6 +34,7 @@ linear = "impostarr_judge_linear:LinearJudge"
 logodds = "impostarr_judge_logodds:LogoddsJudge"
 consensus = "impostarr_judge_consensus:ConsensusJudge"
 calibrate = "impostarr_judge_calibrate:CalibrateJudge"
+tier = "impostarr_judge_tier:TierJudge"
 
 [project.entry-points."impostarr.transcribers"]
 faster-whisper = "impostarr.plugins.transcribers:faster_whisper_factory"
@@ -66,6 +67,7 @@ packages = [
     "src/impostarr_judge_logodds",
     "src/impostarr_judge_consensus",
     "src/impostarr_judge_calibrate",
+    "src/impostarr_judge_tier",
 ]
 
 [tool.pytest.ini_options]
