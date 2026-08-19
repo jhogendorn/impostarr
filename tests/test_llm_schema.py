@@ -1,0 +1,259 @@
+from __future__ import annotations
+
+import json
+
+import httpx
+import respx
+
+from impostarr.llm import (
+    NUMBERING_DISAGREEMENT_PENALTY,
+    LlmClient,
+    LlmProvider,
+    build_episode_roster,
+    identify_episode,
+)
+
+PROVIDER_A = LlmProvider(name="a", base_url="https://a.test/v1", model="model-a", api_key="key-a")
+PROVIDER_B = LlmProvider(name="b", base_url="https://b.test/v1", model="model-b", api_key="key-b")
+
+EPISODES = [
+    {"id": 101, "season_number": 1, "episode_number": 1, "title": "Pilot", "overview": "It begins."},
+    {"id": 102, "season_number": 1, "episode_number": 2, "title": "Second", "overview": "More stuff."},
+    {
+        "id": 688,
+        "season_number": 5,
+        "episode_number": 17,
+        "title": "Every Which Way But Lose",
+        "overview": "Football dialogue.",
+    },
+]
+
+
+def _ok(body: dict, *, model: str = "actual-response-model") -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={"model": model, "choices": [{"message": {"content": json.dumps(body)}}]},
+    )
+
+
+def _client(providers: list[LlmProvider]) -> LlmClient:
+    return LlmClient(providers, http=httpx.AsyncClient())
+
+
+@respx.mock
+async def test_declared_numbering_never_used_to_resolve_episode():
+    # The model picks ref e688 (the correct episode) but declares a
+    # season/episode that matches a DIFFERENT roster entry (e101's real
+    # numbering). Resolution must follow the ref, never the declared number.
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    {
+                        "ref": "e688",
+                        "confidence": 0.9,
+                        "season": 1,
+                        "episode": 1,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": ["some quote"],
+                    }
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    assert len(result.candidates) == 1
+    assert result.candidates[0].episode_id == 688
+    assert result.candidates[0].episode_id != 101
+
+
+@respx.mock
+async def test_numbering_disagreement_sets_flag_and_penalizes_confidence():
+    # e688's real numbering is (5, 17); the model declares (5, 3) -- a
+    # mismatch that must be recorded and penalized, never override the ref.
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    {
+                        "ref": "e688",
+                        "confidence": 0.9,
+                        "season": 5,
+                        "episode": 3,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": [],
+                    }
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    candidate = result.candidates[0]
+    assert candidate.episode_id == 688
+    assert candidate.evidence["numbering_disagreement"] is True
+    assert candidate.confidence == 0.9 * NUMBERING_DISAGREEMENT_PENALTY
+
+
+@respx.mock
+async def test_matching_numbering_no_penalty_no_disagreement_flag():
+    # e688's real numbering IS (5, 17) -- declared numbering agrees, so no
+    # penalty and the flag is False.
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    {
+                        "ref": "e688",
+                        "confidence": 0.9,
+                        "season": 5,
+                        "episode": 17,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": [],
+                    }
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    candidate = result.candidates[0]
+    assert candidate.evidence["numbering_disagreement"] is False
+    assert candidate.confidence == 0.9
+
+
+@respx.mock
+async def test_evidence_quotes_land_verbatim():
+    quotes = ["exact line one", "exact line two -- unchanged"]
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    {
+                        "ref": "e688",
+                        "confidence": 0.5,
+                        "season": 5,
+                        "episode": 17,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": quotes,
+                    }
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    assert result.candidates[0].evidence["evidence_quotes"] == quotes
+
+
+@respx.mock
+async def test_model_read_from_response_body_not_config():
+    # PROVIDER_A.model is "model-a" (config); the response body says the
+    # actual serving model was something else -- provenance must reflect
+    # the body, which matters under failover where the configured name and
+    # the model that actually answered can diverge.
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {"candidates": [], "none_of_these": True},
+            model="gpt-4o-mini-2024-07-18",
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    assert result.model == "gpt-4o-mini-2024-07-18"
+    assert result.model != PROVIDER_A.model
+
+
+@respx.mock
+async def test_attempts_accumulated_across_failover():
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(return_value=httpx.Response(401))
+    respx.post(f"{PROVIDER_B.base_url}/chat/completions").mock(
+        return_value=_ok({"candidates": [], "none_of_these": True}, model="model-b-served")
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A, PROVIDER_B])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    assert len(result.attempts) == 1
+    assert result.attempts[0].provider == "a"
+    assert result.attempts[0].error
+    assert result.model == "model-b-served"
+
+
+@respx.mock
+async def test_empty_candidates_is_a_first_class_outcome():
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok({"candidates": [], "none_of_these": False})
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    assert result.candidates == []
+    assert result.none_of_these is False
+
+
+@respx.mock
+async def test_none_of_these_is_a_first_class_outcome():
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok({"candidates": [], "none_of_these": True})
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    assert result.candidates == []
+    assert result.none_of_these is True
+
+
+@respx.mock
+async def test_unresolvable_ref_is_dropped_not_guessed():
+    # A ref that doesn't match anything we issued must never resolve to a
+    # guessed episode id -- Roster.resolve returns None, and identify_episode
+    # must not fabricate a candidate for it.
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    {
+                        "ref": "e999999",
+                        "confidence": 0.9,
+                        "season": 1,
+                        "episode": 1,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": [],
+                    }
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    assert result.candidates == []

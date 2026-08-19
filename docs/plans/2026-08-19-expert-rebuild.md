@@ -73,7 +73,7 @@ live verification happens in Task 5):
 - Provenance: `model` read from the **response body**; `attempts` list
   (provider, error) accumulated across failover.
 
-- [ ] Failing tests → implement → green → commit `feat(llm): strict response schema, ref-authoritative resolution, provenance`.
+- [x] Failing tests → implement → green → commit `feat(llm): strict response schema, ref-authoritative resolution, provenance`.
 
 ### Task 3: Rebuild `subs-llm` on the new helpers
 

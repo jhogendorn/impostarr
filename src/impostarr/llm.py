@@ -25,6 +25,10 @@ paper over a prompt/response-contract bug instead of surfacing it.
 HTTP client lifecycle mirrors `RefSubService`/`SubsLlmPlugin`'s existing
 pattern: an `httpx.AsyncClient` can be injected (caller owns it); otherwise
 one is lazily created and owned here, closable via `aclose()`.
+
+This module also hosts the shared LLM identification engine (`Roster`/
+`build_episode_roster`, `identify_episode` and its response schema/prompt
+construction) used by both LLM expert packages -- not just the HTTP client.
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ from collections.abc import Callable
 from typing import Any
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from impostarr.plugins.base import Candidate, CandidateIdent
 
@@ -150,6 +154,231 @@ def build_episode_roster(episodes: list[dict[str, Any]]) -> Roster:
     return Roster(lines=lines, entries=entries)
 
 
+NUMBERING_DISAGREEMENT_PENALTY = 0.8
+"""Multiplicative confidence penalty applied when a candidate's declared
+season/episode/numbering_convention disagrees with the ref's actual
+numbering (`Roster.numbering`) -- see `docs/llm-identification.md`
+experiment 4: models reliably pick the right episode via the ref and then
+emit the wrong number for it, so disagreement is a confusion signal worth
+recording and discounting, never a reason to override the ref (the ref
+always wins the identity question). This is a placeholder value pending
+calibration against real verdict data (`docs/BACKLOG.md` item 1) -- it is
+intentionally NOT exposed as operator config; a single module-level
+constant keeps it visible to change in one place once calibration data
+exists."""
+
+CONFIDENCE_RUBRIC = """Confidence rubric -- score each candidate independently against this scale:
+- 0.9-1.0: A specific, distinctive plot event, character interaction, or named
+  guest character/setting from that episode's synopsis appears verbatim or
+  near-verbatim in the evidence text. Could not plausibly be any other episode.
+- 0.6-0.8: Several matching plot elements, or one distinctive-but-not-unique
+  match (e.g. a subplot that also appears in one or two other episodes).
+- 0.3-0.5: Only thematic or tonal overlap (shared setting, character pairing,
+  or genre beat) with no distinctive matched event.
+- 0.0-0.2: The evidence is generic, formulaic, or filler dialogue (small talk,
+  stock jokes, scene transitions) that could belong to almost any episode of
+  the series. Score EVERY candidate low in this case -- do not force a high
+  score onto one candidate just because it is the best of a bad set."""
+
+
+class LlmAttempt(BaseModel):
+    """One provider that was tried and fell through before `identify_episode`
+    got a usable answer -- `provider` is the configured name, `error` the
+    stringified `LlmUnavailable` that caused the fallthrough. The provider
+    that ultimately answered is NOT included here; it's named by
+    `IdentificationResult.model`/the caller's own bookkeeping."""
+
+    provider: str
+    error: str
+
+
+class IdentifiedCandidate(BaseModel):
+    """One resolved candidate from `identify_episode`. `episode_id` is
+    resolved from `ref` via `Roster.resolve` -- the declared season/episode
+    is NEVER used to resolve it, only to cross-check it (see
+    `evidence["numbering_disagreement"]`). `confidence` is post-penalty."""
+
+    episode_id: int
+    ref: str
+    confidence: float
+    evidence: dict[str, Any]
+
+
+class IdentificationResult(BaseModel):
+    """`identify_episode`'s return shape -- the engine Tasks 3/4 wire the
+    `subs-llm`/`transcript-llm` experts onto. `candidates` may be empty;
+    `none_of_these` is a first-class outcome, not inferred from an empty
+    list (a model can return both, or an empty list without setting the
+    flag). `model` is read from the response body of whichever provider
+    answered (never inferred from `LlmProvider.model` config, which is
+    wrong under failover); `attempts` accumulates the providers that fell
+    through first."""
+
+    candidates: list[IdentifiedCandidate]
+    none_of_these: bool
+    model: str
+    attempts: list[LlmAttempt] = Field(default_factory=list)
+
+
+def build_response_format() -> dict[str, Any]:
+    """The `response_format` payload `identify_episode` sends: `json_schema`
+    with `strict: true` (OpenAI Chat Completions structured-outputs shape).
+    Per `docs/BACKLOG.md` item 1, providers that reject this format
+    altogether are a `json_object` fallback case -- live behaviour per
+    provider is recorded by Task 5, not detected here."""
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "episode_identification",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "candidates": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "ref": {"type": "string"},
+                                "confidence": {"type": "number"},
+                                "season": {"type": "integer"},
+                                "episode": {"type": "integer"},
+                                "numbering_convention": {"type": "string"},
+                                "evidence_quotes": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                },
+                            },
+                            "required": [
+                                "ref",
+                                "confidence",
+                                "season",
+                                "episode",
+                                "numbering_convention",
+                                "evidence_quotes",
+                            ],
+                            "additionalProperties": False,
+                        },
+                    },
+                    "none_of_these": {"type": "boolean"},
+                },
+                "required": ["candidates", "none_of_these"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def build_identification_system_prompt(series_title: str, roster: Roster) -> str:
+    """System prompt for `identify_episode`: whole-series roster of opaque
+    refs with synopses (never season-scoped -- see `build_episode_roster`),
+    the confidence rubric, and instructions covering the declared-number
+    cross-check and verbatim quotes. The ref is stated as authoritative so
+    the model doesn't try to reason its way to a season/episode number
+    instead of picking from the roster."""
+    return (
+        f'You are identifying which episode of the TV series "{series_title}" a piece of '
+        "evidence text (subtitle or transcript excerpt) comes from.\n\n"
+        f"Episode list (ref, title, synopsis):\n{roster.render()}\n\n"
+        f"{CONFIDENCE_RUBRIC}\n\n"
+        "For each candidate you list, also declare the season/episode number and numbering "
+        "convention (aired order, production order, absolute, etc) you believe applies -- this "
+        "is a cross-check only, never the answer; your ref choice is the answer regardless of "
+        "what number you declare for it. Quote the exact text from the evidence that supports "
+        "each candidate verbatim in evidence_quotes -- do not paraphrase. If no episode in the "
+        "list plausibly matches, return an empty candidates list and set none_of_these to true."
+    )
+
+
+def _identification_json_valid(data: dict[str, Any]) -> bool:
+    """Shape validator for `identify_episode`'s response contract, used as
+    `LlmClient`'s `validate` callback."""
+    return isinstance(data.get("candidates"), list) and isinstance(data.get("none_of_these"), bool)
+
+
+def _clamp01(value: float) -> float:
+    return max(0.0, min(1.0, value))
+
+
+async def identify_episode(
+    client: LlmClient | list[LlmProvider],
+    roster: Roster,
+    series_title: str,
+    evidence_text: str,
+    *,
+    max_attempts: int = 2,
+) -> IdentificationResult:
+    """Shared LLM identification engine: builds the ref-based prompt +
+    strict schema, calls `client`, resolves each candidate's `ref` to an
+    episode id via `roster.resolve` (never via the declared season/episode
+    -- see `Roster.numbering`'s docstring and
+    `docs/llm-identification.md`), applies `NUMBERING_DISAGREEMENT_PENALTY`
+    on ref-vs-declared-number disagreement, and returns an
+    `IdentificationResult` for `subs-llm`/`transcript-llm` (Tasks 3/4) to
+    map onto their `Candidate` contract. A ref the roster doesn't recognise
+    is dropped, never guessed at, matching `Roster.resolve`'s contract.
+    Raises `LlmUnavailable`/`LlmContentError` on total failure -- callers
+    keep their existing try/except mapping to `PluginResult(status="error")`.
+    """
+    if isinstance(client, list):
+        client = LlmClient(client)
+
+    messages = [
+        {"role": "system", "content": build_identification_system_prompt(series_title, roster)},
+        {"role": "user", "content": evidence_text},
+    ]
+    data, model, _provider_name, attempts = await client.chat_json_with_provenance(
+        messages,
+        validate=_identification_json_valid,
+        max_attempts=max_attempts,
+        response_format=build_response_format(),
+    )
+
+    candidates: list[IdentifiedCandidate] = []
+    for raw in data.get("candidates") or []:
+        ref = str(raw.get("ref", ""))
+        episode_id = roster.resolve(ref)
+        if episode_id is None:
+            logger.warning("identify_episode: dropping unresolvable ref %r", ref)
+            continue
+
+        declared_season = raw.get("season")
+        declared_episode = raw.get("episode")
+        actual_numbering = roster.numbering(ref)
+        disagreement = (
+            actual_numbering is not None
+            and declared_season is not None
+            and declared_episode is not None
+            and (int(declared_season), int(declared_episode)) != actual_numbering
+        )
+
+        confidence = _clamp01(float(raw.get("confidence", 0.0)))
+        if disagreement:
+            confidence *= NUMBERING_DISAGREEMENT_PENALTY
+
+        candidates.append(
+            IdentifiedCandidate(
+                episode_id=episode_id,
+                ref=ref,
+                confidence=confidence,
+                evidence={
+                    "evidence_quotes": list(raw.get("evidence_quotes") or []),
+                    "numbering_disagreement": disagreement,
+                    "declared_season": declared_season,
+                    "declared_episode": declared_episode,
+                    "numbering_convention": raw.get("numbering_convention"),
+                },
+            )
+        )
+
+    return IdentificationResult(
+        candidates=candidates,
+        none_of_these=bool(data.get("none_of_these", False)),
+        model=model,
+        attempts=attempts,
+    )
+
+
 def build_episode_candidates(
     llm_season: int,
     llm_episodes: list[int],
@@ -236,25 +465,51 @@ class LlmClient:
         *,
         validate: Callable[[dict[str, Any]], bool] | None = None,
         max_attempts: int = 2,
+        response_format: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], str]:
         """Tries each provider in order; returns `(parsed_content, provider_name)`
         from the first one that answers with usable JSON. Raises
         `LlmUnavailable` (all providers exhausted) or `LlmContentError`
         (the chosen provider replied but its content was unusable, even
         after retry) -- see the module docstring for the fallthrough
-        contract."""
+        contract. Back-compat wrapper over `chat_json_with_provenance` --
+        callers that don't need model/attempts provenance keep this
+        2-tuple shape."""
+        data, _model, provider_name, _attempts = await self.chat_json_with_provenance(
+            messages, validate=validate, max_attempts=max_attempts, response_format=response_format
+        )
+        return data, provider_name
+
+    async def chat_json_with_provenance(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        validate: Callable[[dict[str, Any]], bool] | None = None,
+        max_attempts: int = 2,
+        response_format: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], str, str, list[LlmAttempt]]:
+        """Same failover contract as `chat_json`, but returns
+        `(parsed_content, model, provider_name, attempts)`: `model` is read
+        from the answering provider's response body (never inferred from
+        `LlmProvider.model` config -- wrong under failover), and `attempts`
+        records every provider that fell through (`LlmUnavailable`) before
+        the one that answered."""
         if not self.providers:
             raise LlmUnavailable("no LLM providers configured")
 
+        attempts: list[LlmAttempt] = []
         last_exc: LlmUnavailable | None = None
         for provider in self.providers:
             try:
-                data = await self._call_provider(provider, messages, validate, max_attempts)
+                data, model = await self._call_provider(
+                    provider, messages, validate, max_attempts, response_format
+                )
             except LlmUnavailable as exc:
                 logger.warning("llm provider %r unavailable, trying next: %s", provider.name, exc)
+                attempts.append(LlmAttempt(provider=provider.name, error=str(exc)))
                 last_exc = exc
                 continue
-            return data, provider.name
+            return data, model, provider.name, attempts
         assert last_exc is not None
         raise last_exc
 
@@ -265,6 +520,7 @@ class LlmClient:
         headers: dict[str, str],
         provider: LlmProvider,
         convo: list[dict[str, str]],
+        response_format: dict[str, Any],
     ) -> httpx.Response:
         try:
             return await client.post(
@@ -273,7 +529,7 @@ class LlmClient:
                 json={
                     "model": provider.model,
                     "messages": convo,
-                    "response_format": {"type": "json_object"},
+                    "response_format": response_format,
                     "temperature": 0,
                 },
             )
@@ -287,10 +543,11 @@ class LlmClient:
         headers: dict[str, str],
         provider: LlmProvider,
         convo: list[dict[str, str]],
+        response_format: dict[str, Any],
     ) -> httpx.Response:
-        response = await self._post(client, url, headers, provider, convo)
+        response = await self._post(client, url, headers, provider, convo, response_format)
         if response.status_code >= 500:
-            response = await self._post(client, url, headers, provider, convo)
+            response = await self._post(client, url, headers, provider, convo, response_format)
             if response.status_code >= 500:
                 raise LlmUnavailable(f"{provider.name}: persistent HTTP {response.status_code}")
         return response
@@ -301,14 +558,18 @@ class LlmClient:
         messages: list[dict[str, str]],
         validate: Callable[[dict[str, Any]], bool] | None,
         max_attempts: int,
-    ) -> dict[str, Any]:
+        response_format: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], str]:
         client = await self._get_http()
         headers = {"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {}
         url = f"{provider.base_url.rstrip('/')}/chat/completions"
         convo = list(messages)
+        resolved_response_format = response_format or {"type": "json_object"}
 
         for _attempt in range(max_attempts):
-            response = await self._post_with_5xx_retry(client, url, headers, provider, convo)
+            response = await self._post_with_5xx_retry(
+                client, url, headers, provider, convo, resolved_response_format
+            )
 
             if response.status_code in _UNAVAILABLE_STATUSES:
                 raise LlmUnavailable(f"{provider.name}: HTTP {response.status_code}")
@@ -318,7 +579,8 @@ class LlmClient:
                 raise LlmContentError(f"{provider.name}: LLM request failed: HTTP {response.status_code}")
 
             try:
-                content = response.json()["choices"][0]["message"]["content"]
+                body = response.json()
+                content = body["choices"][0]["message"]["content"]
             except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
                 raise LlmContentError(f"{provider.name}: LLM response malformed: {exc}") from exc
 
@@ -328,7 +590,7 @@ class LlmClient:
                 data = None
 
             if isinstance(data, dict) and (validate is None or validate(data)):
-                return data
+                return data, str(body.get("model") or "")
 
             # Include the model's own invalid reply before the reminder --
             # small models self-correct better when they can see what they
