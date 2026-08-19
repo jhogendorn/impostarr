@@ -209,7 +209,10 @@ async def test_null_declared_numbering_on_single_ref_candidate_no_penalty_no_fla
 
     candidate = result.candidates[0]
     assert candidate.episode_ids == [688]
-    assert candidate.numbering is None
+    # numbering is the roster's own fact about the ref, carried even when the
+    # model declines to declare numbers (live finding: models send nulls) --
+    # only the penalty/flag depend on an actual declared disagreement.
+    assert candidate.numbering == (5, 17)
     assert candidate.evidence["numbering_disagreement"] is False
     assert candidate.confidence == 0.7
 

@@ -54,6 +54,11 @@ what remains here is genuinely unsettled.)
 
 ## Maybe pile
 
+- Provider-liveness probe: failover LLM configs rot silently (live finding:
+  the deployed failover's retired model alias 404'd on every call and nothing
+  noticed, because the primary kept answering). A startup or periodic
+  cheap probe per configured provider would surface dead failovers early.
+
 - Plugin-reliability feedback: operators rate plugin results; sustained
   unreliability lowers a plugin's effective weight over time. Overlaps the
   calibration loop (verdict history already feeds per-plugin calibration) —

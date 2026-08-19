@@ -108,9 +108,9 @@ Same behaviours as Task 3 over transcript input. Shared logic stays in
 Per repo rule: external-service behaviour is verified live, not from mocks.
 Operator-run (needs API keys); record findings in `docs/integrations.md`.
 
-- [ ] Verify `json_schema` + `strict` acceptance per configured provider (OpenAI, Ollama/LocalAI); record which fall back to `json_object`.
-- [ ] Run one real transcript through `subs-llm` and `transcript-llm`; confirm refs resolve, quotes are verbatim, provenance model matches the response body.
-- [ ] Commit doc updates: `docs: record live json_schema/provider behaviour`.
+- [x] Verify `json_schema` + `strict` acceptance per configured provider — live: OpenAI and Anthropic-compat both accept strict; no fallback needed (Ollama not deployed). See docs/integrations.md.
+- [x] Run one real transcript through the engine (job 24); refs resolve, quotes verbatim, provenance model from body. Found + fixed: null-numbering muting; found: retired failover model alias (operator config).
+- [x] Commit doc updates: `docs: record live json_schema/provider behaviour`.
 
 ### Task 6: `whisper-subs` contract conformance
 

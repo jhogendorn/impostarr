@@ -259,8 +259,9 @@ def build_identification_system_prompt(series_title: str, roster: Roster) -> str
         "declare the season/episode number and numbering convention (aired order, production "
         "order, absolute, etc) you believe applies -- this is a cross-check only, never the "
         "answer; your refs choice is the answer regardless of what number you declare for it "
-        "(a single season/episode number cannot describe a multi-ref candidate, so for multi-ref "
-        "candidates set season and episode to null). Quote the exact text from the evidence that supports "
+        "(always declare actual integers for a single-ref candidate -- null there wastes the "
+        "cross-check; a single season/episode number cannot describe a multi-ref candidate, so ONLY "
+        "for multi-ref candidates set season and episode to null). Quote the exact text from the evidence that supports "
         "each candidate verbatim in evidence_quotes -- do not paraphrase.\n\n"
         "If the evidence is generic or formulaic (the rubric's bottom band), still return your "
         "best-guess candidates, ranked, scored low per the rubric -- do not withhold them. "
@@ -376,10 +377,13 @@ async def identify_episode(
         numbering: tuple[int, int] | None = None
         disagreement = False
         if len(refs) == 1:
-            actual_numbering = roster.numbering(refs[0])
-            if actual_numbering is not None and declared_season is not None and declared_episode is not None:
-                numbering = actual_numbering
-                disagreement = (declared_season, declared_episode) != actual_numbering
+            # numbering is OUR roster's fact about the ref, carried regardless of
+            # what the model declared (live finding: models sometimes send null
+            # declarations even for single-ref candidates, which previously left
+            # this field empty and muted the cross-check channel downstream).
+            numbering = roster.numbering(refs[0])
+            if numbering is not None and declared_season is not None and declared_episode is not None:
+                disagreement = (declared_season, declared_episode) != numbering
                 if disagreement:
                     confidence *= NUMBERING_DISAGREEMENT_PENALTY
 
