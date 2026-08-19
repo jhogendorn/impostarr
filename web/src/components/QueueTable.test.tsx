@@ -1,20 +1,24 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { JobSummary, QueuePage } from '../api/types'
 import QueueTable from './QueueTable'
 import { queuePageFixture, statusFixture } from './testFixtures'
 
-const { rerunJobMock, parkJobMock, unparkJobMock } = vi.hoisted(() => ({
+const { rerunJobMock, parkJobMock, unparkJobMock, postVerdictMock, replaceJobMock } = vi.hoisted(() => ({
   rerunJobMock: vi.fn(),
   parkJobMock: vi.fn(),
   unparkJobMock: vi.fn(),
+  postVerdictMock: vi.fn(),
+  replaceJobMock: vi.fn(),
 }))
 
 vi.mock('../api/client', () => ({
   rerunJob: rerunJobMock,
   parkJob: parkJobMock,
   unparkJob: unparkJobMock,
+  postVerdict: postVerdictMock,
+  replaceJob: replaceJobMock,
 }))
 
 const defaultProps = {
@@ -42,6 +46,10 @@ function mixedStatusPage(): QueuePage {
 }
 
 describe('QueueTable', () => {
+  afterEach(() => {
+    vi.clearAllMocks()
+  })
+
   it('renders rows: "Labelled episode" header spans Series+Episode, separate File column, percent Confidence badge', () => {
     render(<QueueTable page={queuePageFixture} {...defaultProps} />)
 
@@ -405,6 +413,99 @@ describe('QueueTable', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect(parkJobMock).toHaveBeenCalledTimes(1)
     expect(parkJobMock).toHaveBeenCalledWith(2)
+  })
+
+  it('item 8: quarantine/inconclusive rows show icon-only Mark Correct/Trash and Regrab/Ignore Mismatch buttons with aria-labels', () => {
+    render(<QueueTable page={mixedStatusPage()} {...defaultProps} />)
+
+    // job 1 is quarantine.
+    for (const name of ['Mark Correct', 'Trash and Regrab', 'Ignore Mismatch']) {
+      const button = screen.getByRole('button', { name })
+      expect(button.textContent).toBe('')
+      expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    }
+    // job 2 (pending) and job 3 (hold) are not verdict-eligible — only one
+    // set of these three buttons should exist across the whole table.
+    expect(screen.getAllByRole('button', { name: 'Mark Correct' })).toHaveLength(1)
+  })
+
+  it('row Mark Correct posts an is_claimed verdict for that job only', async () => {
+    const user = userEvent.setup()
+    postVerdictMock.mockResolvedValue({ job_status: 'matched', verdict_id: 1, proposed_remap: null })
+    const onChanged = vi.fn()
+    render(<QueueTable page={mixedStatusPage()} {...defaultProps} onChanged={onChanged} />)
+
+    await user.click(screen.getByRole('button', { name: 'Mark Correct' }))
+
+    expect(postVerdictMock).toHaveBeenCalledWith(1, { verdict: 'is_claimed' })
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+  })
+
+  it('row Trash and Regrab calls replaceJob for that job only', async () => {
+    const user = userEvent.setup()
+    replaceJobMock.mockResolvedValue({ result: 'remediated' })
+    render(<QueueTable page={mixedStatusPage()} {...defaultProps} />)
+
+    await user.click(screen.getByRole('button', { name: 'Trash and Regrab' }))
+
+    expect(replaceJobMock).toHaveBeenCalledWith(1)
+  })
+
+  it('row Ignore Mismatch posts an ignore verdict for that job only', async () => {
+    const user = userEvent.setup()
+    postVerdictMock.mockResolvedValue({ job_status: 'inconclusive', verdict_id: 1, proposed_remap: null })
+    render(<QueueTable page={mixedStatusPage()} {...defaultProps} />)
+
+    await user.click(screen.getByRole('button', { name: 'Ignore Mismatch' }))
+
+    expect(postVerdictMock).toHaveBeenCalledWith(1, { verdict: 'ignore' })
+  })
+
+  it('item 8: bulk bar renders Mark Correct/Trash and Regrab/Ignore Mismatch alongside Reidentify, each with a decorative icon; Park/Unpark stay icon-less (unassigned in the backlog table)', async () => {
+    const user = userEvent.setup()
+    render(<QueueTable page={mixedStatusPage()} {...defaultProps} />)
+
+    await user.click(screen.getByLabelText('Select all'))
+
+    for (const name of [/^Mark Correct \(/, /^Trash and Regrab \(/, /^Ignore Mismatch \(/, /^Reidentify \(/]) {
+      const button = screen.getByRole('button', { name })
+      expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    }
+    for (const name of [/^Park \(/, /^Unpark \(/]) {
+      expect(screen.getByRole('button', { name }).querySelector('svg')).toBeNull()
+    }
+    // only job 1 (quarantine) is verdict-eligible.
+    expect(screen.getByRole('button', { name: 'Mark Correct (1)' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Trash and Regrab (1)' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Ignore Mismatch (1)' })).toBeEnabled()
+  })
+
+  it('bulk Mark Correct calls postVerdict only for the quarantine/inconclusive-eligible selected rows', async () => {
+    postVerdictMock.mockResolvedValue({ job_status: 'matched', verdict_id: 1, proposed_remap: null })
+    const user = userEvent.setup()
+    const onChanged = vi.fn()
+    render(<QueueTable page={mixedStatusPage()} {...defaultProps} onChanged={onChanged} />)
+
+    await user.click(screen.getByLabelText('Select all'))
+    await user.click(screen.getByRole('button', { name: /^Mark Correct \(/ }))
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    expect(postVerdictMock).toHaveBeenCalledTimes(1)
+    expect(postVerdictMock).toHaveBeenCalledWith(1, { verdict: 'is_claimed' })
+  })
+
+  it('bulk Trash and Regrab calls replaceJob only for the eligible selected rows', async () => {
+    replaceJobMock.mockResolvedValue({ result: 'remediated' })
+    const user = userEvent.setup()
+    const onChanged = vi.fn()
+    render(<QueueTable page={mixedStatusPage()} {...defaultProps} onChanged={onChanged} />)
+
+    await user.click(screen.getByLabelText('Select all'))
+    await user.click(screen.getByRole('button', { name: /^Trash and Regrab \(/ }))
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    expect(replaceJobMock).toHaveBeenCalledTimes(1)
+    expect(replaceJobMock).toHaveBeenCalledWith(1)
   })
 
   it('bulk Unpark calls the API only for the hold row and reports errors inline', async () => {

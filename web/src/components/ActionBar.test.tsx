@@ -250,6 +250,19 @@ describe('ActionBar', () => {
     expect(await screen.findByText('409: job is not quarantine')).toBeInTheDocument()
   })
 
+  it('item 8: every action button carries a decorative (aria-hidden) icon alongside its text label', () => {
+    renderActionBar(jobDetailFixture)
+
+    for (const name of ['Mark Correct', 'Trash and Regrab', 'Dismiss', 'Ignore Mismatch', 'Reidentify']) {
+      const button = screen.getByRole('button', { name })
+      const icon = button.querySelector('svg')
+      expect(icon).not.toBeNull()
+      expect(icon).toHaveAttribute('aria-hidden', 'true')
+    }
+    const applyButton = screen.getByRole('button', { name: 'Apply Remap' })
+    expect(applyButton.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  })
+
   it('color-codes Mark Correct (green), Apply Remap button (indigo), Trash and Regrab (red), Reidentify (neutral slate)', () => {
     renderActionBar(jobDetailFixture)
 
