@@ -1,10 +1,35 @@
 # Scoring: fusion strategies and outlier rejection
 
-`scoring.aggregate()` turns each identifier plugin's per-candidate
-confidence into one score per candidate (`ScoreSheet.s_claimed`/`s_alt`),
-which `scoring.route()` then routes against `Thresholds`. How those
-per-plugin confidences get pooled into a single number is controlled by
-`ScoringConfig` (`settings.scoring` in `impostarr.yml`).
+> Fusion now lives in the judge packages (`impostarr_judge_linear`,
+> `impostarr_judge_logodds`) rather than in `impostarr/scoring.py` — see
+> `docs/specs/2026-08-19-court-design.md` for the court/judge architecture.
+> This document is the **`logodds` judge's design rationale**: the problem
+> it solves, why log-odds pooling plus outlier rejection fixes it, and the
+> worked example (job 14) both were and still are measured against. Where
+> the prose below says "plugin," read "expert" (a court's leaf node); where
+> it says `ScoringConfig`/`settings.scoring`, read the `logodds` judge's own
+> `config:` block in the installed court document (`docs/specs/
+> 2026-08-19-court-design.md`'s "Court document grammar" section) — the
+> Python-level defaults are unchanged, just relocated.
+>
+> **Migration caveat: per-child `weight` under `logodds` never existed.**
+> Today's (pre-court) `scoring.aggregate()` accepted a per-plugin `weight`
+> for *both* fusion strategies, but in practice only `linear`'s weighting
+> was ever exercised in production or tests — every job that actually ran
+> through the default `logodds` engine did so with every plugin at
+> `weight=1.0`. The `logodds` judge deliberately has no `weights` config at
+> all (every `ok` child contributes at weight 1.0); `linear` is the
+> *weighted* judge (`config: {weights: {...}}`) — so nobody migrating a
+> `logodds`-based deployment loses weighting they were silently relying on,
+> and anyone who genuinely needs per-child weighting under log-odds pooling
+> should say so as a feature request against `impostarr_judge_logodds`,
+> not assume today's dead knob carries forward.
+
+The rest of this document is kept as originally written, describing the
+pre-court `scoring.aggregate()` engine (`ScoreSheet.s_claimed`/`s_alt`
+pooled from per-plugin confidences, then routed by `scoring.route()`
+against `Thresholds`) — the note above explains how each piece maps onto
+the `logodds` judge today.
 
 ## The problem: linear pooling and confident agreement
 
