@@ -5,6 +5,7 @@ import type { CandidateScore, EpisodeLabel, JobDetail, NodeReportNode, Normalize
 import { formatScore, scoreBandClass } from '../lib/format'
 import { normalizedAnnotation } from '../lib/inspectData'
 import {
+  candidateEpisodeIds,
   flattenReport,
   formatCost,
   formatDuration,
@@ -89,12 +90,30 @@ function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text
 }
 
-function CandidateRow({ score, nodeKind, detail }: { score: CandidateScore; nodeKind: NodeReportNode['kind']; detail: JobDetail }) {
+function CandidateRow({
+  score,
+  nodeKind,
+  detail,
+  onSelectEpisode,
+}: {
+  score: CandidateScore
+  nodeKind: NodeReportNode['kind']
+  detail: JobDetail
+  onSelectEpisode: (episodeId: number) => void
+}) {
   const claimed = isClaimedKey(score.key, detail.file.episode_ids)
   const chip = sourceChip(nodeKind, score)
   const evidenceEntries = Object.entries(score.evidence)
+  const episodeIds = candidateEpisodeIds(score.key)
+  const clickable = episodeIds !== null && episodeIds.length > 0
   return (
-    <div style={{ display: 'contents' }} title={JSON.stringify(score.evidence)}>
+    <div
+      style={{ display: 'contents' }}
+      title={JSON.stringify(score.evidence)}
+      {...(clickable
+        ? { onClick: () => onSelectEpisode(episodeIds[0]), role: 'button', className: 'cursor-pointer hover:bg-slate-800/50' }
+        : { className: 'cursor-default' })}
+    >
       <div className="truncate">
         {renderCandidateKey(score.key, detail)}
         {claimed && <span className="ml-1 text-slate-400">(claimed)</span>}
@@ -121,11 +140,13 @@ function NodeBand({
   depth,
   detail,
   registerBox,
+  onSelectEpisode,
 }: {
   node: NodeReportNode
   depth: number
   detail: JobDetail
   registerBox: (path: string, el: HTMLElement | null) => void
+  onSelectEpisode: (episodeId: number) => void
 }) {
   const Icon = node.kind === 'judge' ? Gavel : Search
   const displayName = node.label ?? node.plugin
@@ -148,7 +169,7 @@ function NodeBand({
       {node.status === 'ok' ? (
         <div style={{ gridColumn: '2 / 6', display: 'grid', gridTemplateColumns: 'subgrid' }}>
           {node.candidates.map((score, i) => (
-            <CandidateRow key={i} score={score} nodeKind={node.kind} detail={detail} />
+            <CandidateRow key={i} score={score} nodeKind={node.kind} detail={detail} onSelectEpisode={onSelectEpisode} />
           ))}
         </div>
       ) : (
@@ -233,9 +254,10 @@ function Legend() {
  * `flattenReport` entry, node status/kind encoded on the node pill,
  * candidate rows resolved through `episode_labels`, and a measured SVG
  * layer drawing one edge per non-root node from its parent's node box to
- * its own. No click handling yet (Task 4); `onSelectEpisode` is accepted
- * now so the contract is stable across that task. */
-function RulingTreeSection({ detail, onSelectEpisode: _onSelectEpisode }: { detail: JobDetail; onSelectEpisode: (episodeId: number) => void }) {
+ * its own. A candidate row whose key resolves to `in_series` episode ids
+ * calls `onSelectEpisode` with the first id on click (cross_series/junk
+ * rows and reason rows are not clickable). */
+function RulingTreeSection({ detail, onSelectEpisode }: { detail: JobDetail; onSelectEpisode: (episodeId: number) => void }) {
   const reportTree = detail.report_tree
 
   const containerRef = useRef<HTMLDivElement>(null)
@@ -292,7 +314,7 @@ function RulingTreeSection({ detail, onSelectEpisode: _onSelectEpisode }: { deta
           ))}
         </div>
         {flat.map(({ node, depth }) => (
-          <NodeBand key={node.node_path} node={node} depth={depth} detail={detail} registerBox={registerBox} />
+          <NodeBand key={node.node_path} node={node} depth={depth} detail={detail} registerBox={registerBox} onSelectEpisode={onSelectEpisode} />
         ))}
       </div>
     </section>

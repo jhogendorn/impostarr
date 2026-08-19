@@ -1,4 +1,5 @@
 import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { EpisodeLabel, JobDetail, NodeReportNode } from '../api/types'
 import { flattenReport } from '../lib/rulingTree'
@@ -250,5 +251,46 @@ describe('RulingTreeSection', () => {
     expect(svg.getAttribute('class')).toContain('pointer-events-none')
     expect(svg.querySelectorAll('path')).toHaveLength(nonRootCount)
     expect(svg.querySelectorAll('polygon')).toHaveLength(nonRootCount)
+  })
+
+  it('calls onSelectEpisode with the first episode id when clicking the claimed candidate row', async () => {
+    const user = userEvent.setup()
+    const onSelectEpisode = vi.fn()
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={onSelectEpisode} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    // the claimed row is the derived candidate with episode_ids [100]
+    const row = within(band).getByText('(claimed)').closest('[role="button"]')!
+    await user.click(row)
+    expect(onSelectEpisode).toHaveBeenCalledWith(100)
+  })
+
+  it('calls onSelectEpisode with the first id (100) when clicking a multi-episode candidate row', async () => {
+    const user = userEvent.setup()
+    const onSelectEpisode = vi.fn()
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={onSelectEpisode} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.multi-episode-expert"]')!
+    const row = within(band).getByRole('button')
+    await user.click(row)
+    expect(onSelectEpisode).toHaveBeenCalledWith(100)
+  })
+
+  it('does not make the cross_series row clickable', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root"]')!
+    const row = within(band).getByText('different series').closest('div[title]')!
+    expect(row.getAttribute('role')).not.toBe('button')
+    expect(row.className).toContain('cursor-default')
+    expect(row.className).not.toContain('cursor-pointer')
+  })
+
+  it('gives clickable candidate rows a cursor-pointer class', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    const rows = within(band).getAllByRole('button')
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) {
+      expect(row.className).toContain('cursor-pointer')
+      expect(row.className).toContain('hover:bg-slate-800/50')
+    }
   })
 })
