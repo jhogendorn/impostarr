@@ -9,6 +9,7 @@ import DatapackSection from './DatapackSection'
 import DetailsSection from './DetailsSection'
 import PluginResultsSection from './PluginResultsSection'
 import ProposedActionBanner from './ProposedActionBanner'
+import RulingTreeSection from './RulingTreeSection'
 
 interface InspectModalProps {
   jobId: number | null
@@ -24,7 +25,10 @@ interface InspectModalProps {
  * previewing/performing a remap (item 1) — both sticky at the top
  * together; (C) two-column comparison (Sonarr-label/Content-Identity
  * columns, confidence badge, timeline scrubber moved inside the LHS
- * column below Framegrabs — item 4); (D) plugin results; (E) details
+ * column below Framegrabs — item 4); (D) the court ruling tree
+ * (`RulingTreeSection`) when `detail.report_tree` is present, else the flat
+ * plugin-results table (`PluginResultsSection`) as a fallback for jobs
+ * ruled before the tree existed; (E) details
  * (fingerprint/probe/remediation log as labelled subsections — item 8);
  * (F) debug datapack. The pre-v3 filename/title/subtitle header row and
  * the "Identification" sentence section are deleted outright — the LHS
@@ -152,7 +156,11 @@ function InspectModal({ jobId, open, onClose, onChanged }: InspectModalProps) {
           {detail && selectedEpisodeId !== null && (
             <div className="mt-6 space-y-6 text-sm">
               <ComparisonSection detail={detail} selectedEpisodeId={selectedEpisodeId} candidates={candidates} />
-              <PluginResultsSection detail={detail} />
+              {detail.report_tree ? (
+                <RulingTreeSection detail={detail} onSelectEpisode={onSelectEpisode} />
+              ) : (
+                <PluginResultsSection detail={detail} />
+              )}
               <DetailsSection detail={detail} />
               <DatapackSection jobId={detail.job.id} />
             </div>

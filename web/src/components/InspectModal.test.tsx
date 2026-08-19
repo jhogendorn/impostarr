@@ -1,8 +1,28 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { NodeReportNode } from '../api/types'
 import InspectModal from './InspectModal'
 import { jobDetailDupeFixture, jobDetailFixture, jobDetailHumanIdentFixture, jobDetailMatchedFixture } from './testFixtures'
+
+const okReportTree: NodeReportNode = {
+  node_path: 'root',
+  label: null,
+  plugin: 'whisper-transcript',
+  kind: 'expert',
+  status: 'ok',
+  candidates: [
+    {
+      key: { kind: 'in_series', episode_ids: [100] },
+      confidence: 0.92,
+      evidence: {},
+      derived: false,
+    },
+  ],
+  reason: null,
+  children: [],
+  stats: { duration_s: null, tokens_in: null, tokens_out: null, cost: null, provider: null, model: null },
+}
 
 const { getJobMock } = vi.hoisted(() => ({ getJobMock: vi.fn() }))
 
@@ -333,7 +353,23 @@ describe('InspectModal (v4)', () => {
     expect(screen.getByText('97%')).toHaveClass('text-emerald-400')
   })
 
-  // -- section D: plugin results — no Reason column, tooltip instead ------
+  // -- section D: ruling tree vs plugin-results fallback -------------------
+
+  it('renders the ruling tree instead of the plugin-results table when report_tree is present', async () => {
+    getJobMock.mockResolvedValue({ ...jobDetailFixture, report_tree: okReportTree })
+    render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)
+
+    expect(await screen.findByText('Ruling')).toBeInTheDocument()
+    expect(screen.queryByText('Plugin Results')).not.toBeInTheDocument()
+  })
+
+  it('falls back to the plugin-results table when report_tree is null', async () => {
+    getJobMock.mockResolvedValue({ ...jobDetailFixture, report_tree: null })
+    render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)
+
+    expect(await screen.findByText('Plugin Results')).toBeInTheDocument()
+    expect(screen.queryByText('Ruling')).not.toBeInTheDocument()
+  })
 
   it('the Plugin Results table has no Reason column; the abstain reason is a tooltip on the Status cell', async () => {
     getJobMock.mockResolvedValue(jobDetailFixture)
