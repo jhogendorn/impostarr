@@ -1,22 +1,23 @@
-import { Gavel, Search } from 'lucide-react'
+import { ExternalLink, Gavel, Search } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent, ReactNode } from 'react'
+import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { CandidateScore, EpisodeLabel, JobDetail, NodeReportNode, NormalizedCandidate } from '../api/types'
-import { formatScore, scoreBandClass } from '../lib/format'
+import { formatPercent, scoreBandClass } from '../lib/format'
 import { normalizedAnnotation } from '../lib/inspectData'
 import {
   candidateEpisodeIds,
+  candidateKeyText,
   flattenReport,
   formatCost,
   formatDuration,
   formatModel,
   formatTokens,
-  isClaimedKey,
   RULING_GRID_COLUMNS,
   sourceChip,
   type FlatNode,
 } from '../lib/rulingTree'
 import EpisodeRef from './EpisodeRef'
+import { tvdbEpisodeUrl } from './ExternalLinks'
 
 type Status = NodeReportNode['status']
 
@@ -90,23 +91,35 @@ function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text
 }
 
+/** TVDB episode URL for an `in_series` key's first id, when that id has a
+ * resolved label with a `tvdb_id` — backs the small external-link
+ * affordance rendered after the candidate cell's episode reference. */
+function firstEpisodeTvdbUrl(key: NormalizedCandidate, detail: JobDetail): string | null {
+  if (key.kind !== 'in_series') return null
+  const label = detail.episode_labels[String(key.episode_ids[0])]
+  return label ? tvdbEpisodeUrl(label.tvdb_id) : null
+}
+
 function CandidateRow({
   score,
   nodeKind,
   detail,
+  selectedEpisodeId,
   onSelectEpisode,
 }: {
   score: CandidateScore
   nodeKind: NodeReportNode['kind']
   detail: JobDetail
+  selectedEpisodeId: number | null
   onSelectEpisode: (episodeId: number) => void
 }) {
-  const claimed = isClaimedKey(score.key, detail.file.episode_ids)
   const chip = sourceChip(nodeKind, score)
   const evidenceEntries = Object.entries(score.evidence)
   const episodeIds = candidateEpisodeIds(score.key)
   const clickable = episodeIds !== null && episodeIds.length > 0
+  const selected = episodeIds !== null && selectedEpisodeId !== null && episodeIds.includes(selectedEpisodeId)
   const evidenceTitle = JSON.stringify(score.evidence)
+  const candidateTitle = candidateKeyText(score.key, detail.episode_labels)
   // The row wrapper is `display: contents` (no box of its own, so a shared
   // grid can subgrid it) — a background/hover class on it never paints and
   // its `title` tooltip never surfaces, so both live on each cell instead.
@@ -114,13 +127,21 @@ function CandidateRow({
   // regardless of their own display.
   const cellClass = clickable ? 'cursor-pointer group-hover/row:bg-slate-800/50' : 'cursor-default'
   const select = () => onSelectEpisode(episodeIds![0])
+  const tvdbUrl = firstEpisodeTvdbUrl(score.key, detail)
   return (
     <div
       style={{ display: 'contents' }}
       className="group/row"
       {...(clickable
         ? {
-            onClick: select,
+            // A click that lands on the episode-ref/TVDB-icon <a> inside
+            // this cell must only follow that link, not also select the
+            // row — the anchor's own navigation is left untouched (no
+            // preventDefault) so ctrl/cmd-click and new-tab still work.
+            onClick: (e: MouseEvent) => {
+              if ((e.target as HTMLElement).closest('a')) return
+              select()
+            },
             onKeyDown: (e: KeyboardEvent) => {
               if (e.key === 'Enter') select()
               else if (e.key === ' ') {
@@ -133,22 +154,25 @@ function CandidateRow({
           }
         : {})}
     >
-      <div className={`truncate ${cellClass}`} title={evidenceTitle}>
+      <div className={`truncate ${cellClass} ${selected ? 'font-semibold text-indigo-300' : ''}`} title={candidateTitle}>
         {renderCandidateKey(score.key, detail)}
-        {claimed && <span className="ml-1 text-slate-400">(claimed)</span>}
+        {tvdbUrl && (
+          <a href={tvdbUrl} target="_blank" rel="noreferrer">
+            <ExternalLink size={11} className="inline ml-1 text-slate-500 hover:text-indigo-300" />
+          </a>
+        )}
       </div>
       <div
         className={`text-right ${cellClass} ${score.derived ? 'italic text-slate-500' : scoreBandClass(score.confidence)}`}
-        title={evidenceTitle}
       >
-        {formatScore(score.confidence)}
+        {formatPercent(score.confidence)}
       </div>
-      <div className={cellClass} title={evidenceTitle}>
-        <span className={`rounded px-1.5 text-[10.5px] ${SOURCE_CHIP_CLASS[chip]}`}>{chip}</span>
+      <div className={cellClass}>
+        <span className={`rounded px-1.5 ${SOURCE_CHIP_CLASS[chip]}`}>{chip}</span>
       </div>
       <div className={`truncate ${cellClass}`} title={evidenceTitle}>
         {evidenceEntries.map(([k, v]) => (
-          <span key={k} className="mr-1 rounded bg-slate-800 px-1.5 text-[11px] text-slate-400">
+          <span key={k} className="mr-1 rounded bg-slate-800 px-1.5 text-slate-400" title={`${k}=${JSON.stringify(v)}`}>
             {k}={truncate(JSON.stringify(v), 24)}
           </span>
         ))}
@@ -162,12 +186,14 @@ function NodeBand({
   depth,
   detail,
   registerBox,
+  selectedEpisodeId,
   onSelectEpisode,
 }: {
   node: NodeReportNode
   depth: number
   detail: JobDetail
   registerBox: (path: string, el: HTMLElement | null) => void
+  selectedEpisodeId: number | null
   onSelectEpisode: (episodeId: number) => void
 }) {
   const Icon = node.kind === 'judge' ? Gavel : Search
@@ -179,10 +205,10 @@ function NodeBand({
       className="mb-2 grid gap-x-3 rounded-lg border border-slate-800 bg-slate-900/60 p-2"
       style={{ gridTemplateColumns: RULING_GRID_COLUMNS }}
     >
-      <div style={{ gridColumn: 1, paddingLeft: 16 + depth * 40 }} className="flex items-center">
+      <div style={{ gridColumn: 1, paddingLeft: 16 + depth * 40 }} className="flex items-start">
         <span
           ref={(el) => registerBox(node.node_path, el)}
-          className={`relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 text-[13px] ${STATUS_BOX[node.status]}`}
+          className={`relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 ${STATUS_BOX[node.status]}`}
         >
           <Icon size={15} className={STATUS_ICON[node.status]} />
           {displayName}
@@ -191,7 +217,14 @@ function NodeBand({
       {node.status === 'ok' ? (
         <div style={{ gridColumn: '2 / 6', display: 'grid', gridTemplateColumns: 'subgrid' }}>
           {node.candidates.map((score, i) => (
-            <CandidateRow key={i} score={score} nodeKind={node.kind} detail={detail} onSelectEpisode={onSelectEpisode} />
+            <CandidateRow
+              key={i}
+              score={score}
+              nodeKind={node.kind}
+              detail={detail}
+              selectedEpisodeId={selectedEpisodeId}
+              onSelectEpisode={onSelectEpisode}
+            />
           ))}
         </div>
       ) : (
@@ -199,19 +232,19 @@ function NodeBand({
           {node.status}: {node.reason ?? '(no reason given)'}
         </div>
       )}
-      <div style={{ gridColumn: 6 }} className="flex items-center justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
+      <div style={{ gridColumn: 6 }} className="flex items-start justify-end text-slate-400 tabular-nums whitespace-nowrap">
         {formatDuration(node.stats.duration_s)}
       </div>
-      <div style={{ gridColumn: 7 }} className="flex items-center justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
+      <div style={{ gridColumn: 7 }} className="flex items-start justify-end text-slate-400 tabular-nums whitespace-nowrap">
         {formatTokens(node.stats.tokens_in, node.stats.tokens_out)}
       </div>
-      <div style={{ gridColumn: 8 }} className="flex items-center justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
+      <div style={{ gridColumn: 8 }} className="flex items-start justify-end text-slate-400 tabular-nums whitespace-nowrap">
         {formatCost(node.stats.cost)}
       </div>
       <div
         style={{ gridColumn: 9 }}
         title={modelInfo.title ?? undefined}
-        className="flex items-center text-xs text-slate-400 tabular-nums whitespace-nowrap"
+        className="flex items-start text-slate-400 tabular-nums whitespace-nowrap"
       >
         {modelInfo.text}
       </div>
@@ -254,7 +287,7 @@ function computeEdges(flat: FlatNode[], boxes: Map<string, HTMLElement>, contain
 
 function Legend() {
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+    <div className="mb-2 flex flex-wrap items-center gap-3 text-xs text-slate-400">
       <span className="flex items-center gap-1">
         <span className={`h-2.5 w-2.5 rounded-sm border ${STATUS_BOX.ok}`} /> ok
       </span>
@@ -278,8 +311,18 @@ function Legend() {
  * layer drawing one edge per non-root node from its parent's node box to
  * its own. A candidate row whose key resolves to `in_series` episode ids
  * calls `onSelectEpisode` with the first id on click (cross_series/junk
- * rows and reason rows are not clickable). */
-function RulingTreeSection({ detail, onSelectEpisode }: { detail: JobDetail; onSelectEpisode: (episodeId: number) => void }) {
+ * rows and reason rows are not clickable). Rows whose candidate episode
+ * ids include `selectedEpisodeId` (the RHS preview selection) are
+ * highlighted bold/indigo instead of carrying a "(claimed)" text marker. */
+function RulingTreeSection({
+  detail,
+  selectedEpisodeId,
+  onSelectEpisode,
+}: {
+  detail: JobDetail
+  selectedEpisodeId: number | null
+  onSelectEpisode: (episodeId: number) => void
+}) {
   const reportTree = detail.report_tree
 
   const containerRef = useRef<HTMLDivElement>(null)
@@ -313,7 +356,7 @@ function RulingTreeSection({ detail, onSelectEpisode }: { detail: JobDetail; onS
     <section className="glow-panel rounded-lg p-4">
       <h3 className="mb-2 font-medium text-slate-200">Ruling</h3>
       <Legend />
-      <div ref={containerRef} className="relative">
+      <div ref={containerRef} className="relative text-xs">
         <svg
           data-testid="ruling-tree-edges"
           aria-hidden="true"
@@ -333,7 +376,7 @@ function RulingTreeSection({ detail, onSelectEpisode }: { detail: JobDetail; onS
          * content box is 18px wider and its labels drift up to 9px off the
          * band columns (invisible to jsdom; caught by scripts/verify-ruling-tree.mjs). */}
         <div
-          className="mb-1 grid gap-x-3 border-x border-transparent px-2 text-[11px] uppercase text-slate-500"
+          className="mb-1 grid gap-x-3 border-x border-transparent px-2 uppercase text-slate-500"
           style={{ gridTemplateColumns: RULING_GRID_COLUMNS }}
         >
           {HEADER_LABELS.map((label) => (
@@ -343,7 +386,15 @@ function RulingTreeSection({ detail, onSelectEpisode }: { detail: JobDetail; onS
           ))}
         </div>
         {flat.map(({ node, depth }) => (
-          <NodeBand key={node.node_path} node={node} depth={depth} detail={detail} registerBox={registerBox} onSelectEpisode={onSelectEpisode} />
+          <NodeBand
+            key={node.node_path}
+            node={node}
+            depth={depth}
+            detail={detail}
+            registerBox={registerBox}
+            selectedEpisodeId={selectedEpisodeId}
+            onSelectEpisode={onSelectEpisode}
+          />
         ))}
       </div>
     </section>

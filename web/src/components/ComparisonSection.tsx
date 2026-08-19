@@ -45,6 +45,19 @@ function ComparisonSection({
 }) {
   const labelledIds = useMemo(() => new Set(detail.file.episode_ids), [detail])
 
+  // One-shot flash on the RHS "Content Identity" pane when the preview
+  // selection CHANGES — never on the section's initial mount (a fresh job
+  // opening with its default preview isn't a "selection changed" event).
+  // Adjusting state during render (React's documented pattern for deriving
+  // "did a prop change since last render") keeps this in the same render
+  // pass as the prop update, rather than lagging a tick behind in an effect.
+  const [prevEpisodeId, setPrevEpisodeId] = useState(selectedEpisodeId)
+  const [flash, setFlash] = useState(false)
+  if (selectedEpisodeId !== prevEpisodeId) {
+    setPrevEpisodeId(selectedEpisodeId)
+    setFlash(true)
+  }
+
   const selectedCandidate = candidates.find((c) => c.episodeIds.includes(selectedEpisodeId))
   const confidence = selectedCandidate
     ? selectedCandidate.confidence
@@ -106,7 +119,11 @@ function ComparisonSection({
         <ConfidenceBadge confidence={confidence} />
       </div>
 
-      <div className="glow-panel row-span-4 grid grid-rows-subgrid rounded-lg p-4" style={{ gridRow: '1 / span 4' }}>
+      <div
+        key={selectedEpisodeId}
+        className={`glow-panel row-span-4 grid grid-rows-subgrid rounded-lg p-4 ${flash ? 'animate-pane-flash' : ''}`}
+        style={{ gridRow: '1 / span 4' }}
+      >
         <RhsPanel detail={detail} selectedEpisodeId={selectedEpisodeId} referenceSources={referenceSources} scrubTimeS={scrubTimeS} />
       </div>
     </section>

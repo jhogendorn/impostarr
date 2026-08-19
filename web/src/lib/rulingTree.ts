@@ -1,7 +1,8 @@
 /** Pure helpers for flattening and formatting a `NodeReportNode` ruling tree
  * (court engine output, `JobDetail.report_tree`) for the ruling-tree UI. */
 
-import type { CandidateScore, NodeReportNode, NormalizedCandidate } from '../api/types'
+import type { CandidateScore, EpisodeLabel, NodeReportNode, NormalizedCandidate } from '../api/types'
+import { formatSeasonEpisode } from './format'
 
 /** Shared grid-template-columns string for the ruling-tree row layout. */
 export const RULING_GRID_COLUMNS =
@@ -44,6 +45,41 @@ export function isClaimedKey(key: NormalizedCandidate, claimedIds: number[]): bo
 /** Episode ids for an `in_series` key, or null for any other candidate kind. */
 export function candidateEpisodeIds(key: NormalizedCandidate): number[] | null {
   return key.kind === 'in_series' ? key.episode_ids : null
+}
+
+/** Plain-text gist for a `cross_series`/`junk` candidate key, mirroring
+ * `inspectData.normalizedAnnotation`'s wording without the JSX/links —
+ * used as the candidate cell's `title` (that cell renders
+ * `normalizedAnnotation` itself for these kinds). */
+function candidateKeyGist(key: NormalizedCandidate): string {
+  if (key.kind !== 'cross_series') return 'no match'
+  const ids = key.external_ids
+  const tvdb = ids.tvdb_id ?? ids.tvdb
+  const imdb = ids.imdb_id ?? ids.imdb
+  const parts = [tvdb != null && `tvdb ${tvdb}`, imdb != null && `imdb ${imdb}`].filter((p): p is string => !!p)
+  return parts.length > 0 ? `different series (${parts.join(', ')})` : 'different series'
+}
+
+/** Full plain-text of what the ruling tree's candidate cell displays for
+ * `key`, for use as that cell's `title` (it truncates with an ellipsis
+ * and needs its own hover text rather than the evidence-cell stopgap it
+ * used to share). Mirrors `RulingTreeSection.renderCandidateKey`'s
+ * resolution exactly: `in_series` ids resolved through `episodeLabels`
+ * (a single "SxxEyy — Title" when every id shares a season and resolves,
+ * else comma-joined per-id "SxxEyy"/`#id` fallbacks); `cross_series`/
+ * `junk` use the shared gist above. */
+export function candidateKeyText(key: NormalizedCandidate, episodeLabels: Record<string, EpisodeLabel>): string {
+  if (key.kind !== 'in_series') return candidateKeyGist(key)
+  const ids = key.episode_ids
+  const labels = ids.map((id) => episodeLabels[String(id)])
+  if (labels.every((label): label is EpisodeLabel => label != null)) {
+    const seasons = new Set(labels.map((label) => label.season))
+    if (seasons.size === 1) {
+      const se = formatSeasonEpisode(labels[0].season, labels.map((label) => label.episode))
+      return labels[0].title ? `${se} — "${labels[0].title}"` : se
+    }
+  }
+  return ids.map((id, i) => (labels[i] ? formatSeasonEpisode(labels[i].season, [labels[i].episode]) : `#${id}`)).join(', ')
 }
 
 export function formatDuration(s: number | null): string {

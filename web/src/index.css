@@ -64,3 +64,28 @@ body {
 .animate-indeterminate {
   animation: indeterminate-bar 1.2s ease-in-out infinite;
 }
+
+/* One-shot highlight when the Content Identity preview (RHS pane of
+ * ComparisonSection) switches to a different episode selection — a fading
+ * indigo glow so the change is noticeable, then settles back to the pane's
+ * normal `.glow-panel` shadow (fill-mode is the default `none`, so the
+ * post-animation value comes from that class, not from this keyframe's
+ * 100%). Never plays on the modal's initial mount — see ComparisonSection's
+ * `flash` state. */
+@keyframes pane-flash {
+  0% {
+    box-shadow:
+      0 0 0 2px rgb(99 102 241 / 0.8),
+      0 0 24px 4px rgb(99 102 241 / 0.5);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1px rgb(71 85 105 / 0.9),
+      0 0 14px 0 rgb(148 163 184 / 0.22),
+      0 0 36px -6px rgb(148 163 184 / 0.28);
+  }
+}
+
+.animate-pane-flash {
+  animation: pane-flash 700ms ease-out;
+}

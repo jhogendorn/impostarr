@@ -46,10 +46,6 @@ export function scoreBandClass(score: number | null): string {
   return SCORE_BAND_CLASSES[scoreBand(score)]
 }
 
-export function formatScore(score: number | null): string {
-  return score === null ? '—' : score.toFixed(2)
-}
-
 /** Percentage, 0 decimal places, e.g. "34%". */
 export function formatPercent(score: number | null): string {
   return score === null ? '—' : `${Math.round(score * 100)}%`
