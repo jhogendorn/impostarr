@@ -9,44 +9,19 @@ import pytest
 import respx
 
 from impostarr.llm import _JSON_REMINDER, LlmProvider
-from impostarr.plugins.base import AssetBundle, ClaimedIdent, SeriesContext
+from impostarr.plugins.base import AssetBundle
 from impostarr_expert_subs_llm.plugin import SubsLlmConfig, SubsLlmPlugin
 
+from .conftest import (
+    llm_response,
+    make_candidate,
+    make_claimed,
+    make_ctx,
+    make_episode,
+    make_series,
+)
+
 BASE_URL = "https://llm.test/v1"
-
-
-def make_series(**overrides: Any) -> dict[str, Any]:
-    base = {
-        "id": 1,
-        "title": "Show",
-        "tvdb_id": 123456,
-        "tmdb_id": None,
-        "imdb_id": None,
-        "title_slug": "show",
-    }
-    base.update(overrides)
-    return base
-
-
-def make_episode(season: int, episode: int, **overrides: Any) -> dict[str, Any]:
-    base = {
-        "id": season * 1000 + episode,
-        "season_number": season,
-        "episode_number": episode,
-        "episode_file_id": 0,
-        "has_file": True,
-    }
-    base.update(overrides)
-    return base
-
-
-def make_claimed(season: int, episodes: list[int], episode_ids: list[int] | None = None) -> ClaimedIdent:
-    ids = episode_ids if episode_ids is not None else [season * 1000 + e for e in episodes]
-    return ClaimedIdent(season=season, episodes=episodes, episode_ids=ids)
-
-
-def make_ctx(series: dict[str, Any], episodes: list[dict[str, Any]]) -> SeriesContext:
-    return SeriesContext(series=series, episodes=episodes)
 
 
 def make_config(**overrides: Any) -> SubsLlmConfig:
@@ -61,29 +36,6 @@ def write_srt(path: Path, lines: list[str]) -> None:
         blocks.append(f"{i}\n00:00:{i:02d},000 --> 00:00:{i + 1:02d},000\n{line}\n")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(blocks))
-
-
-def llm_response(body: dict[str, Any], model: str = "test-model") -> httpx.Response:
-    return httpx.Response(
-        200, json={"model": model, "choices": [{"message": {"content": json.dumps(body)}}]}
-    )
-
-
-def make_candidate(
-    refs: list[str],
-    confidence: float,
-    season: int | None = None,
-    episode: int | None = None,
-    quotes: list[str] | None = None,
-) -> dict[str, Any]:
-    return {
-        "refs": refs,
-        "confidence": confidence,
-        "season": season,
-        "episode": episode,
-        "numbering_convention": "aired",
-        "evidence_quotes": quotes or [],
-    }
 
 
 @respx.mock
