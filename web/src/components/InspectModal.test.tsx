@@ -336,6 +336,31 @@ describe('InspectModal (v4)', () => {
     expect(screen.getByRole('button', { name: 'Apply Remap to S01E03' })).toBeInTheDocument()
   })
 
+  it('flashes the RHS Content Identity pane when the preview selection changes, but not on initial mount (selection-flash)', async () => {
+    const user = userEvent.setup()
+    getJobMock.mockResolvedValue({
+      ...jobDetailFixture,
+      series_episodes: [
+        { id: 100, season: 1, episode: 1, title: 'Pilot', tvdb_id: 378653 },
+        { id: 200, season: 1, episode: 2, title: 'Second', tvdb_id: null },
+        { id: 300, season: 1, episode: 3, title: 'Third', tvdb_id: null },
+      ],
+    })
+    render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)
+
+    const heading = await screen.findByText('Content Identity')
+    expect(heading.closest('.glow-panel')).not.toHaveClass('animate-pane-flash')
+
+    const combobox = screen.getByRole('combobox', { name: 'Apply Remap' })
+    await user.click(combobox)
+    await user.type(combobox, 'Third')
+    await user.click(screen.getByRole('option', { name: 'S01E03 - Third' }))
+
+    // The pane remounts (React key change) on selection, so re-query rather
+    // than reuse the stale node captured before the click.
+    expect(screen.getByText('Content Identity').closest('.glow-panel')).toHaveClass('animate-pane-flash')
+  })
+
   it('per-line hover tooltips show the timestamp on all three text panels; the transcript has no inline [0.0] numbers', async () => {
     getJobMock.mockResolvedValue(jobDetailFixture)
     render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)
