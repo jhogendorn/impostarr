@@ -66,26 +66,19 @@ shape reply still triggers the retry instead of failing outright.
 Identification itself is delegated to `impostarr.llm.identify_episode` (the
 whole-series opaque-ref roster + strict schema + ref-authoritative
 resolution engine shared with `transcript-llm`): this module's job is only
-to build a `Roster` from `ctx.episodes`, feed it subtitle cue text, and map
-the returned `IdentifiedCandidate`s onto this plugin's `Candidate` contract
-— season/episode numbers for `CandidateIdent` are recovered from the same
-`Roster` (`Roster.numbering`), never from the model's declared (and
-untrusted) season/episode. A multi-ref candidate whose refs resolve to more
-than one season is dropped rather than mapped (`_same_season`): `CandidateIdent`
-can only carry one season, so naively taking the first ref's season would
-silently misnormalize a genuine cross-season span into a real-but-wrong
-episode. When none of the (season-filtered) returned candidates resolves to
-the claimed episode, a derived dispute candidate is added at
-`clamp01(1 - top_confidence)`, anchored on the highest confidence among
-them rather than the first-listed one (rank order is unverified model
-self-report) (see `docs/scoring.md` "Evidence integrity" — this is only
-done after a successful response; provider failure or `identify_episode`
-raising short-circuits before it's ever built). An empty candidate list
-(with or without `none_of_these`, including one emptied entirely by the
-cross-season drop) has no asserted alternative for a derived dispute to
-anchor its confidence on — inventing one would itself be fabrication — so
-it maps to `status="abstain"` instead, alongside this plugin's other
-abstain reasons.
+to build a `Roster` from `ctx.episodes` and feed it subtitle cue text.
+Candidate assembly — season-filtering (`impostarr.llm.same_season`), the
+usable/abstain-reason decision (`impostarr.llm.filter_usable_candidates`),
+and mapping the returned `IdentifiedCandidate`s onto this plugin's
+`Candidate` contract including the derived claimed-dispute candidate
+(`impostarr.llm.build_identified_candidates`) — is also shared with
+`transcript-llm` rather than duplicated here; see those functions'
+docstrings for the season-drop and derived-dispute rationale in full. An
+empty usable-candidate list (with or without `none_of_these`, including
+one emptied entirely by the cross-season drop) has no asserted alternative
+for a derived dispute to anchor its confidence on — inventing one would
+itself be fabrication — so it maps to `status="abstain"` instead, alongside
+this plugin's other abstain reasons.
 
 This package is a standalone, installable plugin — it depends on
 `impostarr` (for the `IdentifierPlugin` contract, `parse_srt`, and the
@@ -103,21 +96,17 @@ import httpx
 from pydantic import BaseModel, Field
 
 from impostarr.llm import (
-    IdentifiedCandidate,
-    LlmAttempt,
     LlmClient,
     LlmContentError,
     LlmProvider,
     LlmUnavailable,
-    Roster,
     build_episode_roster,
-    clamp01,
+    build_identified_candidates,
+    filter_usable_candidates,
     identify_episode,
 )
 from impostarr.plugins.base import (
     AssetBundle,
-    Candidate,
-    CandidateIdent,
     ClaimedIdent,
     IdentifierPlugin,
     PluginResult,
@@ -153,86 +142,6 @@ def _first_srt(sub_paths: list[str]) -> str | None:
         if p.lower().endswith(".srt"):
             return p
     return None
-
-
-def _same_season(identified: IdentifiedCandidate, roster: Roster) -> bool:
-    """True unless a multi-ref candidate's refs resolve to more than one
-    season. `CandidateIdent` can only represent a single season per
-    candidate, so a genuinely cross-season span (reachable now that the
-    roster covers the whole series, unlike the old season-scoped prompt)
-    would silently misnormalize into a real-but-wrong episode — e.g.
-    [S1E10, S2E01] naively collapsed to season=1, episodes=[10, 1] resolves
-    to the real S1E01, not the model's intent. Dropped rather than
-    fabricated, mirroring `identify_episode`'s own drop-don't-fabricate
-    handling of unresolvable refs."""
-    seasons = {roster.numbering(ref)[0] for ref in identified.refs}
-    return len(seasons) == 1
-
-
-def _build_candidates(
-    identified_candidates: list[IdentifiedCandidate],
-    model: str,
-    provider: str | None,
-    attempts: list[LlmAttempt],
-    roster: Roster,
-    claimed: ClaimedIdent,
-    cue_count: int,
-) -> list[Candidate]:
-    """Maps a non-empty, already season-filtered list of `IdentifiedCandidate`
-    onto this plugin's `Candidate` contract, then appends the derived
-    claimed-dispute candidate (see module docstring) if none of them
-    resolved to the claimed episode. Season/episode numbers come from
-    `roster.numbering` — the same roster `identify_episode` resolved refs
-    against — never from the model's declared (untrusted) season/episode.
-    The derived dispute anchors on the actual highest confidence among
-    `identified_candidates`, not whichever one is listed first — the
-    model's ranking is unverified self-report, same reasoning as trusting
-    refs over declared numbers."""
-    candidates: list[Candidate] = []
-    claimed_ids = set(claimed.episode_ids)
-    found_claimed = False
-
-    for identified in identified_candidates:
-        numbering = [roster.numbering(ref) for ref in identified.refs]
-        season = numbering[0][0]
-        episodes = [n[1] for n in numbering]
-        evidence = {
-            **identified.evidence,
-            "source": "llm",
-            "model": model,
-            "provider": provider,
-            "attempts": [a.model_dump() for a in attempts],
-            "cue_count": cue_count,
-        }
-        candidates.append(
-            Candidate(
-                confidence=identified.confidence,
-                ident=CandidateIdent(series="claimed", season=season, episodes=episodes),
-                numbering="tvdb",
-                evidence=evidence,
-            )
-        )
-        if set(identified.episode_ids) == claimed_ids:
-            found_claimed = True
-
-    if not found_claimed:
-        top_confidence = max(c.confidence for c in identified_candidates)
-        candidates.append(
-            Candidate(
-                confidence=clamp01(1 - top_confidence),
-                ident=CandidateIdent(
-                    series="claimed", season=claimed.season, episodes=list(claimed.episodes)
-                ),
-                numbering="tvdb",
-                evidence={
-                    "derived": True,
-                    "reason": "top LLM candidate did not include the claimed episode",
-                    "top_confidence": top_confidence,
-                },
-            )
-        )
-
-    return candidates
 
 
 class SubsLlmPlugin(IdentifierPlugin):
@@ -289,28 +198,19 @@ class SubsLlmPlugin(IdentifierPlugin):
             logger.exception("subs-llm identify failed")
             return PluginResult(status="error", reason=f"subs-llm failed: {exc}")
 
-        usable = [c for c in result.candidates if _same_season(c, roster)]
-        if len(usable) != len(result.candidates):
-            logger.debug(
-                "subs-llm: dropped %d cross-season multi-ref candidate(s)",
-                len(result.candidates) - len(usable),
-            )
-
-        if not usable:
+        usable, abstain_reason = filter_usable_candidates(result, roster)
+        if abstain_reason is not None:
             # No decision was rendered when the response is completely
             # empty (or every candidate was unusable): a derived dispute
             # needs a real asserted alternative to anchor its confidence on
             # (docs/scoring.md "Evidence integrity"), and there isn't one
             # here -- an arbitrary constant would itself be fabrication, so
             # this abstains instead of guessing at a confidence.
-            reason = (
-                "LLM: none of these episodes" if result.none_of_these else "LLM returned no candidates"
-            )
-            return PluginResult(status="abstain", reason=reason)
+            return PluginResult(status="abstain", reason=abstain_reason)
 
         try:
-            candidates = _build_candidates(
-                usable, result.model, result.provider, result.attempts, roster, claimed, len(cues)
+            candidates = build_identified_candidates(
+                result, usable, roster, claimed, {"cue_count": len(cues)}
             )
         except Exception as exc:
             logger.exception("subs-llm returned an unusable response")

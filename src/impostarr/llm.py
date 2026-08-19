@@ -41,7 +41,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field
 
-from impostarr.plugins.base import Candidate, CandidateIdent
+from impostarr.plugins.base import Candidate, CandidateIdent, ClaimedIdent
 
 logger = logging.getLogger(__name__)
 
@@ -466,6 +466,118 @@ async def identify_episode(
         provider=provider_name,
         attempts=attempts,
     )
+
+
+def same_season(identified: IdentifiedCandidate, roster: Roster) -> bool:
+    """True unless a multi-ref candidate's refs resolve to more than one
+    season. `CandidateIdent` can only represent a single season per
+    candidate, so a genuinely cross-season span (reachable now that the
+    roster covers the whole series) would silently misnormalize into a
+    real-but-wrong episode -- e.g. [S1E10, S2E01] naively collapsed to
+    season=1, episodes=[10, 1] resolves to the real S1E01, not the model's
+    intent. Dropped rather than fabricated, mirroring `identify_episode`'s
+    own drop-don't-fabricate handling of unresolvable refs. Shared by
+    subs-llm and transcript-llm via `filter_usable_candidates`."""
+    seasons = {roster.numbering(ref)[0] for ref in identified.refs}
+    return len(seasons) == 1
+
+
+def filter_usable_candidates(
+    result: IdentificationResult, roster: Roster
+) -> tuple[list[IdentifiedCandidate], str | None]:
+    """Filters `result.candidates` down to same-season-only candidates (see
+    `same_season`) and computes the shared abstain reason when none remain
+    usable, so subs-llm and transcript-llm emit identical abstain reasons
+    for identical LLM outcomes. Returns `(usable, abstain_reason)`:
+    `abstain_reason` is `None` when `usable` is non-empty -- the caller
+    should proceed to `build_identified_candidates` -- and otherwise one of
+    `"LLM: none of these episodes"` (the model set `none_of_these`) or
+    `"LLM returned no candidates"`, chosen from `result.none_of_these`
+    regardless of whether the emptiness came from a genuinely empty
+    response or the cross-season drop emptying an otherwise non-empty one.
+    No decision was rendered either way: a derived dispute needs a real
+    asserted alternative to anchor its confidence on (`docs/scoring.md`
+    "Evidence integrity"), and there isn't one here."""
+    usable = [c for c in result.candidates if same_season(c, roster)]
+    if len(usable) != len(result.candidates):
+        logger.debug(
+            "identify_episode: dropped %d cross-season multi-ref candidate(s)",
+            len(result.candidates) - len(usable),
+        )
+    if not usable:
+        reason = "LLM: none of these episodes" if result.none_of_these else "LLM returned no candidates"
+        return usable, reason
+    return usable, None
+
+
+def build_identified_candidates(
+    result: IdentificationResult,
+    usable: list[IdentifiedCandidate],
+    roster: Roster,
+    claimed: ClaimedIdent,
+    extra_evidence: dict[str, Any],
+) -> list[Candidate]:
+    """Maps a non-empty, already season-filtered list of `IdentifiedCandidate`
+    (`usable`, from `filter_usable_candidates`) onto the expert `Candidate`
+    contract, then appends the derived claimed-dispute candidate if none of
+    them resolved to the claimed episode. Season/episode numbers come from
+    `roster.numbering` -- the same roster `identify_episode` resolved refs
+    against -- never from the model's declared (untrusted) season/episode.
+    The derived dispute anchors on the actual highest confidence among
+    `usable`, not whichever one is listed first -- the model's ranking is
+    unverified self-report, same reasoning as trusting refs over declared
+    numbers. `model`/`provider`/`attempts` provenance comes from `result`
+    (not unpacked by the caller) so both experts populate it identically;
+    `extra_evidence` carries the one field that genuinely differs per
+    expert (`cue_count` for subs-llm, `segment_count` for transcript-llm).
+    The derived dispute's evidence always uses `{"derived": True, ...}` --
+    the sole convention for "this candidate wasn't asserted by the LLM,
+    it's a bookkeeping stand-in for the claimed episode"."""
+    candidates: list[Candidate] = []
+    claimed_ids = set(claimed.episode_ids)
+    found_claimed = False
+
+    for identified in usable:
+        numbering = [roster.numbering(ref) for ref in identified.refs]
+        season = numbering[0][0]
+        episodes = [n[1] for n in numbering]
+        evidence = {
+            **identified.evidence,
+            "source": "llm",
+            "model": result.model,
+            "provider": result.provider,
+            "attempts": [a.model_dump() for a in result.attempts],
+            **extra_evidence,
+        }
+        candidates.append(
+            Candidate(
+                confidence=identified.confidence,
+                ident=CandidateIdent(series="claimed", season=season, episodes=episodes),
+                numbering="tvdb",
+                evidence=evidence,
+            )
+        )
+        if set(identified.episode_ids) == claimed_ids:
+            found_claimed = True
+
+    if not found_claimed:
+        top_confidence = max(c.confidence for c in usable)
+        candidates.append(
+            Candidate(
+                confidence=clamp01(1 - top_confidence),
+                ident=CandidateIdent(
+                    series="claimed", season=claimed.season, episodes=list(claimed.episodes)
+                ),
+                numbering="tvdb",
+                evidence={
+                    "derived": True,
+                    "reason": "top LLM candidate did not include the claimed episode",
+                    "top_confidence": top_confidence,
+                },
+            )
+        )
+
+    return candidates
 
 
 def build_episode_candidates(
