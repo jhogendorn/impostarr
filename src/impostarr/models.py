@@ -185,8 +185,8 @@ class PluginResult(Base):
     normalized: Mapped[list] = mapped_column(MutableList.as_mutable(JSON), default=list)
     input_fingerprint: Mapped[str] = mapped_column()
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
-    # Court-tree node identity (nullable: populated once the executor lands
-    # in Task 8; absent for pre-court rows and for court-external callers).
+    # Court-tree node identity (nullable: stamped by the court executor;
+    # absent for pre-court rows and for court-external callers).
     node_path: Mapped[str | None] = mapped_column(default=None)
     node_config_fingerprint: Mapped[str | None] = mapped_column(default=None)
     node_label: Mapped[str | None] = mapped_column(default=None)
