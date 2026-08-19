@@ -24,6 +24,19 @@ distribution with the offending filename named in the error. This check
 only runs for distributions that declare a court entry point -- unrelated
 installed packages (fastapi, pydantic, ...) are not scanned.
 
+**RECORD-only blind spot (reviewer-verified live against this repo's own
+`uv sync` venv).** `_check_data_only`'s scan trusts `RECORD`'s own
+self-reported file list and sizes -- for a real (non-editable) wheel
+install that's authoritative, but under an editable install (this repo's
+own dev/CI shape, see `_locate_court_file` below) `RECORD` lists only a
+single `.pth` redirect, with no entries at all for the package's real
+source tree. `_check_data_only` therefore passes VACUOUSLY for the whole
+distribution in that case -- it never sees the real files. Wherever
+`_locate_court_file`'s fallback resolves a court file OUTSIDE of `RECORD`,
+`_check_data_only_on_disk` re-applies this same rule directly against the
+resolved package directory on disk -- the stronger check, since it can't
+be fooled by a `RECORD` that simply doesn't mention the file in question.
+
 Fail-closed on an unreadable file list: `Distribution.files` is `None`
 (not `[]`) when the distribution has no `RECORD` (or equivalent) to read --
 that means "unverifiable", not "zero files", and a court distribution with
@@ -113,6 +126,7 @@ import importlib.util
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from importlib.machinery import ModuleSpec
 from importlib.metadata import Distribution
 from pathlib import Path
 from typing import Any
@@ -186,6 +200,77 @@ def _check_data_only(dist: Distribution) -> None:
         )
 
 
+def _check_data_only_on_disk(dist: Distribution, package_dir: Path) -> None:
+    """The on-disk complement to `_check_data_only`, for the editable-install
+    blind spot documented in the module docstring: applies the identical
+    rule (every `__init__.py`, any depth, must be genuinely 0 bytes on disk;
+    no other `.py` file may exist) directly against `package_dir` -- the
+    real directory `_locate_court_file`'s fallback just resolved a court
+    file from, outside of `RECORD`'s knowledge entirely. Only called from
+    that fallback path, and only for the single-segment module names it
+    permits (see `_locate_via_find_spec`)."""
+    for path in package_dir.rglob("*.py"):
+        if path.name == "__init__.py" and path.stat().st_size == 0:
+            continue
+        raise CourtLoaderError(
+            f"court distribution {dist.name!r} ships Python module {path} "
+            "on disk, outside RECORD (courts must be data-only: at most "
+            "one empty __init__.py, 0 bytes)"
+        )
+
+
+def _find_spec(module_name: str) -> ModuleSpec | None:
+    """Seam for tests: real `importlib.util.find_spec` by default,
+    monkeypatched to simulate an unexpected failure."""
+    return importlib.util.find_spec(module_name)
+
+
+def _locate_via_find_spec(
+    dist: Distribution, ep_module: str, ep_attr: str, record_path: Path
+) -> Path:
+    """The fallback `_locate_court_file` uses when the `RECORD`-derived path
+    doesn't exist (this repo's own `uv sync` editable install, see the
+    module docstring).
+
+    Restricted to SINGLE-SEGMENT `ep_module` values only. Reviewer-
+    reproduced hazard: `importlib.util.find_spec("pkg.sub")` must import
+    the PARENT package (`"pkg"`) first to discover where `"sub"` lives --
+    that's ordinary Python import-system behaviour, not a bug in
+    `find_spec` itself, but it means a malicious or merely broken parent
+    package's `__init__.py` genuinely executes (confirmed live with a
+    booby-trapped parent). A single-segment name (`find_spec("pkg")`)
+    never has a parent to import, so it's the ONLY case where "this never
+    executes anything" is actually true -- a dotted `ep_module` whose
+    primary path is missing is rejected outright instead, so the "court
+    packages never execute" invariant holds unconditionally rather than
+    "usually".
+
+    When `find_spec` does locate a single-segment package, the resolved
+    file is additionally checked with `_check_data_only_on_disk` before
+    being trusted -- `RECORD`'s own sizes can't be relied on here (see the
+    module docstring's "RECORD-only blind spot"), so this is the stronger,
+    on-disk version of the same rule.
+    """
+    if "." in ep_module:
+        raise CourtLoaderError(
+            f"{dist.name}: cannot locate court.yml for dotted module {ep_module!r} "
+            "without importing; ship a wheel with a valid RECORD or use a "
+            "top-level package"
+        )
+
+    spec = _find_spec(ep_module)
+    if spec is None or not spec.submodule_search_locations:
+        return record_path
+
+    for location in spec.submodule_search_locations:
+        package_dir = Path(location)
+        candidate = package_dir / ep_attr
+        if candidate.exists():
+            _check_data_only_on_disk(dist, package_dir)
+            return candidate
+    return record_path
+
+
 def _locate_court_file(dist: Distribution, ep_module: str, ep_attr: str) -> Path:
     """Resolves the on-disk path for a court document pointer.
 
@@ -196,23 +281,28 @@ def _locate_court_file(dist: Distribution, ep_module: str, ep_attr: str) -> Path
     workflow): hatchling's default editable strategy installs a single
     `sys.path`-appending `.pth` file with no per-file RECORD entries for the
     package's real source tree, so `locate_file` computes a path that never
-    exists on disk. When that happens, fall back to
-    `importlib.util.find_spec`, which resolves a package's on-disk location
-    via the same import-system finders `sys.path` already uses --
-    `find_spec` never executes `__init__.py` (it only locates), so the
-    "court packages never execute" invariant holds under either path.
+    exists on disk. When that happens, `_locate_via_find_spec` is tried --
+    see that function's docstring for exactly which cases it accepts and
+    why (single-segment module names only) and for the on-disk data-only
+    recheck it performs. Any exception the fallback raises that ISN'T
+    already a `CourtLoaderError` (an unexpected `find_spec`/filesystem
+    failure, not one of the fallback's own deliberate rejections) is
+    wrapped as one here too, so a single broken distribution's fallback
+    path can never propagate past `_discover_documents`' per-distribution
+    isolation.
     """
     relpath = f"{ep_module.replace('.', '/')}/{ep_attr}"
     record_path = Path(dist.locate_file(relpath))
     if record_path.exists():
         return record_path
-    spec = importlib.util.find_spec(ep_module)
-    if spec is not None and spec.submodule_search_locations:
-        for location in spec.submodule_search_locations:
-            candidate = Path(location) / ep_attr
-            if candidate.exists():
-                return candidate
-    return record_path
+    try:
+        return _locate_via_find_spec(dist, ep_module, ep_attr, record_path)
+    except CourtLoaderError:
+        raise
+    except Exception as exc:
+        raise CourtLoaderError(
+            f"{dist.name}: cannot locate {ep_module}:{ep_attr} via fallback: {exc}"
+        ) from exc
 
 
 def _read_court_text(dist: Distribution, ep_module: str, ep_attr: str) -> str:

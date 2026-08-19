@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import csv
 import logging
+import sys
 import textwrap
 from collections.abc import Sequence
 from importlib.metadata import EntryPoint, distributions
@@ -123,6 +124,7 @@ def _build_court_dist(
     version: str = "1.0.0",
     court_yml: str,
     ep_name: str = "default",
+    ep_target: str | None = None,
     extra_py_files: dict[str, int] | None = None,
     init_size: int = 0,
     omit_record: bool = False,
@@ -138,7 +140,11 @@ def _build_court_dist(
     skips writing RECORD entirely, so `Distribution.files` is `None` (real
     wheels without RECORD, or with a corrupted one, look like this).
     `write_target=False` declares the entry point without ever creating
-    `<pkg>/court.yml` on disk, simulating a stale/broken pointer.
+    `<pkg>/court.yml` on disk, simulating a stale/broken pointer. `ep_target`
+    overrides the entry point's right-hand side entirely (e.g. a dotted
+    module pointer like `"other_pkg.sub:court.yml"`) while `pkg`'s own
+    dist-info/RECORD/package dir are still built normally -- used to test
+    entry points that don't point at their own declaring package.
     """
     dist_info = tmp_path / f"{pkg}-{version}.dist-info"
     dist_info.mkdir(parents=True)
@@ -152,9 +158,8 @@ def _build_court_dist(
             Version: {version}
             """)
     )
-    (dist_info / "entry_points.txt").write_text(
-        f"[impostarr.courts]\n{ep_name} = {pkg}:court.yml\n"
-    )
+    target = ep_target if ep_target is not None else f"{pkg}:court.yml"
+    (dist_info / "entry_points.txt").write_text(f"[impostarr.courts]\n{ep_name} = {target}\n")
     (pkg_dir / "__init__.py").write_text("x" * init_size)
 
     rows = [
@@ -553,3 +558,167 @@ def test_secret_key_in_operator_overlay_is_exempt(tmp_path, monkeypatch):
     node = _find_node(doc.root, "fake-configurable-expert")
     assert node is not None
     assert node.config["api_key"] == "sk-operator-secret"
+
+
+# -- find_spec fallback safety -----------------------------------------------
+#
+# Spec-review findings (reproduced, not theoretical): (1) `find_spec` on a
+# DOTTED module name imports the parent package to resolve the submodule --
+# a booby-trapped parent's __init__.py genuinely executes; (2) an unexpected
+# exception anywhere in the fallback must still isolate just that one
+# distribution, not blow up the whole discovery call; (3) an editable
+# install's RECORD lists only the .pth redirect, so `_check_data_only`
+# passes VACUOUSLY for the real package tree -- the fallback needs its own,
+# stronger, on-disk check when it resolves a file outside of RECORD.
+
+
+def _build_editable_style_dist(
+    tmp_path: Path,
+    *,
+    pkg: str = "editable_court",
+    version: str = "1.0.0",
+    court_yml: str,
+    extra_py_files: dict[str, int] | None = None,
+) -> tuple[Path, Path]:
+    """Builds a dist-info directory whose RECORD lists ONLY a `.pth`
+    redirect -- matching this repo's own `uv sync` editable-install shape
+    (`_locate_court_file`'s docstring) -- plus a SEPARATE real package
+    directory elsewhere on disk, the way a `.pth` redirect points at `src/`
+    rather than copying files into site-packages. Returns
+    `(site_packages_dir, src_dir)`; callers pass `site_packages_dir` to
+    `_patch_distributions` and add `src_dir` to `sys.path` via
+    `monkeypatch.syspath_prepend` -- exactly the two steps a real editable
+    install's `.pth` file would have done for you.
+    """
+    site_packages = tmp_path / "site-packages"
+    dist_info = site_packages / f"{pkg}-{version}.dist-info"
+    dist_info.mkdir(parents=True)
+    src_dir = tmp_path / "src"
+    pkg_dir = src_dir / pkg
+    pkg_dir.mkdir(parents=True)
+
+    (dist_info / "METADATA").write_text(
+        textwrap.dedent(f"""\
+            Metadata-Version: 2.1
+            Name: {pkg.replace('_', '-')}
+            Version: {version}
+            """)
+    )
+    (dist_info / "entry_points.txt").write_text(f"[impostarr.courts]\ndefault = {pkg}:court.yml\n")
+    (site_packages / f"_editable_impl_{pkg}.pth").write_text(str(src_dir))
+
+    (pkg_dir / "__init__.py").write_text("")
+    (pkg_dir / "court.yml").write_text(court_yml)
+    for relpath, size in (extra_py_files or {}).items():
+        (pkg_dir / relpath).write_bytes(b"x" * size)
+
+    _write_record(
+        dist_info,
+        [
+            (f"_editable_impl_{pkg}.pth", "", ""),
+            (f"{dist_info.name}/METADATA", "", ""),
+            (f"{dist_info.name}/entry_points.txt", "", ""),
+            (f"{dist_info.name}/RECORD", "", ""),
+        ],
+    )
+    return site_packages, src_dir
+
+
+def test_dotted_module_missing_record_path_never_imports_parent(tmp_path, monkeypatch, caplog):
+    """A court entry point pointing at a DOTTED module (`pkg.sub:court.yml`)
+    whose RECORD-derived path is missing must be rejected without ever
+    calling `find_spec` -- `find_spec("pkg.sub")` has to import `pkg` first
+    to discover where `sub` lives, so a malicious/broken parent package's
+    `__init__.py` would genuinely execute. Proven here with a booby-trapped
+    parent that writes a sentinel file if imported."""
+    sentinel = tmp_path / "evil_executed.txt"
+    site_dir = tmp_path / "site"
+    evil_pkg_dir = site_dir / "evil_parent"
+    evil_pkg_dir.mkdir(parents=True)
+    (evil_pkg_dir / "__init__.py").write_text(
+        f"open({str(sentinel)!r}, 'w').write('EVIL __init__ EXECUTED')\n"
+    )
+    (evil_pkg_dir / "sub").mkdir()
+    (evil_pkg_dir / "sub" / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(site_dir))
+
+    dist_path = _build_court_dist(
+        tmp_path / "dist",
+        pkg="dotted_pointer",
+        court_yml=_HAPPY_COURT_YML,
+        ep_target="evil_parent.sub:court.yml",
+        write_target=False,
+    )
+    _patch_distributions(monkeypatch, dist_path)
+
+    with caplog.at_level(logging.ERROR, logger="impostarr.dag.loader"):
+        documents = discover_court_documents()
+
+    assert documents == []
+    assert not sentinel.exists(), "parent package's __init__.py was imported/executed"
+    assert "evil_parent" not in sys.modules
+    assert "cannot locate court.yml for dotted module" in caplog.text
+    assert "evil_parent.sub" in caplog.text
+
+
+def test_fallback_unexpected_exception_isolates_distribution(tmp_path, monkeypatch, caplog):
+    """Any unexpected exception raised anywhere in the fallback (not just
+    the deliberate, already-typed `CourtLoaderError`s) must still isolate
+    just the one distribution -- proven by making the `find_spec` seam
+    raise an arbitrary exception."""
+    _build_court_dist(
+        tmp_path, pkg="broken_fallback", court_yml=_HAPPY_COURT_YML, write_target=False
+    )
+    _build_court_dist(tmp_path, pkg="fake_court", court_yml=_HAPPY_COURT_YML)
+    _patch_distributions(monkeypatch, tmp_path)
+
+    def _boom(module_name: str) -> Any:
+        raise RuntimeError(f"boom: {module_name}")
+
+    monkeypatch.setattr(loader_mod, "_find_spec", _boom)
+
+    with caplog.at_level(logging.ERROR, logger="impostarr.dag.loader"):
+        doc = load_court("default", _registry())
+
+    assert doc.name == "default"
+    assert any("broken-fallback" in record.message for record in caplog.records)
+
+
+def test_editable_install_on_disk_data_only_enforced(tmp_path, monkeypatch, caplog):
+    """The core reviewer finding: under an editable install, RECORD lists
+    only the `.pth` redirect, so `_check_data_only`'s RECORD-only scan
+    passes VACUOUSLY for the whole distribution -- verified live against
+    this repo's own `uv sync` venv. When the fallback resolves a court file
+    outside of RECORD, it must re-apply the data-only rule against the
+    real, resolved package directory on disk."""
+    site_packages, src_dir = _build_editable_style_dist(
+        tmp_path,
+        pkg="editable_evil",
+        court_yml=_HAPPY_COURT_YML,
+        extra_py_files={"evil.py": 12},
+    )
+    monkeypatch.syspath_prepend(str(src_dir))
+    _patch_distributions(monkeypatch, site_packages)
+
+    with caplog.at_level(logging.ERROR, logger="impostarr.dag.loader"):
+        documents = discover_court_documents()
+
+    assert documents == []
+    assert "evil.py" in caplog.text
+
+
+def test_editable_install_clean_package_still_loads(tmp_path, monkeypatch):
+    """The positive case: an editable-shaped install whose resolved package
+    directory genuinely contains only the 0-byte `__init__.py` and the
+    court document must still load via the fallback -- mirrors what
+    `tests/test_court_default.py` proves against the real
+    `impostarr_court_default` package in this repo's own venv."""
+    site_packages, src_dir = _build_editable_style_dist(
+        tmp_path, pkg="editable_clean", court_yml=_HAPPY_COURT_YML
+    )
+    monkeypatch.syspath_prepend(str(src_dir))
+    _patch_distributions(monkeypatch, site_packages)
+
+    doc = load_court("default", _registry())
+
+    assert doc.name == "default"
