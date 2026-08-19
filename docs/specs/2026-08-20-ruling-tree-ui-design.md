@@ -28,7 +28,10 @@ node (box) | candidate | conf | source | evidence | time | tokens | cost | model
   legend above the chart. A left-side icon encodes kind: gavel = judge,
   magnifier = expert (lucide-react `Gavel` / `Search`, already a dependency).
   Box content never wraps.
-- **Edges**: an absolutely-positioned SVG layer behind the bands. For each
+- **Edges**: an absolutely-positioned SVG layer over the band backgrounds
+  but under the node boxes (svg positioned z-0, boxes `relative z-10` —
+  matches the approved mockup's stacking; edges only ever cross the
+  column-1 gutter, so nothing readable is ever underneath them). For each
   judge, one trunk drops from the bottom of its box, with an elbow and a
   right-pointing arrowhead into the left edge of each child's box (reads
   "this judge consulted these"). Edge coordinates are **measured** from the
