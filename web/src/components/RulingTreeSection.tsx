@@ -1,6 +1,6 @@
 import { Gavel, Search } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import type { CandidateScore, EpisodeLabel, JobDetail, NodeReportNode, NormalizedCandidate } from '../api/types'
 import { formatScore, scoreBandClass } from '../lib/format'
 import { normalizedAnnotation } from '../lib/inspectData'
@@ -106,25 +106,47 @@ function CandidateRow({
   const evidenceEntries = Object.entries(score.evidence)
   const episodeIds = candidateEpisodeIds(score.key)
   const clickable = episodeIds !== null && episodeIds.length > 0
+  const evidenceTitle = JSON.stringify(score.evidence)
+  // The row wrapper is `display: contents` (no box of its own, so a shared
+  // grid can subgrid it) — a background/hover class on it never paints and
+  // its `title` tooltip never surfaces, so both live on each cell instead.
+  // `group/row` still works for hover because `:hover` bubbles to ancestors
+  // regardless of their own display.
+  const cellClass = clickable ? 'cursor-pointer group-hover/row:bg-slate-800/50' : 'cursor-default'
+  const select = () => onSelectEpisode(episodeIds![0])
   return (
     <div
       style={{ display: 'contents' }}
-      title={JSON.stringify(score.evidence)}
+      className="group/row"
       {...(clickable
-        ? { onClick: () => onSelectEpisode(episodeIds[0]), role: 'button', className: 'cursor-pointer hover:bg-slate-800/50' }
-        : { className: 'cursor-default' })}
+        ? {
+            onClick: select,
+            onKeyDown: (e: KeyboardEvent) => {
+              if (e.key === 'Enter') select()
+              else if (e.key === ' ') {
+                e.preventDefault()
+                select()
+              }
+            },
+            role: 'button',
+            tabIndex: 0,
+          }
+        : {})}
     >
-      <div className="truncate">
+      <div className={`truncate ${cellClass}`} title={evidenceTitle}>
         {renderCandidateKey(score.key, detail)}
         {claimed && <span className="ml-1 text-slate-400">(claimed)</span>}
       </div>
-      <div className={`text-right ${score.derived ? 'italic text-slate-500' : scoreBandClass(score.confidence)}`}>
+      <div
+        className={`text-right ${cellClass} ${score.derived ? 'italic text-slate-500' : scoreBandClass(score.confidence)}`}
+        title={evidenceTitle}
+      >
         {formatScore(score.confidence)}
       </div>
-      <div>
+      <div className={cellClass} title={evidenceTitle}>
         <span className={`rounded px-1.5 text-[10.5px] ${SOURCE_CHIP_CLASS[chip]}`}>{chip}</span>
       </div>
-      <div className="truncate">
+      <div className={`truncate ${cellClass}`} title={evidenceTitle}>
         {evidenceEntries.map(([k, v]) => (
           <span key={k} className="mr-1 rounded bg-slate-800 px-1.5 text-[11px] text-slate-400">
             {k}={truncate(JSON.stringify(v), 24)}

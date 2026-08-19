@@ -10,8 +10,9 @@
  * Defaults: http://localhost:5199, job 9. Asserts with numbers (per
  * CLAUDE.md "Working on the UI"): shared-grid column alignment across
  * bands, edge geometry anchored to the real node boxes, cursor affordance,
- * click-driven preview change, and no horizontal overflow. Screenshots to
- * scripts/out/ruling-tree.png.
+ * click-driven preview change, a real hover background paint (caught the
+ * `display: contents` dead-hover bug jsdom couldn't see), and no horizontal
+ * overflow. Screenshots to scripts/out/ruling-tree.png.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -119,15 +120,18 @@ geo.paths.forEach((d, i) => {
 })
 
 // ---- 3. cursor affordance ----
+// The row itself is `display: contents` (no box, so its own computed
+// cursor is never what the user sees) — the affordance lives on each of
+// its four cell children instead, so that's what's asserted here.
 const cursors = await section.evaluate((sec) => {
-  const clickable = [...sec.querySelectorAll('[role="button"]')].map((el) => getComputedStyle(el).cursor)
-  const first = sec.querySelector('[role="button"] > div')
-  return { clickable, childCursor: first ? getComputedStyle(first).cursor : null }
+  const rows = [...sec.querySelectorAll('[role="button"]')]
+  const cellCursors = rows.flatMap((row) => [...row.children].map((cell) => getComputedStyle(cell).cursor))
+  return { rowCount: rows.length, cellCursors }
 })
 check(
-  'every clickable candidate row has cursor: pointer',
-  cursors.clickable.length > 0 && cursors.clickable.every((c) => c === 'pointer') && cursors.childCursor === 'pointer',
-  `${cursors.clickable.length} rows, cursors: ${[...new Set(cursors.clickable)].join(',')}, cell cursor: ${cursors.childCursor}`,
+  'every cell of every clickable candidate row has cursor: pointer',
+  cursors.rowCount > 0 && cursors.cellCursors.length > 0 && cursors.cellCursors.every((c) => c === 'pointer'),
+  `${cursors.rowCount} rows, ${cursors.cellCursors.length} cells, cursors: ${[...new Set(cursors.cellCursors)].join(',')}`,
 )
 
 // ---- 4. clicking a non-claimed row changes the Content Identity preview ----
@@ -157,7 +161,32 @@ const overflow = await section.evaluate((sec) => {
 })
 check('no horizontal overflow', overflow.scrollWidth <= overflow.clientWidth, `scrollWidth ${overflow.scrollWidth} vs clientWidth ${overflow.clientWidth}`)
 
-// ---- 6. screenshot ----
+// ---- 6. hovering a clickable row actually paints a background ----
+// The row itself is `display: contents` (no box, so playwright can't hover
+// it directly) — hover its first cell instead, then read every cell's
+// computed background-color to prove the whole row highlights as one unit,
+// not just the hovered cell. Regression check for the group/row pattern.
+const clickableRow = section.locator('[role="button"]').first()
+await clickableRow.waitFor()
+const firstCell = clickableRow.locator(':scope > div').first()
+// Check 4 (above) leaves the real pointer parked over whatever candidate
+// row it clicked — reset it to a neutral corner first so "before" is a
+// genuine unhovered baseline, not a stale hover from the previous check.
+await page.mouse.move(0, 0)
+await page.waitForTimeout(50)
+const bgBefore = await clickableRow.evaluate((row) => [...row.children].map((c) => getComputedStyle(c).backgroundColor))
+await firstCell.hover()
+await page.waitForTimeout(50)
+const bgAfter = await clickableRow.evaluate((row) => [...row.children].map((c) => getComputedStyle(c).backgroundColor))
+await page.mouse.move(0, 0) // move away so later checks/screenshot aren't affected
+console.log(`hover bg: before [${bgBefore.join(', ')}] → after [${bgAfter.join(', ')}]`)
+check(
+  'hovering a clickable row cell paints a background on every cell in the row',
+  bgAfter.length === bgBefore.length && bgAfter.every((c, i) => c !== bgBefore[i]),
+  `before [${bgBefore.join(', ')}] → after [${bgAfter.join(', ')}]`,
+)
+
+// ---- 7. screenshot ----
 mkdirSync(OUT_DIR, { recursive: true })
 await section.screenshot({ path: join(OUT_DIR, 'ruling-tree.png') })
 console.log(`screenshot: ${join(OUT_DIR, 'ruling-tree.png')}`)
