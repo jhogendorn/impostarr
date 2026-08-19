@@ -85,7 +85,7 @@ JOB_STATUSES = (
     "error",
     "remediated",
 )
-PLUGIN_RESULT_STATUSES = ("ok", "abstain", "error")
+PLUGIN_RESULT_STATUSES = ("ok", "abstain", "error", "skipped")
 VERDICT_SOURCES = ("auto", "human")
 ASSET_TYPES = ("probe", "audio", "subs", "frames", "transcript")
 TRASH_OUTCOMES = ("expired", "deleted", "restored")
@@ -185,6 +185,19 @@ class PluginResult(Base):
     normalized: Mapped[list] = mapped_column(MutableList.as_mutable(JSON), default=list)
     input_fingerprint: Mapped[str] = mapped_column()
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    # Court-tree node identity (nullable: populated once the executor lands
+    # in Task 8; absent for pre-court rows and for court-external callers).
+    node_path: Mapped[str | None] = mapped_column(default=None)
+    node_config_fingerprint: Mapped[str | None] = mapped_column(default=None)
+    node_label: Mapped[str | None] = mapped_column(default=None)
+    parent_path: Mapped[str | None] = mapped_column(default=None)
+    # Telemetry (nullable: not every node reports every field).
+    duration_s: Mapped[float | None] = mapped_column(default=None)
+    tokens_in: Mapped[int | None] = mapped_column(default=None)
+    tokens_out: Mapped[int | None] = mapped_column(default=None)
+    cost: Mapped[float | None] = mapped_column(default=None)
+    provider: Mapped[str | None] = mapped_column(default=None)
+    model: Mapped[str | None] = mapped_column(default=None)
 
     __table_args__ = (
         CheckConstraint(_enum_check("status", PLUGIN_RESULT_STATUSES), name="status_valid"),
