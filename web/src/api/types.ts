@@ -154,10 +154,61 @@ export interface JobDetailFile {
 export interface PluginResult {
   name: string
   version: string
-  status: 'ok' | 'abstain' | 'error'
+  status: 'ok' | 'abstain' | 'error' | 'skipped'
   reason: string | null
   candidates: unknown
   normalized: unknown
+  /** Court-tree node identity/stats — null for pre-court rows and for
+   * court-external callers, see models.py `PluginResult`. */
+  node_path: string | null
+  parent_path: string | null
+  node_label: string | null
+  node_config_fingerprint: string | null
+  duration_s: number | null
+  tokens_in: number | null
+  tokens_out: number | null
+  cost: number | null
+  provider: string | null
+  model: string | null
+}
+
+/** A normalized candidate key a `NodeReportNode` scored — mirrors
+ * `impostarr.candidates.NormalizedCandidate`. */
+export type NormalizedCandidate =
+  | { kind: 'in_series'; episode_ids: number[] }
+  | { kind: 'cross_series'; external_ids: Record<string, unknown> }
+  | { kind: 'junk' }
+
+export interface CandidateScore {
+  key: NormalizedCandidate
+  confidence: number
+  evidence: Record<string, unknown>
+  derived: boolean
+}
+
+export interface NodeStats {
+  duration_s: number | null
+  tokens_in: number | null
+  tokens_out: number | null
+  cost: number | null
+  provider: string | null
+  model: string | null
+}
+
+/** One node of the court ruling tree — mirrors `impostarr.dag.report.NodeReport`
+ * exactly (`verdict.ruling`, `NodeReport.model_dump(mode="json")`). A judge's
+ * `reason` (and a tier judge's stop condition) is unstructured prose — see
+ * `dag/report.py`'s docstring for why; nothing special is modeled here. */
+export interface NodeReportNode {
+  node_path: string
+  label: string | null
+  plugin: string
+  kind: 'expert' | 'judge'
+  status: 'ok' | 'abstain' | 'error' | 'skipped'
+  candidates: CandidateScore[]
+  reason: string | null
+  children: NodeReportNode[]
+  stats: NodeStats
 }
 
 export interface HumanIdent {
@@ -260,6 +311,11 @@ export interface JobDetail {
   file: JobDetailFile
   plugin_results: PluginResult[]
   verdict: JobDetailVerdict | null
+  /** The canonical court report tree, from the latest verdict's `ruling`
+   * column — null when the job has no verdict yet, or the verdict is
+   * human-sourced (never ran a court). Not reconstructed from
+   * `plugin_results`, see routes.py `get_job_detail`. */
+  report_tree: NodeReportNode | null
   assets: Asset[]
   episode_labels: Record<string, EpisodeLabel>
   series_episodes: EpisodeLabel[]

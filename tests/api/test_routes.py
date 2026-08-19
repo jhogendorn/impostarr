@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from impostarr import jobs
+from impostarr.candidates import InSeriesCandidate
 from impostarr.config import (
     RefSubsConfig,
     Settings,
@@ -23,6 +24,7 @@ from impostarr.config import (
     TrashConfig,
     WorkersConfig,
 )
+from impostarr.dag.report import CandidateScore, NodeReport
 from impostarr.discovery import Discoverer, DiscoveryResult
 from impostarr.jobs import claim_next
 from impostarr.main import create_app
@@ -957,6 +959,131 @@ def test_job_detail_includes_plugin_results_and_verdict(app):
     assert body["verdict"]["outcome"] == "quarantine"
     assert body["verdict"]["dupe_info"] is None
     assert body["frame_hash_present"] is False
+
+
+@respx.mock
+def test_job_detail_report_tree_from_verdict_ruling(app):
+    mock_series()
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id)
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+    ok_child = NodeReport(
+        node_path="court[0].hears[0]",
+        plugin="whisper-subs",
+        kind="expert",
+        status="ok",
+        candidates=[
+            CandidateScore(key=InSeriesCandidate(episode_ids=frozenset({101})), confidence=0.8)
+        ],
+    )
+    skipped_child = NodeReport(
+        node_path="court[0].hears[1]",
+        plugin="subs-llm",
+        kind="expert",
+        status="skipped",
+    )
+    root = NodeReport(
+        node_path="court[0]",
+        plugin="logodds",
+        kind="judge",
+        status="ok",
+        candidates=[
+            CandidateScore(key=InSeriesCandidate(episode_ids=frozenset({101})), confidence=0.8)
+        ],
+        children=[ok_child, skipped_child],
+    )
+    ruling = root.model_dump(mode="json")
+    _make_verdict(session_factory, job_id, outcome="quarantine", ruling=ruling)
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/jobs/{job_id}")
+
+    body = response.json()
+    tree = body["report_tree"]
+    assert tree["plugin"] == "logodds"
+    assert tree["status"] == "ok"
+    assert tree["candidates"][0]["confidence"] == 0.8
+    statuses = {child["status"] for child in tree["children"]}
+    assert "skipped" in statuses
+    assert tree == ruling
+
+
+@respx.mock
+def test_job_detail_report_tree_null_when_no_verdict(app):
+    mock_series()
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id)
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/jobs/{job_id}")
+
+    assert response.json()["report_tree"] is None
+
+
+@respx.mock
+def test_job_detail_report_tree_null_when_verdict_has_no_ruling(app):
+    # Human-sourced verdicts never ran a court, so `ruling` stays None.
+    mock_series()
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id)
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+    _make_verdict(session_factory, job_id, outcome="matched", source="human")
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/jobs/{job_id}")
+
+    assert response.json()["report_tree"] is None
+
+
+@respx.mock
+def test_job_detail_plugin_results_include_node_fields(app):
+    mock_series()
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id)
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+    with session_factory() as session:
+        session.add(
+            PluginResultRow(
+                job_id=job_id,
+                plugin_name="whisper-subs",
+                plugin_version="1.0",
+                status="ok",
+                candidates=[],
+                normalized=[{"kind": "in_series", "episode_ids": [101]}],
+                input_fingerprint="fp1",
+                node_path="court[0].hears[0]",
+                parent_path="court[0]",
+                node_label="whisper",
+                node_config_fingerprint="cfg1",
+                duration_s=1.5,
+                tokens_in=10,
+                tokens_out=20,
+                cost=0.01,
+                provider="openai",
+                model="gpt-test",
+            )
+        )
+        session.commit()
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/jobs/{job_id}")
+
+    row = response.json()["plugin_results"][0]
+    assert row["node_path"] == "court[0].hears[0]"
+    assert row["parent_path"] == "court[0]"
+    assert row["node_label"] == "whisper"
+    assert row["node_config_fingerprint"] == "cfg1"
+    assert row["duration_s"] == 1.5
+    assert row["tokens_in"] == 10
+    assert row["tokens_out"] == 20
+    assert row["cost"] == 0.01
+    assert row["provider"] == "openai"
+    assert row["model"] == "gpt-test"
 
 
 @respx.mock

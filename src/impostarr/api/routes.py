@@ -707,6 +707,16 @@ async def get_job_detail(job_id: int, request: Request) -> dict:
                     "reason": pr.reason,
                     "candidates": pr.candidates,
                     "normalized": pr.normalized,
+                    "node_path": pr.node_path,
+                    "parent_path": pr.parent_path,
+                    "node_label": pr.node_label,
+                    "node_config_fingerprint": pr.node_config_fingerprint,
+                    "duration_s": pr.duration_s,
+                    "tokens_in": pr.tokens_in,
+                    "tokens_out": pr.tokens_out,
+                    "cost": pr.cost,
+                    "provider": pr.provider,
+                    "model": pr.model,
                 }
                 for pr in plugin_results
             ],
@@ -725,6 +735,16 @@ async def get_job_detail(job_id: int, request: Request) -> dict:
                 if verdict is not None
                 else None
             ),
+            # The canonical report tree, straight from the verdict's stored
+            # `ruling` column (NodeReport.model_dump(mode="json"), written by
+            # process_job from an already-validated model) -- not
+            # re-validated here, and never reconstructed from the flat
+            # `plugin_results` rows above, which are append-only across
+            # reruns with no run id (ambiguous by design; see
+            # docs/specs/2026-08-19-court-design.md "API shape"). `None` for
+            # jobs with no verdict yet or a human-sourced verdict (never ran
+            # a court), matching how `verdict.dupe_info` is emitted.
+            "report_tree": verdict.ruling if verdict is not None else None,
             "assets": [
                 {
                     "id": a.id,
