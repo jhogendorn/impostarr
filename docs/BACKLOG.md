@@ -153,6 +153,15 @@ applies it when the delay elapses unless a human intervenes.
 
 ## 8. UI: icon actions and bulk column design
 
+**Partially shipped** (merge af405bc): ActionBar icons, icon-only row
+actions and bulk bar for Reidentify / Mark Correct / Trash and Regrab /
+Ignore Mismatch, with the aria-label/tooltip/focus-ring triad; lucide-react
+installed ("zzz" rendered as the `Moon` glyph — lucide has no literal zzz).
+**Remaining:** Dismiss and Apply Remap in table rows/bulk bar — blocked on
+widening the queue-list payload (`JobSummary` lacks `proposed_action`,
+`candidates`, `episode_labels`; they're JobDetail-only), i.e. the Content
+Identity column decision below. The countdown/Now column still needs item 6.
+
 One icon per action, used both as icon-only buttons in the queue table and
 alongside text labels in the inspect panel's action bar, colour-matched:
 
