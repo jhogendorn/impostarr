@@ -37,6 +37,9 @@ calibrate = "impostarr_judge_calibrate:CalibrateJudge"
 tier = "impostarr_judge_tier:TierJudge"
 fallback = "impostarr_judge_fallback:FallbackJudge"
 
+[project.entry-points."impostarr.courts"]
+default = "impostarr_court_default:court.yml"
+
 [project.entry-points."impostarr.transcribers"]
 faster-whisper = "impostarr.plugins.transcribers:faster_whisper_factory"
 whisper-cpp = "impostarr.plugins.transcribers:whisper_cpp_factory"
@@ -70,6 +73,7 @@ packages = [
     "src/impostarr_judge_calibrate",
     "src/impostarr_judge_tier",
     "src/impostarr_judge_fallback",
+    "src/impostarr_court_default",
 ]
 
 [tool.pytest.ini_options]

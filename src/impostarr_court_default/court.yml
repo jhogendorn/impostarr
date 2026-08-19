@@ -1,0 +1,9 @@
+name: default
+
+court:
+  - judge: logodds
+    config: {reject_outliers: true}
+    hears:
+      - expert: whisper-subs
+      - expert: subs-llm
+      - expert: transcript-llm

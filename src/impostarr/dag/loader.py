@@ -84,6 +84,7 @@ which is fine since it only happens at startup (Task 11).
 from __future__ import annotations
 
 import importlib.metadata as importlib_metadata
+import importlib.util
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -155,10 +156,39 @@ def _check_data_only(dist: Distribution) -> None:
         )
 
 
-def _read_court_text(dist: Distribution, ep_module: str, ep_attr: str) -> str:
+def _locate_court_file(dist: Distribution, ep_module: str, ep_attr: str) -> Path:
+    """Resolves the on-disk path for a court document pointer.
+
+    `Distribution.locate_file` is the documented mechanism and is correct
+    for a real (non-editable) wheel install -- the package's files are
+    physically present under the resolved path. It is NOT correct for an
+    editable install produced by plain `uv sync` (this repo's own dev/CI
+    workflow): hatchling's default editable strategy installs a single
+    `sys.path`-appending `.pth` file with no per-file RECORD entries for the
+    package's real source tree, so `locate_file` computes a path that never
+    exists on disk. When that happens, fall back to
+    `importlib.util.find_spec`, which resolves a package's on-disk location
+    via the same import-system finders `sys.path` already uses --
+    `find_spec` never executes `__init__.py` (it only locates), so the
+    "court packages never execute" invariant holds under either path.
+    """
     relpath = f"{ep_module.replace('.', '/')}/{ep_attr}"
+    record_path = Path(dist.locate_file(relpath))
+    if record_path.exists():
+        return record_path
+    spec = importlib.util.find_spec(ep_module)
+    if spec is not None and spec.submodule_search_locations:
+        for location in spec.submodule_search_locations:
+            candidate = Path(location) / ep_attr
+            if candidate.exists():
+                return candidate
+    return record_path
+
+
+def _read_court_text(dist: Distribution, ep_module: str, ep_attr: str) -> str:
+    path = _locate_court_file(dist, ep_module, ep_attr)
     try:
-        return Path(dist.locate_file(relpath)).read_text()
+        return path.read_text()
     except OSError as exc:
         raise CourtLoaderError(
             f"{dist.name}: cannot read court document at {ep_module}:{ep_attr}: {exc}"
