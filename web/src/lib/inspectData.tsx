@@ -350,10 +350,26 @@ export function findCrossSeriesCandidate(detail: JobDetail): Record<string, unkn
   return null
 }
 
+/** A candidate's `evidence.reasoning` string, if present; otherwise falls
+ * back to `evidence.evidence_quotes` (the rebuilt LLM experts' opaque-ref
+ * engine carries verbatim quotes instead of a prose reasoning string) —
+ * joined with newlines. Old verdicts/plugins that still carry `reasoning`
+ * keep working unchanged. */
+function candidateReasoning(candidate: Candidate): string | undefined {
+  const reasoning = candidate.evidence?.reasoning
+  if (typeof reasoning === 'string' && reasoning.length > 0) return reasoning
+  const quotes = candidate.evidence?.evidence_quotes
+  if (Array.isArray(quotes)) {
+    const strings = quotes.filter((q): q is string => typeof q === 'string' && q.length > 0)
+    if (strings.length > 0) return strings.join('\n')
+  }
+  return undefined
+}
+
 export function pluginReasoning(candidates: unknown): string | null {
   if (!Array.isArray(candidates)) return null
   const reasons = candidates
-    .map((c) => (isCandidate(c) ? c.evidence?.reasoning : undefined))
+    .map((c) => (isCandidate(c) ? candidateReasoning(c) : undefined))
     .filter((r): r is string => typeof r === 'string' && r.length > 0)
   return reasons.length > 0 ? [...new Set(reasons)].join(' / ') : null
 }

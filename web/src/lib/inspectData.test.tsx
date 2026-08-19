@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { AlternateCandidate } from './inspectData'
-import { defaultExplanation, defaultPreviewEpisodeId, EXPLAINERS, leadingEpisodeId, NO_PROPOSAL_EXPLANATION } from './inspectData'
+import type { AlternateCandidate, Candidate } from './inspectData'
+import { defaultExplanation, defaultPreviewEpisodeId, EXPLAINERS, leadingEpisodeId, NO_PROPOSAL_EXPLANATION, pluginReasoning } from './inspectData'
 import { jobDetailFixture, jobDetailHumanIdentFixture } from '../components/testFixtures'
 
 const altCandidate: AlternateCandidate = { episodeIds: [200], season: 5, episodes: [2], confidence: 0.468 }
@@ -90,5 +90,40 @@ describe('defaultExplanation (item 2: Proposed Action banner second line default
   it('falls back to the "nothing proposed" copy when there is no proposal', () => {
     const job = { ...jobDetailFixture, verdict: { ...jobDetailFixture.verdict!, proposed_action: null } }
     expect(defaultExplanation(job)).toBe(NO_PROPOSAL_EXPLANATION)
+  })
+})
+
+describe('pluginReasoning (evidence_quotes fallback for the rebuilt LLM experts)', () => {
+  const candidate = (evidence: Record<string, unknown>): Candidate => ({
+    confidence: 0.9,
+    ident: { series: 'claimed', season: 1, episodes: [5] },
+    numbering: 'tvdb',
+    evidence,
+  })
+
+  it('uses evidence.reasoning when present (old plugins/verdicts)', () => {
+    expect(pluginReasoning([candidate({ reasoning: 'matches the cold open' })])).toBe(
+      'matches the cold open',
+    )
+  })
+
+  it('falls back to evidence_quotes joined with newlines when reasoning is absent', () => {
+    expect(
+      pluginReasoning([candidate({ evidence_quotes: ['hello there', 'general kenobi'] })]),
+    ).toBe('hello there\ngeneral kenobi')
+  })
+
+  it('prefers reasoning over evidence_quotes when both are present', () => {
+    expect(
+      pluginReasoning([candidate({ reasoning: 'prose wins', evidence_quotes: ['quote'] })]),
+    ).toBe('prose wins')
+  })
+
+  it('returns null when neither reasoning nor evidence_quotes is present', () => {
+    expect(pluginReasoning([candidate({ derived: true })])).toBeNull()
+  })
+
+  it('returns null for an empty evidence_quotes array', () => {
+    expect(pluginReasoning([candidate({ evidence_quotes: [] })])).toBeNull()
   })
 })

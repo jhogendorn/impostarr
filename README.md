@@ -213,7 +213,13 @@ candidate as evidence (`refsub_language`).
 ### subs-llm
 
 Sends the file's embedded subtitle text to an OpenAI-compatible chat
-endpoint and asks it which episode the cues belong to.
+endpoint and asks it which episode the cues belong to. The model picks from
+a whole-series episode list (titles + synopses) and answers with opaque
+refs that map back to episode ids locally — it is never trusted with
+season/episode numbers, which are requested only as a recorded cross-check.
+Evidence carries the model's verbatim supporting quotes
+(`evidence_quotes`), any numbering disagreement, and provider/model
+provenance from the response body.
 
 | Option | Default | Meaning |
 |---|---|---|

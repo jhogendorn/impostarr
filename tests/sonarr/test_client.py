@@ -5,7 +5,7 @@ import httpx
 import pytest
 import respx
 
-from impostarr.sonarr import SonarrClient, SonarrError
+from impostarr.sonarr import Episode, SonarrClient, SonarrError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BASE_URL = "http://sonarr.test:8989"
@@ -246,6 +246,32 @@ async def test_episodes_happy_path():
     # when it doesn't (episodes.json's later entries omit the field).
     assert episodes[0].tvdb_id == 378653
     assert episodes[1].tvdb_id is None
+    # overview (synopsis): parsed when Sonarr's episode resource carries
+    # one, None when it doesn't -- see fixtures/episodes.json.
+    assert episodes[0].overview == "A synopsis of the episode."
+    assert episodes[1].overview is None
+
+
+def _raw_episode(**overrides):
+    raw = {
+        "id": 688,
+        "seasonNumber": 5,
+        "episodeNumber": 17,
+        "episodeFileId": 1,
+        "hasFile": True,
+    }
+    raw.update(overrides)
+    return raw
+
+
+def test_episode_model_validate_overview_present():
+    episode = Episode.model_validate(_raw_episode(overview="Football dialogue."))
+    assert episode.overview == "Football dialogue."
+
+
+def test_episode_model_validate_overview_absent_is_none():
+    episode = Episode.model_validate(_raw_episode())
+    assert episode.overview is None
 
 
 @respx.mock

@@ -58,10 +58,27 @@ is shared plugin-facing infrastructure, same category as
 degenerate case for config back-compat; an explicit `providers` list takes
 precedence when set (`SubsLlmConfig.resolved_providers()`). Malformed-JSON
 retry (reminder message, appending the model's own invalid reply first so
-small models can see what they just said) is `LlmClient`'s job now; this
-module only supplies the episode-JSON shape validator
-(`episode_json_valid`) so a syntactically-valid-but-wrong-shape reply (e.g.
-`episodes` not a list) still triggers the retry instead of failing outright.
+small models can see what they just said) is `LlmClient`'s job; the
+episode-JSON shape validator now lives inside `impostarr.llm.identify_episode`
+itself (`_identification_json_valid`), so a syntactically-valid-but-wrong-
+shape reply still triggers the retry instead of failing outright.
+
+Identification itself is delegated to `impostarr.llm.identify_episode` (the
+whole-series opaque-ref roster + strict schema + ref-authoritative
+resolution engine shared with `transcript-llm`): this module's job is only
+to build a `Roster` from `ctx.episodes` and feed it subtitle cue text.
+Candidate assembly — season-filtering (`impostarr.llm.same_season`), the
+usable/abstain-reason decision (`impostarr.llm.filter_usable_candidates`),
+and mapping the returned `IdentifiedCandidate`s onto this plugin's
+`Candidate` contract including the derived claimed-dispute candidate
+(`impostarr.llm.build_identified_candidates`) — is also shared with
+`transcript-llm` rather than duplicated here; see those functions'
+docstrings for the season-drop and derived-dispute rationale in full. An
+empty usable-candidate list (with or without `none_of_these`, including
+one emptied entirely by the cross-season drop) has no asserted alternative
+for a derived dispute to anchor its confidence on — inventing one would
+itself be fabrication — so it maps to `status="abstain"` instead, alongside
+this plugin's other abstain reasons.
 
 This package is a standalone, installable plugin — it depends on
 `impostarr` (for the `IdentifierPlugin` contract, `parse_srt`, and the
@@ -74,7 +91,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field
@@ -84,8 +100,10 @@ from impostarr.llm import (
     LlmContentError,
     LlmProvider,
     LlmUnavailable,
-    build_episode_candidates,
-    episode_json_valid,
+    build_episode_roster,
+    build_identified_candidates,
+    filter_usable_candidates,
+    identify_episode,
 )
 from impostarr.plugins.base import (
     AssetBundle,
@@ -100,12 +118,6 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 _MAX_ATTEMPTS = 2
-
-
-class _LlmError(RuntimeError):
-    """Raised for any LLM-call failure (provider-unavailable fallthrough
-    exhausted, or a content failure); caught once in `identify` and mapped
-    to a PluginResult(status="error")."""
 
 
 class SubsLlmConfig(BaseModel):
@@ -132,45 +144,6 @@ def _first_srt(sub_paths: list[str]) -> str | None:
     return None
 
 
-def _clamp01(value: float) -> float:
-    return max(0.0, min(1.0, value))
-
-
-def _build_prompt(ctx: SeriesContext, claimed: ClaimedIdent, cues: list[str]) -> str:
-    series_title = ctx.series.get("title", "the series")
-    season_episodes = sorted(
-        (ep for ep in ctx.episodes if ep.get("season_number") == claimed.season),
-        key=lambda ep: ep["episode_number"],
-    )
-    has_titles = any(ep.get("title") for ep in season_episodes)
-
-    if has_titles:
-        lines = []
-        for ep in season_episodes:
-            line = f"- Episode {ep['episode_number']}: {ep.get('title')}"
-            overview = ep.get("overview")
-            if overview:
-                line += f" — {overview}"
-            lines.append(line)
-        episode_list = "\n".join(lines)
-        titles_note = ""
-    else:
-        episode_list = "\n".join(f"- Episode {ep['episode_number']}" for ep in season_episodes)
-        titles_note = "\n(Episode titles are unavailable; only episode numbers are listed.)"
-
-    cue_text = "\n".join(cues)
-
-    return (
-        f'You are identifying which episode of the TV series "{series_title}" a video file '
-        "contains, based on its subtitles.\n\n"
-        f"Season {claimed.season} episodes:{titles_note}\n{episode_list}\n\n"
-        f"Subtitle excerpt ({len(cues)} cues):\n{cue_text}\n\n"
-        "Which episode (season, episode number(s)) is this? Reply with JSON only, in exactly "
-        'this form: {"season": <int>, "episodes": [<int>, ...], "confidence": <0..1>, '
-        '"reasoning": <string>}.'
-    )
-
-
 class SubsLlmPlugin(IdentifierPlugin):
     name = "subs-llm"
     version = "1.0.0"
@@ -189,15 +162,6 @@ class SubsLlmPlugin(IdentifierPlugin):
         lifecycle."""
         await self._llm.aclose()
 
-    async def _call_llm(self, prompt: str) -> tuple[dict[str, Any], str]:
-        messages: list[dict[str, str]] = [{"role": "user", "content": prompt}]
-        try:
-            return await self._llm.chat_json(
-                messages, validate=episode_json_valid, max_attempts=_MAX_ATTEMPTS
-            )
-        except (LlmUnavailable, LlmContentError) as exc:
-            raise _LlmError(str(exc)) from exc
-
     async def identify(
         self, claimed: ClaimedIdent, assets: AssetBundle, ctx: SeriesContext
     ) -> PluginResult:
@@ -213,43 +177,43 @@ class SubsLlmPlugin(IdentifierPlugin):
 
         srt_text = Path(srt_path).read_text(encoding="utf-8", errors="replace")
         cues = parse_srt(srt_text)[: self.config.max_cues]
-        prompt = _build_prompt(ctx, claimed, cues)
+        cue_text = "\n".join(cues)
+        series_title = ctx.series.get("title", "the series")
 
         try:
-            data, provider_name = await self._call_llm(prompt)
-            llm_season = int(data["season"])
-            llm_episodes = [int(e) for e in data["episodes"]]
-            llm_confidence = _clamp01(float(data.get("confidence", 0.0)))
-            reasoning = str(data.get("reasoning", ""))
-            provider_model = next(
-                (p.model for p in self._llm.providers if p.name == provider_name), self.config.model
+            # `build_episode_roster` fails loudly (KeyError) on a malformed
+            # Sonarr episode dict -- kept inside this try so identify()'s
+            # never-raises contract holds even then.
+            roster = build_episode_roster(ctx.episodes)
+            result = await identify_episode(
+                self._llm, roster, series_title, cue_text, max_attempts=_MAX_ATTEMPTS
             )
-
-            candidates = build_episode_candidates(
-                llm_season,
-                llm_episodes,
-                llm_confidence,
-                claimed.season,
-                claimed.episodes,
-                {
-                    "reasoning": reasoning,
-                    "cue_count": len(cues),
-                    "model": provider_model,
-                    "provider": provider_name,
-                },
-            )
-        except _LlmError as exc:
+        except (LlmUnavailable, LlmContentError) as exc:
             logger.warning("subs-llm call failed: %s", exc)
             return PluginResult(status="error", reason=str(exc))
-        except (KeyError, TypeError, ValueError) as exc:
-            logger.exception("subs-llm returned an unusable response")
-            return PluginResult(status="error", reason=f"malformed LLM response: {exc}")
         except Exception as exc:
             # Belt-and-braces, matching whisper-subs: an identifier plugin
             # must never raise out of identify(), so any exception missed by
-            # the specific handlers above (e.g. a pydantic ValidationError
-            # from an empty `episodes` list) still maps to status="error".
+            # the specific handler above still maps to status="error".
             logger.exception("subs-llm identify failed")
             return PluginResult(status="error", reason=f"subs-llm failed: {exc}")
+
+        usable, abstain_reason = filter_usable_candidates(result, roster)
+        if abstain_reason is not None:
+            # No decision was rendered when the response is completely
+            # empty (or every candidate was unusable): a derived dispute
+            # needs a real asserted alternative to anchor its confidence on
+            # (docs/scoring.md "Evidence integrity"), and there isn't one
+            # here -- an arbitrary constant would itself be fabrication, so
+            # this abstains instead of guessing at a confidence.
+            return PluginResult(status="abstain", reason=abstain_reason)
+
+        try:
+            candidates = build_identified_candidates(
+                result, usable, roster, claimed, {"cue_count": len(cues)}
+            )
+        except Exception as exc:
+            logger.exception("subs-llm returned an unusable response")
+            return PluginResult(status="error", reason=f"malformed LLM response: {exc}")
 
         return PluginResult(status="ok", candidates=candidates)

@@ -113,6 +113,34 @@ read is the one Bazarr integration worth building.
 - See `docs/llm-identification.md` for what these models can and cannot be
   asked to do reliably.
 
+Live verification of the rebuilt identification engine (2026-08-19, real
+job-24 transcript + full 405-episode American Dad roster):
+
+- **OpenAI (`gpt-4o-mini`) accepts `json_schema` + `strict: true`** and the
+  engine works end-to-end: correct episode identified at 0.90 with honest
+  ranked alternates (0.60/0.30), quotes verbatim from the transcript, model
+  echoed in the response body (`gpt-4o-mini-2024-07-18`).
+- **Anthropic's OpenAI-compat endpoint (`/v1/chat/completions`, Bearer auth)
+  also accepts `json_schema` + `strict: true`** (200, valid JSON, model
+  echoed in body). No `json_object` fallback was needed for either deployed
+  provider.
+- **Model aliases rot, and failover hides the rot.** The deployed failover
+  model `claude-3-5-haiku-latest` is retired — every call 404s
+  (`not_found_error: model`), meaning production failover had been silently
+  broken: the primary always answered, so the dead failover was never
+  exercised until probed deliberately. Operator action: point the kit config
+  at a current model (verified working: `claude-haiku-4-5-20251001`).
+  Broader lesson: a failover provider is only real if something exercises it.
+- **Models may decline the numbering cross-check**: `gpt-4o-mini` returned
+  `null` season/episode even for single-ref candidates despite declaring
+  fields being required-but-nullable. The engine now carries the roster's own
+  numbering on single-ref candidates regardless, and the prompt explicitly
+  asks for integers on single-ref candidates; expect the cross-check signal
+  to be intermittent anyway.
+- **ASR disclaimer does not pollute quotes** (`gpt-4o-mini`): with the
+  transcript-llm framing (disclaimer prepended to the user message), all
+  returned quotes came from the transcript body.
+
 ## Container / runtime
 
 - `faster-whisper` (CTranslate2) supports CPU and CUDA only — there is no

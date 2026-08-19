@@ -14,33 +14,13 @@ Intel/AMD iGPU transcription). "Ready out of the box, no assembly."
 
 ## 1. LLM prompt + schema redesign
 
-**Implementation vehicle: the expert rebuild in
-`docs/specs/2026-08-19-court-design.md`, which names this item normative.**
-
-The current prompts are the biggest known source of wrong verdicts. Settled
-by live experiment (see `docs/llm-identification.md`):
-
-- Include the episode list **with synopses** — this is load-bearing, not
-  padding. Identification must be *matching*, not *recall*.
-- Answers come back as **opaque refs** (`[e688]`) mapped locally to episode
-  ids. Never ask for database ids (hallucinated) and never trust a returned
-  season/episode number as the answer.
-- Also request `season`/`episode`/`numbering_convention` as a **cross-check**:
-  ref-vs-number disagreement is a confusion signal worth recording in
-  evidence and penalising, never overriding the ref.
-- Drop the season scoping (currently leaks the claimed season and makes
-  cross-season misplacement undetectable).
-- Ranked multi-candidate output, empty list and "none of these" allowed.
-- `response_format: json_schema` with `strict` where supported (refs came
-  back as `"[e688]"` with brackets under json_object).
-- Confidence rubric with explicit anchors; generic/formulaic dialogue must
-  score low across all candidates rather than forcing a pick.
-- `evidence_quotes: [string]` as a structured field — prose instruction to
-  quote produced paraphrase instead. Feeds the inspect panel's reasoning
-  tooltip so a human can audit what actually matched.
-- Provenance: record the model from the **response body** (not inferred from
-  config, which is wrong under failover) plus an `attempts` list of providers
-  tried and why they fell through.
+**Done** (feat/expert-rebuild): every decision below shipped in
+`impostarr.llm` (`identify.py`) and the rebuilt `subs-llm`/`transcript-llm`
+experts, and was verified live (`docs/integrations.md` § LLM providers —
+OpenAI and Anthropic-compat both accept strict `json_schema`; the engine
+identified a real quarantined-season episode correctly at 0.90). The
+decisions' rationale lives in `docs/llm-identification.md`; the remaining
+validation step is the American Dad S05 benchmark re-run (item 10.2).
 
 ## 2. Plugin instances, provider groups, tiered execution
 

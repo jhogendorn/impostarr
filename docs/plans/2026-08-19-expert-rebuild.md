@@ -41,7 +41,7 @@ map for local resolution. Behaviours (each a test):
 - Refs are returned bracket-tolerant (`"[e688]"` → `e688` — observed under
   `json_object`).
 
-- [ ] Failing tests → implement → green → commit `feat(llm): episode roster with opaque refs and synopses`.
+- [x] Failing tests → implement → green → commit `feat(llm): episode roster with opaque refs and synopses`.
 
 ### Task 2: Response schema and request contract
 
@@ -73,7 +73,7 @@ live verification happens in Task 5):
 - Provenance: `model` read from the **response body**; `attempts` list
   (provider, error) accumulated across failover.
 
-- [ ] Failing tests → implement → green → commit `feat(llm): strict response schema, ref-authoritative resolution, provenance`.
+- [x] Failing tests → implement → green → commit `feat(llm): strict response schema, ref-authoritative resolution, provenance`.
 
 ### Task 3: Rebuild `subs-llm` on the new helpers
 
@@ -90,7 +90,7 @@ Behaviours:
 - `identify()` still never raises; abstain/error taxonomy unchanged.
 - Evidence carries `evidence_quotes`, `numbering_disagreement`, provenance.
 
-- [ ] Failing tests → implement → green → commit `feat(subs-llm): opaque-ref identification`.
+- [x] Failing tests → implement → green → commit `feat(subs-llm): opaque-ref identification`.
 
 ### Task 4: Rebuild `transcript-llm` identically
 
@@ -101,16 +101,16 @@ Behaviours:
 Same behaviours as Task 3 over transcript input. Shared logic stays in
 `impostarr/llm.py` — if Task 3 left anything copy-pasted, hoist it now.
 
-- [ ] Failing tests → implement → green → commit `feat(transcript-llm): opaque-ref identification`.
+- [x] Failing tests → implement → green → commit `feat(transcript-llm): opaque-ref identification`.
 
 ### Task 5: Live verification against real providers
 
 Per repo rule: external-service behaviour is verified live, not from mocks.
 Operator-run (needs API keys); record findings in `docs/integrations.md`.
 
-- [ ] Verify `json_schema` + `strict` acceptance per configured provider (OpenAI, Ollama/LocalAI); record which fall back to `json_object`.
-- [ ] Run one real transcript through `subs-llm` and `transcript-llm`; confirm refs resolve, quotes are verbatim, provenance model matches the response body.
-- [ ] Commit doc updates: `docs: record live json_schema/provider behaviour`.
+- [x] Verify `json_schema` + `strict` acceptance per configured provider — live: OpenAI and Anthropic-compat both accept strict; no fallback needed (Ollama not deployed). See docs/integrations.md.
+- [x] Run one real transcript through the engine (job 24); refs resolve, quotes verbatim, provenance model from body. Found + fixed: null-numbering muting; found: retired failover model alias (operator config).
+- [x] Commit doc updates: `docs: record live json_schema/provider behaviour`.
 
 ### Task 6: `whisper-subs` contract conformance
 
@@ -124,7 +124,7 @@ refsub source/language). The abstain-on-missing-claimed-refsub behaviour
 (commit `a194f17`) must be preserved by an explicit regression test if one
 does not already exist.
 
-- [ ] Failing/regression tests → implement → green → commit `feat(whisper-subs): contract-complete evidence`.
+- [x] Failing/regression tests → implement → green → commit `feat(whisper-subs): contract-complete evidence`.
 
 ### Task 7: American Dad S05 acceptance benchmark
 

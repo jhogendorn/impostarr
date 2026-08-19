@@ -32,6 +32,26 @@ Two signals are blended 50/50:
     dampens a false-positive driven by one long shared phrase.
   `ratio = 0.5 * full_ratio + 0.5 * hit_rate`.
 
+Evidence schema (one candidate per compared episode, so every field below is
+already "per-compared-episode"): `source` names the evidence family
+(`"subtitle-similarity"`), parity with the rebuilt LLM experts' `evidence
+["source"] == "llm"` -- a human (or a future correlation-discounting judge,
+`docs/BACKLOG.md` item 3) can tell which technique produced a candidate
+without inspecting the plugin name. `match_ratio` is the blended score used
+as `confidence`'s input; `full_ratio` and `hit_rate` are its two components,
+exposed separately (not just folded into the blend) so a low score's cause
+is auditable -- "no overall content overlap" (`full_ratio` low) reads
+differently from "one long shared phrase carried the blend but few
+individual lines corroborated" (`hit_rate` low). `compared_lines` is the
+reference-line count both signals were computed over. `refsub_path`/
+`refsub_language` name the actual reference subtitle compared -- which
+episode, language, and file -- not just its score. `thin_refsub_discount`
+is the factor described next. None of these are `evidence_quotes`: whisper-
+subs' evidence is a numeric comparison, not a text excerpt, and reusing that
+LLM-plugin field name for a different concept would mislead the inspect
+panel's reasoning tooltip (which specifically falls back to
+`evidence_quotes` when no `evidence.reasoning` string is present).
+
 Thin-reference discount: a reference SRT with very few compared lines can
 spuriously score high (e.g. a 2-line SRT that happens to match well isn't
 strong evidence). `WhisperSubsConfig.min_compared` (default 10) sets the
@@ -152,17 +172,22 @@ def _normalize(text: str) -> str:
     return text
 
 
-def _match_ratio(transcript_segments: list[dict[str, Any]], srt_lines: list[str]) -> tuple[float, int]:
+def _match_ratio(
+    transcript_segments: list[dict[str, Any]], srt_lines: list[str]
+) -> tuple[float, int, float, float]:
     """Compare transcript segments against reference SRT lines. Returns
-    (ratio in 0..1, number of compared reference lines). Formula documented
-    in the module docstring."""
+    (ratio in 0..1, number of compared reference lines, full_ratio, hit_rate)
+    -- the last two are the blended ratio's own components, returned
+    alongside it (not just folded away) so callers can put the full-text vs
+    per-line signals in evidence separately. Formula documented in the
+    module docstring."""
     transcript_lines = [_normalize(seg.get("text", "")) for seg in transcript_segments]
     transcript_lines = [line for line in transcript_lines if line]
     norm_srt = [_normalize(line) for line in srt_lines]
     norm_srt = [line for line in norm_srt if line]
 
     if not transcript_lines or not norm_srt:
-        return 0.0, len(norm_srt)
+        return 0.0, len(norm_srt), 0.0, 0.0
 
     full_ratio = fuzz.token_set_ratio(" ".join(transcript_lines), " ".join(norm_srt)) / 100.0
 
@@ -173,7 +198,7 @@ def _match_ratio(transcript_segments: list[dict[str, Any]], srt_lines: list[str]
     )
     hit_rate = hits / len(norm_srt)
 
-    return 0.5 * full_ratio + 0.5 * hit_rate, len(norm_srt)
+    return 0.5 * full_ratio + 0.5 * hit_rate, len(norm_srt), full_ratio, hit_rate
 
 
 def _series_ext_ids(series: dict[str, Any]) -> dict[str, Any]:
@@ -240,7 +265,7 @@ class WhisperSubsPlugin(IdentifierPlugin):
                 ep_num = ep["episode_number"]
                 srt_text = Path(srt_path).read_text(encoding="utf-8", errors="replace")
                 srt_lines = parse_srt(srt_text)
-                ratio, compared = _match_ratio(segments, srt_lines)
+                ratio, compared, full_ratio, hit_rate = _match_ratio(segments, srt_lines)
                 discount = min(1.0, compared / self.config.min_compared)
                 discounted_ratio = ratio * discount
                 if ep_num in claimed.episodes:
@@ -253,7 +278,10 @@ class WhisperSubsPlugin(IdentifierPlugin):
                         ),
                         numbering="tvdb",
                         evidence={
+                            "source": "subtitle-similarity",
                             "match_ratio": ratio,
+                            "full_ratio": full_ratio,
+                            "hit_rate": hit_rate,
                             "compared_lines": compared,
                             "refsub_path": str(srt_path),
                             "refsub_language": _refsub_language(str(srt_path)),

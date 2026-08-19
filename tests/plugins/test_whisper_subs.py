@@ -291,6 +291,67 @@ async def test_claimed_without_subs_but_others_compared_abstains(tmp_path):
     assert result.candidates == []
 
 
+async def test_evidence_records_full_ratio_and_hit_rate_components(tmp_path):
+    """`match_ratio` is the blended 50/50 score (module docstring); the two
+    components that produce it -- full-text overlap and per-line hit rate --
+    are computed internally by `_match_ratio` but previously discarded
+    before reaching evidence. A human auditing a low score couldn't tell
+    "no overall content overlap" from "one long shared phrase but few
+    individually corroborated lines" without them."""
+    srt_path = tmp_path / "S01E01.srt"
+    write_srt(
+        srt_path,
+        [
+            "the crew boards the ship at dawn",
+            "the captain gives the final order",
+            "engines ignite and they depart quietly",
+        ],
+    )
+    transcript = make_transcript(
+        [
+            "the crew boards the ship at dawn",
+            "the captain gives the final order",
+            "engines ignite and they depart quietly",
+        ]
+    )
+    episodes = [make_episode(1, 1)]
+    refsubs = StubRefSubs({(1, 1): srt_path})
+    ctx = make_ctx(make_series(), episodes, refsubs)
+    claimed = make_claimed(season=1, episodes=[1])
+    assets = AssetBundle(transcript=transcript)
+
+    plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=3, min_compared=3))
+    result = await plugin.identify(claimed, assets, ctx)
+
+    assert result.status == "ok"
+    evidence = result.candidates[0].evidence
+    assert isinstance(evidence["full_ratio"], float)
+    assert isinstance(evidence["hit_rate"], float)
+    assert 0.0 <= evidence["full_ratio"] <= 1.0
+    assert 0.0 <= evidence["hit_rate"] <= 1.0
+    # match_ratio is exactly the documented 50/50 blend of the two.
+    assert evidence["match_ratio"] == 0.5 * evidence["full_ratio"] + 0.5 * evidence["hit_rate"]
+
+
+async def test_evidence_records_source_family(tmp_path):
+    """`source` names the evidence family, parity with the rebuilt LLM
+    experts' `evidence["source"] == "llm"` -- lets a human (or a future
+    correlation-discounting judge, docs/BACKLOG.md item 3) tell which
+    technique produced a candidate without inspecting the plugin name."""
+    srt_path = tmp_path / "S01E01.srt"
+    write_srt(srt_path, ["a", "b", "c"])
+    refsubs = StubRefSubs({(1, 1): srt_path})
+    ctx = make_ctx(make_series(), [make_episode(1, 1)], refsubs)
+    claimed = make_claimed(season=1, episodes=[1])
+    assets = AssetBundle(transcript=make_transcript(["a", "b", "c"]))
+
+    plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=3))
+    result = await plugin.identify(claimed, assets, ctx)
+
+    assert result.status == "ok"
+    assert result.candidates[0].evidence["source"] == "subtitle-similarity"
+
+
 async def test_claimed_refsub_present_but_scores_zero_stays_ok(tmp_path, monkeypatch):
     """Claimed episode's refsub IS available (measured), but comparison
     legitimately yields 0.0 (garbage/unmatchable reference content) -- this
@@ -309,7 +370,9 @@ async def test_claimed_refsub_present_but_scores_zero_stays_ok(tmp_path, monkeyp
     claimed = make_claimed(season=1, episodes=[17])
     assets = AssetBundle(transcript=transcript)
 
-    monkeypatch.setattr(whisper_subs, "_match_ratio", lambda segments, srt_lines: (0.0, len(srt_lines)))
+    monkeypatch.setattr(
+        whisper_subs, "_match_ratio", lambda segments, srt_lines: (0.0, len(srt_lines), 0.0, 0.0)
+    )
 
     plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=1, min_compared=1))
     result = await plugin.identify(claimed, assets, ctx)

@@ -9,7 +9,8 @@
     "sceneAbsoluteEpisodeNumber": null,
     "episodeFileId": 9001,
     "hasFile": true,
-    "tvdbId": 378653
+    "tvdbId": 378653,
+    "overview": "A synopsis of the episode."
   },
   {
     "id": 556,
