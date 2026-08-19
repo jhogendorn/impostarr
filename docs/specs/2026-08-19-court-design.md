@@ -42,7 +42,12 @@ Rules:
   switch and is forbidden — those are two judges). Config MAY reference
   another plugin by name (e.g. `tier`'s `fuse_with: logodds`): that is
   composition, the same relationship `hears:` expresses, not an embedded
-  alternative algorithm.
+  alternative algorithm. Composition is realized through a `JudgeContext`
+  passed to `weigh(children, config, ctx)`: `ctx.resolve_judge(name)`
+  returns the referenced judge instance, and `ctx.handle_for(report)` wraps
+  an already-evaluated report as a `ChildHandle` so one judge can convene
+  another over reports it has heard. The executor constructs the context;
+  judges never touch the registry directly.
 - **Plugin metadata is class attributes** on the contract base classes:
   `JudgePlugin.pure: ClassVar[bool]` and
   `JudgePlugin.order_sensitive: ClassVar[bool]` (plus name/version as
