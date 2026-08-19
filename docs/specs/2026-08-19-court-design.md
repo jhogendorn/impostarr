@@ -43,11 +43,15 @@ Rules:
   another plugin by name (e.g. `tier`'s `fuse_with: logodds`): that is
   composition, the same relationship `hears:` expresses, not an embedded
   alternative algorithm.
-- **Plugin metadata is class attributes** on the base classes in
-  `impostarr/plugins/base.py`: `JudgePlugin.pure: ClassVar[bool]` and
+- **Plugin metadata is class attributes** on the contract base classes:
+  `JudgePlugin.pure: ClassVar[bool]` and
   `JudgePlugin.order_sensitive: ClassVar[bool]` (plus name/version as
   today). Not entry-point extras, not manifest fields — one place,
-  importable, type-checked.
+  importable, type-checked. The judge contract lives in
+  `impostarr/plugins/judge.py` (a sibling of `base.py`, which keeps the
+  expert contract): `base.py` is imported by `normalize.py`, which
+  `dag/report.py` depends on, so the judge contract — which needs
+  `NodeReport` — must sit outside that chain to avoid an import cycle.
 - Transcriber backends (`impostarr.transcribers`) are unchanged: extraction
   infrastructure, not court nodes.
 - "DAG" remains the correct term for the structure in architecture docs;
