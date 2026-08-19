@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from impostarr.dag.report import CandidateScore, NodeReport, NodeStats
+from impostarr.dag import CandidateScore, NodeReport, NodeStats
 from impostarr.normalize import InSeriesCandidate, JunkCandidate
 
 
@@ -92,6 +92,12 @@ def test_confidence_above_one_is_invalid():
 def test_confidence_below_zero_is_invalid():
     with pytest.raises(ValidationError):
         CandidateScore(key=JunkCandidate(), confidence=-0.1, evidence={})
+
+
+@pytest.mark.parametrize("confidence", [0.0, 1.0])
+def test_confidence_inclusive_endpoints_are_valid(confidence):
+    score = CandidateScore(key=JunkCandidate(), confidence=confidence, evidence={})
+    assert score.confidence == confidence
 
 
 def test_skipped_report_rejects_children():

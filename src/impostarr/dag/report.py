@@ -21,6 +21,11 @@ ever constructs a `NodeReport` with `status="skipped"` itself; only the
 executor does, when persisting the tree of unevaluated handles. Because a
 `skipped` node was never evaluated, it cannot have children either — there
 is no run to have consumed them.
+
+Unlike `PluginResult`, `reason` stays optional even for `abstain`/`error`:
+`NodeReport` also covers judges, whose abstain can be self-explanatory from
+their children's reports, though the executor still records reasons where
+it has them.
 """
 
 from __future__ import annotations
@@ -52,7 +57,7 @@ class NodeStats(BaseModel):
 
 class NodeReport(BaseModel):
     node_path: str
-    label: str | None
+    label: str | None = None
     plugin: str
     kind: Literal["expert", "judge"]
     status: NodeStatus
