@@ -8,3 +8,13 @@ import { afterEach } from 'vitest'
 afterEach(() => {
   cleanup()
 })
+
+// jsdom has no ResizeObserver; components that measure layout (e.g.
+// RulingTreeSection's edge layer) need a no-op stand-in so they can mount.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+}

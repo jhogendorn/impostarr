@@ -1,4 +1,5 @@
 import { Gavel, Search } from 'lucide-react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { CandidateScore, EpisodeLabel, JobDetail, NodeReportNode, NormalizedCandidate } from '../api/types'
 import { formatScore, scoreBandClass } from '../lib/format'
@@ -12,6 +13,7 @@ import {
   isClaimedKey,
   RULING_GRID_COLUMNS,
   sourceChip,
+  type FlatNode,
 } from '../lib/rulingTree'
 import EpisodeRef from './EpisodeRef'
 
@@ -114,7 +116,17 @@ function CandidateRow({ score, nodeKind, detail }: { score: CandidateScore; node
   )
 }
 
-function NodeBand({ node, depth, detail }: { node: NodeReportNode; depth: number; detail: JobDetail }) {
+function NodeBand({
+  node,
+  depth,
+  detail,
+  registerBox,
+}: {
+  node: NodeReportNode
+  depth: number
+  detail: JobDetail
+  registerBox: (path: string, el: HTMLElement | null) => void
+}) {
   const Icon = node.kind === 'judge' ? Gavel : Search
   const displayName = node.label ?? node.plugin
   const modelInfo = formatModel(node.stats.provider, node.stats.model)
@@ -126,7 +138,8 @@ function NodeBand({ node, depth, detail }: { node: NodeReportNode; depth: number
     >
       <div style={{ gridColumn: 1, paddingLeft: 16 + depth * 40 }} className="flex items-center">
         <span
-          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 text-[13px] ${STATUS_BOX[node.status]}`}
+          ref={(el) => registerBox(node.node_path, el)}
+          className={`relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 text-[13px] ${STATUS_BOX[node.status]}`}
         >
           <Icon size={15} className={STATUS_ICON[node.status]} />
           {displayName}
@@ -163,6 +176,39 @@ function NodeBand({ node, depth, detail }: { node: NodeReportNode; depth: number
   )
 }
 
+interface Edge {
+  d: string
+  points: string
+}
+
+/** Geometry for one non-root node's edge, anchored on its parent's and its
+ * own node-box rects (relative to `container`'s rect). Trunk drops from the
+ * parent box's bottom-left (+18px) to the child box's vertical centre, then
+ * runs horizontally to 7px short of the child box's left edge, where a
+ * right-pointing arrowhead closes the gap. All-zero rects (jsdom) yield a
+ * degenerate-but-valid edge at the origin — never NaN. */
+function computeEdges(flat: FlatNode[], boxes: Map<string, HTMLElement>, container: HTMLElement): Edge[] {
+  const containerRect = container.getBoundingClientRect()
+  const edges: Edge[] = []
+  for (const { node, parentPath } of flat) {
+    if (parentPath === null) continue
+    const parentBox = boxes.get(parentPath)
+    const childBox = boxes.get(node.node_path)
+    if (!parentBox || !childBox) continue
+    const p = parentBox.getBoundingClientRect()
+    const c = childBox.getBoundingClientRect()
+    const tx = p.left - containerRect.left + 18
+    const ty = p.bottom - containerRect.top
+    const cy = c.top - containerRect.top + c.height / 2
+    const cx = c.left - containerRect.left
+    edges.push({
+      d: `M ${tx},${ty} L ${tx},${cy} L ${cx - 7},${cy}`,
+      points: `${cx - 7},${cy - 4} ${cx},${cy} ${cx - 7},${cy + 4}`,
+    })
+  }
+  return edges
+}
+
 function Legend() {
   return (
     <div className="mb-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
@@ -185,27 +231,70 @@ function Legend() {
 
 /** Renders `detail.report_tree` as a shared-grid flowchart: one band per
  * `flattenReport` entry, node status/kind encoded on the node pill,
- * candidate rows resolved through `episode_labels`. Static render only —
- * no edges (Task 3) and no click handling (Task 4); `onSelectEpisode` is
- * accepted now so the contract is stable across those tasks. */
+ * candidate rows resolved through `episode_labels`, and a measured SVG
+ * layer drawing one edge per non-root node from its parent's node box to
+ * its own. No click handling yet (Task 4); `onSelectEpisode` is accepted
+ * now so the contract is stable across that task. */
 function RulingTreeSection({ detail, onSelectEpisode: _onSelectEpisode }: { detail: JobDetail; onSelectEpisode: (episodeId: number) => void }) {
-  if (!detail.report_tree) return null
   const reportTree = detail.report_tree
+
+  const containerRef = useRef<HTMLDivElement>(null)
+  const boxRefs = useRef<Map<string, HTMLElement>>(new Map())
+  const [edges, setEdges] = useState<Edge[]>([])
+  const [svgSize, setSvgSize] = useState({ width: 0, height: 0 })
+
+  const registerBox = (path: string, el: HTMLElement | null) => {
+    if (el) boxRefs.current.set(path, el)
+    else boxRefs.current.delete(path)
+  }
+
+  useLayoutEffect(() => {
+    const container = containerRef.current
+    if (!container || !reportTree) return
+    const recompute = () => {
+      const rect = container.getBoundingClientRect()
+      setSvgSize({ width: rect.width, height: rect.height })
+      setEdges(computeEdges(flattenReport(reportTree), boxRefs.current, container))
+    }
+    recompute()
+    const observer = new ResizeObserver(recompute)
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [reportTree])
+
+  if (!reportTree) return null
   const flat = flattenReport(reportTree)
+
   return (
     <section className="glow-panel rounded-lg p-4">
       <h3 className="mb-2 font-medium text-slate-200">Ruling</h3>
       <Legend />
-      <div className="mb-1 grid text-[11px] uppercase text-slate-500" style={{ gridTemplateColumns: RULING_GRID_COLUMNS }}>
-        {HEADER_LABELS.map((label) => (
-          <span key={label} className={['conf', 'time', 'tokens', 'cost'].includes(label) ? 'text-right' : undefined}>
-            {label}
-          </span>
+      <div ref={containerRef} className="relative">
+        <svg
+          data-testid="ruling-tree-edges"
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 top-0 z-0"
+          width={svgSize.width}
+          height={svgSize.height}
+        >
+          {edges.map((edge, i) => (
+            <g key={i}>
+              <path d={edge.d} stroke="#7ea2f5" strokeWidth={1.5} fill="none" opacity={0.65} />
+              <polygon points={edge.points} fill="#7ea2f5" opacity={0.85} />
+            </g>
+          ))}
+        </svg>
+        <div className="mb-1 grid text-[11px] uppercase text-slate-500" style={{ gridTemplateColumns: RULING_GRID_COLUMNS }}>
+          {HEADER_LABELS.map((label) => (
+            <span key={label} className={['conf', 'time', 'tokens', 'cost'].includes(label) ? 'text-right' : undefined}>
+              {label}
+            </span>
+          ))}
+        </div>
+        {flat.map(({ node, depth }) => (
+          <NodeBand key={node.node_path} node={node} depth={depth} detail={detail} registerBox={registerBox} />
         ))}
       </div>
-      {flat.map(({ node, depth }) => (
-        <NodeBand key={node.node_path} node={node} depth={depth} detail={detail} />
-      ))}
     </section>
   )
 }

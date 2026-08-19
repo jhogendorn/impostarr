@@ -239,4 +239,16 @@ describe('RulingTreeSection', () => {
     const band = document.querySelector<HTMLElement>('[data-node-path="root.missing-label-expert"]')!
     expect(within(band).getByText('#999')).toBeInTheDocument()
   })
+
+  it('renders a measured SVG edge layer with one path+polygon per non-root node', () => {
+    const { container } = render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const flat = flattenReport(rootJudge)
+    const nonRootCount = flat.length - 1
+    const svg = container.querySelector('svg[data-testid="ruling-tree-edges"]')!
+    expect(svg).toBeInTheDocument()
+    expect(svg.getAttribute('aria-hidden')).toBe('true')
+    expect(svg.getAttribute('class')).toContain('pointer-events-none')
+    expect(svg.querySelectorAll('path')).toHaveLength(nonRootCount)
+    expect(svg.querySelectorAll('polygon')).toHaveLength(nonRootCount)
+  })
 })
