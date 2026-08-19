@@ -124,7 +124,7 @@ refsub source/language). The abstain-on-missing-claimed-refsub behaviour
 (commit `a194f17`) must be preserved by an explicit regression test if one
 does not already exist.
 
-- [ ] Failing/regression tests → implement → green → commit `feat(whisper-subs): contract-complete evidence`.
+- [x] Failing/regression tests → implement → green → commit `feat(whisper-subs): contract-complete evidence`.
 
 ### Task 7: American Dad S05 acceptance benchmark
 
