@@ -10,6 +10,7 @@ from impostarr.llm import (
     LlmClient,
     LlmProvider,
     build_episode_roster,
+    clamp01,
     identify_episode,
 )
 
@@ -40,6 +41,12 @@ def _client(providers: list[LlmProvider]) -> LlmClient:
     return LlmClient(providers, http=httpx.AsyncClient())
 
 
+def test_clamp01_is_public():
+    assert clamp01(-1.0) == 0.0
+    assert clamp01(2.0) == 1.0
+    assert clamp01(0.5) == 0.5
+
+
 @respx.mock
 async def test_declared_numbering_never_used_to_resolve_episode():
     # The model picks ref e688 (the correct episode) but declares a
@@ -50,7 +57,7 @@ async def test_declared_numbering_never_used_to_resolve_episode():
             {
                 "candidates": [
                     {
-                        "ref": "e688",
+                        "refs": ["e688"],
                         "confidence": 0.9,
                         "season": 1,
                         "episode": 1,
@@ -68,8 +75,8 @@ async def test_declared_numbering_never_used_to_resolve_episode():
     result = await identify_episode(client, roster, "Test Show", "some transcript text")
 
     assert len(result.candidates) == 1
-    assert result.candidates[0].episode_id == 688
-    assert result.candidates[0].episode_id != 101
+    assert result.candidates[0].episode_ids == [688]
+    assert result.candidates[0].episode_ids != [101]
 
 
 @respx.mock
@@ -81,7 +88,7 @@ async def test_numbering_disagreement_sets_flag_and_penalizes_confidence():
             {
                 "candidates": [
                     {
-                        "ref": "e688",
+                        "refs": ["e688"],
                         "confidence": 0.9,
                         "season": 5,
                         "episode": 3,
@@ -99,7 +106,8 @@ async def test_numbering_disagreement_sets_flag_and_penalizes_confidence():
     result = await identify_episode(client, roster, "Test Show", "some transcript text")
 
     candidate = result.candidates[0]
-    assert candidate.episode_id == 688
+    assert candidate.episode_ids == [688]
+    assert candidate.numbering == (5, 17)
     assert candidate.evidence["numbering_disagreement"] is True
     assert candidate.confidence == 0.9 * NUMBERING_DISAGREEMENT_PENALTY
 
@@ -113,7 +121,7 @@ async def test_matching_numbering_no_penalty_no_disagreement_flag():
             {
                 "candidates": [
                     {
-                        "ref": "e688",
+                        "refs": ["e688"],
                         "confidence": 0.9,
                         "season": 5,
                         "episode": 17,
@@ -131,8 +139,76 @@ async def test_matching_numbering_no_penalty_no_disagreement_flag():
     result = await identify_episode(client, roster, "Test Show", "some transcript text")
 
     candidate = result.candidates[0]
+    assert candidate.numbering == (5, 17)
     assert candidate.evidence["numbering_disagreement"] is False
     assert candidate.confidence == 0.9
+
+
+@respx.mock
+async def test_multi_ref_candidate_resolves_to_both_episode_ids():
+    # A file spanning two episodes (e.g. S05E20-E21): the model returns a
+    # single candidate naming both refs.
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    {
+                        "refs": ["e101", "e102"],
+                        "confidence": 0.8,
+                        "season": 1,
+                        "episode": 1,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": ["spans two episodes"],
+                    }
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    assert len(result.candidates) == 1
+    candidate = result.candidates[0]
+    assert candidate.episode_ids == [101, 102]
+    assert candidate.refs == ["e101", "e102"]
+    # The numbering cross-check doesn't apply to multi-ref candidates -- a
+    # single declared season/episode can't describe a span -- so no penalty
+    # is applied even though a season/episode was declared.
+    assert candidate.numbering is None
+    assert candidate.evidence["numbering_disagreement"] is False
+    assert candidate.confidence == 0.8
+
+
+@respx.mock
+async def test_multi_ref_candidate_with_any_unresolvable_ref_is_dropped_whole():
+    # Partial resolution would fabricate a different span than what the
+    # model actually meant -- the whole candidate is dropped instead.
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    {
+                        "refs": ["e101", "e999999"],
+                        "confidence": 0.8,
+                        "season": 1,
+                        "episode": 1,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": [],
+                    }
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    assert result.candidates == []
 
 
 @respx.mock
@@ -143,7 +219,7 @@ async def test_evidence_quotes_land_verbatim():
             {
                 "candidates": [
                     {
-                        "ref": "e688",
+                        "refs": ["e688"],
                         "confidence": 0.5,
                         "season": 5,
                         "episode": 17,
@@ -239,7 +315,7 @@ async def test_unresolvable_ref_is_dropped_not_guessed():
             {
                 "candidates": [
                     {
-                        "ref": "e999999",
+                        "refs": ["e999999"],
                         "confidence": 0.9,
                         "season": 1,
                         "episode": 1,
@@ -257,3 +333,70 @@ async def test_unresolvable_ref_is_dropped_not_guessed():
     result = await identify_episode(client, roster, "Test Show", "some transcript text")
 
     assert result.candidates == []
+
+
+@respx.mock
+async def test_non_dict_candidate_entry_is_skipped_not_raised():
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    "not a dict",
+                    {
+                        "refs": ["e688"],
+                        "confidence": 0.7,
+                        "season": 5,
+                        "episode": 17,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": [],
+                    },
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    # The malformed entry is dropped; the good one right after it survives.
+    assert len(result.candidates) == 1
+    assert result.candidates[0].episode_ids == [688]
+
+
+@respx.mock
+async def test_non_coercible_confidence_is_skipped_not_raised():
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    {
+                        "refs": ["e101"],
+                        "confidence": "very confident",
+                        "season": 1,
+                        "episode": 1,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": [],
+                    },
+                    {
+                        "refs": ["e688"],
+                        "confidence": 0.6,
+                        "season": 5,
+                        "episode": 17,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": [],
+                    },
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    # One malformed entry doesn't discard the good response.
+    assert len(result.candidates) == 1
+    assert result.candidates[0].episode_ids == [688]

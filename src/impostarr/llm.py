@@ -178,7 +178,9 @@ CONFIDENCE_RUBRIC = """Confidence rubric -- score each candidate independently a
 - 0.0-0.2: The evidence is generic, formulaic, or filler dialogue (small talk,
   stock jokes, scene transitions) that could belong to almost any episode of
   the series. Score EVERY candidate low in this case -- do not force a high
-  score onto one candidate just because it is the best of a bad set."""
+  score onto one candidate just because it is the best of a bad set.
+Scores between these bands are allowed -- interpolate rather than rounding to
+the nearest anchor."""
 
 
 class LlmAttempt(BaseModel):
@@ -193,14 +195,25 @@ class LlmAttempt(BaseModel):
 
 
 class IdentifiedCandidate(BaseModel):
-    """One resolved candidate from `identify_episode`. `episode_id` is
-    resolved from `ref` via `Roster.resolve` -- the declared season/episode
-    is NEVER used to resolve it, only to cross-check it (see
-    `evidence["numbering_disagreement"]`). `confidence` is post-penalty."""
+    """One resolved candidate from `identify_episode`. `episode_ids` is
+    resolved from `refs` via `Roster.resolve` (one entry per ref, same
+    order) -- the declared season/episode is NEVER used to resolve it, only
+    to cross-check it (see `evidence["numbering_disagreement"]`). A
+    candidate is normally single-ref; more than one ref means the model
+    judged the evidence to span multiple episodes (e.g. a combined
+    multi-episode file) -- if ANY of its refs is unresolvable the whole
+    candidate is dropped upstream rather than resolving a *different* span
+    than what the model meant. `numbering` is the ref's real
+    `(season, episode)` from `Roster.numbering`, populated only for
+    single-ref candidates: a single declared season/episode pair cannot
+    describe a multi-episode span, so the cross-check (and its penalty)
+    does not apply to multi-ref candidates and `numbering` stays `None` for
+    them. `confidence` is post-penalty."""
 
-    episode_id: int
-    ref: str
+    episode_ids: list[int] = Field(min_length=1)
+    refs: list[str] = Field(min_length=1)
     confidence: float
+    numbering: tuple[int, int] | None
     evidence: dict[str, Any]
 
 
@@ -239,7 +252,11 @@ def build_response_format() -> dict[str, Any]:
                         "items": {
                             "type": "object",
                             "properties": {
-                                "ref": {"type": "string"},
+                                "refs": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "minItems": 1,
+                                },
                                 "confidence": {"type": "number"},
                                 "season": {"type": "integer"},
                                 "episode": {"type": "integer"},
@@ -250,7 +267,7 @@ def build_response_format() -> dict[str, Any]:
                                 },
                             },
                             "required": [
-                                "ref",
+                                "refs",
                                 "confidence",
                                 "season",
                                 "episode",
@@ -272,21 +289,28 @@ def build_response_format() -> dict[str, Any]:
 def build_identification_system_prompt(series_title: str, roster: Roster) -> str:
     """System prompt for `identify_episode`: whole-series roster of opaque
     refs with synopses (never season-scoped -- see `build_episode_roster`),
-    the confidence rubric, and instructions covering the declared-number
-    cross-check and verbatim quotes. The ref is stated as authoritative so
-    the model doesn't try to reason its way to a season/episode number
-    instead of picking from the roster."""
+    the confidence rubric, and instructions covering the multi-ref/declared-
+    number cross-check, verbatim quotes, and the generic-evidence rule. The
+    ref is stated as authoritative so the model doesn't try to reason its
+    way to a season/episode number instead of picking from the roster."""
     return (
-        f'You are identifying which episode of the TV series "{series_title}" a piece of '
+        f'You are identifying which episode(s) of the TV series "{series_title}" a piece of '
         "evidence text (subtitle or transcript excerpt) comes from.\n\n"
         f"Episode list (ref, title, synopsis):\n{roster.render()}\n\n"
         f"{CONFIDENCE_RUBRIC}\n\n"
-        "For each candidate you list, also declare the season/episode number and numbering "
-        "convention (aired order, production order, absolute, etc) you believe applies -- this "
-        "is a cross-check only, never the answer; your ref choice is the answer regardless of "
-        "what number you declare for it. Quote the exact text from the evidence that supports "
-        "each candidate verbatim in evidence_quotes -- do not paraphrase. If no episode in the "
-        "list plausibly matches, return an empty candidates list and set none_of_these to true."
+        "Each candidate's refs is a list of one or more refs from the list above. Most "
+        "candidates are a single ref; use more than one only when the evidence genuinely spans "
+        "multiple episodes (e.g. a combined multi-episode file). For each candidate, also "
+        "declare the season/episode number and numbering convention (aired order, production "
+        "order, absolute, etc) you believe applies -- this is a cross-check only, never the "
+        "answer; your refs choice is the answer regardless of what number you declare for it "
+        "(a single season/episode number cannot describe a multi-ref candidate, so only declare "
+        "one for single-ref candidates). Quote the exact text from the evidence that supports "
+        "each candidate verbatim in evidence_quotes -- do not paraphrase.\n\n"
+        "If the evidence is generic or formulaic (the rubric's bottom band), still return your "
+        "best-guess candidates, ranked, scored low per the rubric -- do not withhold them. "
+        "Reserve an empty candidates list with none_of_these set to true for evidence that "
+        "plausibly isn't from this series at all."
     )
 
 
@@ -296,7 +320,9 @@ def _identification_json_valid(data: dict[str, Any]) -> bool:
     return isinstance(data.get("candidates"), list) and isinstance(data.get("none_of_these"), bool)
 
 
-def _clamp01(value: float) -> float:
+def clamp01(value: float) -> float:
+    """Clamps `value` into `[0.0, 1.0]`. Public so `subs-llm`/`transcript-
+    llm` (Tasks 3/4) can drop their own private copies."""
     return max(0.0, min(1.0, value))
 
 
@@ -308,17 +334,24 @@ async def identify_episode(
     *,
     max_attempts: int = 2,
 ) -> IdentificationResult:
-    """Shared LLM identification engine: builds the ref-based prompt +
-    strict schema, calls `client`, resolves each candidate's `ref` to an
-    episode id via `roster.resolve` (never via the declared season/episode
+    """Shared LLM identification engine: builds the refs-based prompt +
+    strict schema, calls `client`, resolves each candidate's `refs` to
+    episode ids via `roster.resolve` (never via the declared season/episode
     -- see `Roster.numbering`'s docstring and
     `docs/llm-identification.md`), applies `NUMBERING_DISAGREEMENT_PENALTY`
-    on ref-vs-declared-number disagreement, and returns an
-    `IdentificationResult` for `subs-llm`/`transcript-llm` (Tasks 3/4) to
-    map onto their `Candidate` contract. A ref the roster doesn't recognise
-    is dropped, never guessed at, matching `Roster.resolve`'s contract.
-    Raises `LlmUnavailable`/`LlmContentError` on total failure -- callers
-    keep their existing try/except mapping to `PluginResult(status="error")`.
+    on ref-vs-declared-number disagreement for single-ref candidates, and
+    returns an `IdentificationResult` for `subs-llm`/`transcript-llm`
+    (Tasks 3/4) to map onto their `Candidate` contract.
+
+    A single malformed candidate entry never aborts the whole response: a
+    non-dict entry, a candidate with no/empty refs, one where ANY ref is
+    unresolvable (partial resolution would fabricate a different episode
+    span than the model meant), or one whose confidence/season/episode
+    isn't coercible to number/int is logged and skipped -- the rest of the
+    response is still returned. The only raises out of this function are
+    `LlmUnavailable`/`LlmContentError` from a total request failure;
+    callers keep their existing try/except mapping to
+    `PluginResult(status="error")`.
     """
     if isinstance(client, list):
         client = LlmClient(client)
@@ -336,31 +369,71 @@ async def identify_episode(
 
     candidates: list[IdentifiedCandidate] = []
     for raw in data.get("candidates") or []:
-        ref = str(raw.get("ref", ""))
-        episode_id = roster.resolve(ref)
-        if episode_id is None:
-            logger.warning("identify_episode: dropping unresolvable ref %r", ref)
+        if not isinstance(raw, dict):
+            logger.warning("identify_episode: dropping non-dict candidate entry: %r", raw)
             continue
 
-        declared_season = raw.get("season")
-        declared_episode = raw.get("episode")
-        actual_numbering = roster.numbering(ref)
-        disagreement = (
-            actual_numbering is not None
-            and declared_season is not None
-            and declared_episode is not None
-            and (int(declared_season), int(declared_episode)) != actual_numbering
-        )
+        raw_refs = raw.get("refs")
+        if not isinstance(raw_refs, list) or not raw_refs:
+            logger.warning("identify_episode: dropping candidate with no refs: %r", raw)
+            continue
+        refs = [str(r) for r in raw_refs]
 
-        confidence = _clamp01(float(raw.get("confidence", 0.0)))
-        if disagreement:
-            confidence *= NUMBERING_DISAGREEMENT_PENALTY
+        episode_ids: list[int] = []
+        for ref in refs:
+            episode_id = roster.resolve(ref)
+            if episode_id is None:
+                episode_ids = []
+                break
+            episode_ids.append(episode_id)
+        if not episode_ids:
+            # Either no refs resolved, or (for a multi-ref candidate) at
+            # least one didn't -- dropped whole rather than resolving a
+            # different span than the model meant.
+            logger.warning("identify_episode: dropping candidate with unresolvable ref among %r", refs)
+            continue
+
+        try:
+            confidence = clamp01(float(raw.get("confidence", 0.0)))
+        except (TypeError, ValueError):
+            logger.warning(
+                "identify_episode: dropping candidate with non-numeric confidence: %r",
+                raw.get("confidence"),
+            )
+            continue
+
+        try:
+            declared_season = raw.get("season")
+            declared_season = int(declared_season) if declared_season is not None else None
+            declared_episode = raw.get("episode")
+            declared_episode = int(declared_episode) if declared_episode is not None else None
+        except (TypeError, ValueError):
+            logger.warning(
+                "identify_episode: dropping candidate with non-numeric season/episode: %r", raw
+            )
+            continue
+
+        # The declared-number cross-check only makes sense for single-ref
+        # candidates -- a candidate spanning multiple episodes can't be
+        # described by one season/episode pair, so multi-ref candidates
+        # skip it entirely: no `numbering`, no disagreement flag, no
+        # penalty, regardless of what the model declared.
+        numbering: tuple[int, int] | None = None
+        disagreement = False
+        if len(refs) == 1:
+            actual_numbering = roster.numbering(refs[0])
+            if actual_numbering is not None and declared_season is not None and declared_episode is not None:
+                numbering = actual_numbering
+                disagreement = (declared_season, declared_episode) != actual_numbering
+                if disagreement:
+                    confidence *= NUMBERING_DISAGREEMENT_PENALTY
 
         candidates.append(
             IdentifiedCandidate(
-                episode_id=episode_id,
-                ref=ref,
+                episode_ids=episode_ids,
+                refs=refs,
                 confidence=confidence,
+                numbering=numbering,
                 evidence={
                     "evidence_quotes": list(raw.get("evidence_quotes") or []),
                     "numbering_disagreement": disagreement,
