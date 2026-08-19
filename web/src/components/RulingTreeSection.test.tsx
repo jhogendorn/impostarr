@@ -361,6 +361,45 @@ describe('RulingTreeSection', () => {
     expect(sourceChipEl.parentElement).not.toHaveAttribute('title')
   })
 
+  it('renders a TVDB external-link icon anchor for an in_series candidate whose first episode has a tvdb_id', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    // claimed candidate: episode_ids [100] -> episodeLabels['100'].tvdb_id 378653
+    const cell = within(band).getByText('(claimed)').closest('div[title]')!
+    const icon = cell.querySelector('a[target="_blank"]')!
+    expect(icon).toBeInTheDocument()
+    expect(icon.getAttribute('href')).toBe('https://thetvdb.com/dereferrer/episode/378653')
+    expect(icon.getAttribute('rel')).toBe('noreferrer')
+  })
+
+  it('does not render a TVDB icon for an in_series candidate with no episode_labels entry', () => {
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={vi.fn()} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.missing-label-expert"]')!
+    const cell = within(band).getByText('#999').closest('div[title]')!
+    expect(cell.querySelector('a[target="_blank"]')).not.toBeInTheDocument()
+  })
+
+  it('does not call onSelectEpisode when clicking an anchor inside a clickable row', async () => {
+    const user = userEvent.setup()
+    const onSelectEpisode = vi.fn()
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={onSelectEpisode} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    const cell = within(band).getByText('(claimed)').closest('div[title]')!
+    const link = cell.querySelector('a')!
+    await user.click(link)
+    expect(onSelectEpisode).not.toHaveBeenCalled()
+  })
+
+  it('still calls onSelectEpisode when clicking a non-anchor part of a clickable row', async () => {
+    const user = userEvent.setup()
+    const onSelectEpisode = vi.fn()
+    render(<RulingTreeSection detail={buildDetail(rootJudge)} onSelectEpisode={onSelectEpisode} />)
+    const band = document.querySelector<HTMLElement>('[data-node-path="root.ok-expert"]')!
+    const cell = within(band).getByText('(claimed)').closest('div[title]')!
+    await user.click(cell)
+    expect(onSelectEpisode).toHaveBeenCalledWith(100)
+  })
+
   it('fires onSelectEpisode on Enter and Space keydown of a clickable row', async () => {
     const user = userEvent.setup()
     const onSelectEpisode = vi.fn()

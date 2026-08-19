@@ -1,6 +1,6 @@
-import { Gavel, Search } from 'lucide-react'
+import { ExternalLink, Gavel, Search } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent, ReactNode } from 'react'
+import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { CandidateScore, EpisodeLabel, JobDetail, NodeReportNode, NormalizedCandidate } from '../api/types'
 import { formatPercent, scoreBandClass } from '../lib/format'
 import { normalizedAnnotation } from '../lib/inspectData'
@@ -18,6 +18,7 @@ import {
   type FlatNode,
 } from '../lib/rulingTree'
 import EpisodeRef from './EpisodeRef'
+import { tvdbEpisodeUrl } from './ExternalLinks'
 
 type Status = NodeReportNode['status']
 
@@ -91,6 +92,15 @@ function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text
 }
 
+/** TVDB episode URL for an `in_series` key's first id, when that id has a
+ * resolved label with a `tvdb_id` — backs the small external-link
+ * affordance rendered after the candidate cell's episode reference. */
+function firstEpisodeTvdbUrl(key: NormalizedCandidate, detail: JobDetail): string | null {
+  if (key.kind !== 'in_series') return null
+  const label = detail.episode_labels[String(key.episode_ids[0])]
+  return label ? tvdbEpisodeUrl(label.tvdb_id) : null
+}
+
 function CandidateRow({
   score,
   nodeKind,
@@ -116,13 +126,21 @@ function CandidateRow({
   // regardless of their own display.
   const cellClass = clickable ? 'cursor-pointer group-hover/row:bg-slate-800/50' : 'cursor-default'
   const select = () => onSelectEpisode(episodeIds![0])
+  const tvdbUrl = firstEpisodeTvdbUrl(score.key, detail)
   return (
     <div
       style={{ display: 'contents' }}
       className="group/row"
       {...(clickable
         ? {
-            onClick: select,
+            // A click that lands on the episode-ref/TVDB-icon <a> inside
+            // this cell must only follow that link, not also select the
+            // row — the anchor's own navigation is left untouched (no
+            // preventDefault) so ctrl/cmd-click and new-tab still work.
+            onClick: (e: MouseEvent) => {
+              if ((e.target as HTMLElement).closest('a')) return
+              select()
+            },
             onKeyDown: (e: KeyboardEvent) => {
               if (e.key === 'Enter') select()
               else if (e.key === ' ') {
@@ -138,6 +156,11 @@ function CandidateRow({
       <div className={`truncate ${cellClass}`} title={candidateTitle}>
         {renderCandidateKey(score.key, detail)}
         {claimed && <span className="ml-1 text-slate-400">(claimed)</span>}
+        {tvdbUrl && (
+          <a href={tvdbUrl} target="_blank" rel="noreferrer">
+            <ExternalLink size={11} className="inline ml-1 text-slate-500 hover:text-indigo-300" />
+          </a>
+        )}
       </div>
       <div
         className={`text-right ${cellClass} ${score.derived ? 'italic text-slate-500' : scoreBandClass(score.confidence)}`}
