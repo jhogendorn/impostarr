@@ -53,8 +53,13 @@ class PluginConfig(BaseModel):
     weight: float = Field(default=1.0, ge=0)
     options: dict = Field(default_factory=dict)
     # Max plugin EXECUTIONS (identify() calls, not cache hits) per UTC day;
-    # None = unlimited. Exceeding it synthesizes an abstain instead of
-    # calling the plugin -- see pipeline.py's `_run_plugin_stage`.
+    # None = unlimited. UNENFORCED as of the court engine (court-core Task
+    # 10): the old enforcement point (pipeline.py's `_run_plugin_stage`) is
+    # deleted, and the court executor (`dag/executor.py`) has no equivalent
+    # per-node execution-budget concept. Verified the live deployment never
+    # sets this, so nothing running regresses. Its future home is tracked
+    # in `docs/BACKLOG.md` item 5 (operator-level budgets in impostarr.yml,
+    # enforced at the executor's expert boundary, never in court documents).
     daily_budget: int | None = None
 
 

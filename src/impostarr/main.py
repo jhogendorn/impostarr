@@ -35,8 +35,8 @@ from impostarr.api.events import EventBus
 from impostarr.api.logbuffer import RingBufferHandler
 from impostarr.api.routes import router
 from impostarr.config import Settings, SonarrInstance, load_settings
-from impostarr.dag.document import parse_court_document
-from impostarr.dag.loader import build_registry
+from impostarr.dag.document import CourtDocument, CourtNode, parse_court_document
+from impostarr.dag.loader import Registry, build_registry
 from impostarr.db import init_db, make_session_factory
 from impostarr.discovery import Discoverer
 from impostarr.pipeline import PipelineDeps
@@ -58,8 +58,11 @@ logger = logging.getLogger(__name__)
 # once `settings.court` exists to select it by name. For now it's the only
 # court `create_app` ever loads -- logodds root, outlier rejection on
 # (matching today's `ScoringConfig()` default), hearing all three shipped
-# experts with no per-node config, reproducing the pre-court engine's
-# default behaviour exactly.
+# experts. `_build_interim_court` below carries each expert's per-plugin
+# options from `settings.plugins.identifiers` forward onto its node
+# (`config:` here stays empty -- it's filled in per node at build time),
+# reproducing the pre-court engine's default behaviour exactly, including
+# operator-configured plugin options (e.g. an LLM provider's base_url).
 _INTERIM_DEFAULT_COURT_YAML = """
 name: interim-default
 court:
@@ -70,6 +73,50 @@ court:
       - expert: subs-llm
       - expert: transcript-llm
 """
+
+
+def _inject_expert_config(node: CourtNode, registry: Registry) -> CourtNode:
+    """Recursively rebuilds `node`'s tree, replacing each expert node's
+    `config` with that plugin's already-loaded, settings-derived
+    `LoadedPlugin.config` (`Settings.plugins.identifiers[name].options`,
+    validated by `load_plugins` against the plugin's own `config_model`).
+
+    Without this, an expert node's config comes ONLY from the court
+    document's own `config:` (`dag/executor.py`'s `_run_expert` builds a
+    FRESH plugin instance per node evaluation from `node.config` alone --
+    it never falls back to `registry`'s prototype instance), so a bare
+    `expert: subs-llm` node with no static `config:` silently drops every
+    operator-configured option (e.g. an ollama `base_url`), leaving the
+    plugin running on its bare `config_model` defaults -- both LLM experts
+    would abstain "no LLM configured" on every job. Any config: already
+    present on the node (none, today) is kept as a base the settings-
+    derived values override, so a future court document authoring
+    per-node overrides still wins over nothing, loses only to an explicit
+    operator setting.
+    """
+    if node.kind == "expert":
+        loaded = registry.experts.get(node.plugin)
+        if loaded is None or loaded.config is None:
+            return node
+        config = {
+            **node.config,
+            **loaded.config.model_dump(mode="json", exclude_none=True),
+        }
+        return node.model_copy(update={"config": config})
+    hears = [_inject_expert_config(child, registry) for child in node.hears]
+    return node.model_copy(update={"hears": hears})
+
+
+def _build_interim_court(settings: Settings, registry: Registry) -> CourtDocument:
+    """Parses `_INTERIM_DEFAULT_COURT_YAML` and injects each expert node's
+    settings-derived config (see `_inject_expert_config`). The resulting
+    document never leaves this process -- it's handed straight to
+    `run_court()` per job -- so provider credentials living in an expert's
+    options stay server-side exactly as they do today via
+    `settings.plugins.identifiers[name].options`.
+    """
+    doc = parse_court_document(_INTERIM_DEFAULT_COURT_YAML)
+    return doc.model_copy(update={"root": _inject_expert_config(doc.root, registry)})
 
 
 @dataclass
@@ -144,7 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     loaded_plugins = load_plugins(settings)
     loaded_judges = load_judges()
     registry = build_registry(loaded_plugins, loaded_judges)
-    court_doc = parse_court_document(_INTERIM_DEFAULT_COURT_YAML)
+    court_doc = _build_interim_court(settings, registry)
 
     transcriber = load_transcriber(settings)
     event_bus = EventBus()

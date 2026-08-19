@@ -75,7 +75,7 @@ plugins:
   identifiers:
     whisper-subs:
       enabled: true
-      weight: 1.0
+      weight: 1.0 # inert: logodds (this interim court's judge) is unweighted -- linear is the weighted judge. Section replaced wholesale in the config swap.
       # Max EXECUTIONS (identify() calls, not cache hits) per UTC day for
       # this plugin; unset = unlimited. Exceeding it skips the call and
       # synthesizes an abstain ("daily budget reached") instead -- a
@@ -88,7 +88,7 @@ plugins:
         min_compared: 10 # reference lines below which match confidence is discounted
     subs-llm:
       enabled: true
-      weight: 1.0
+      weight: 1.0 # inert: logodds (this interim court's judge) is unweighted -- linear is the weighted judge. Section replaced wholesale in the config swap.
       options:
         base_url: http://ollama:11434/v1
         model: llama3
@@ -117,7 +117,7 @@ plugins:
         #     api_key: CHANGE_ME
     transcript-llm:
       enabled: false
-      weight: 1.0
+      weight: 1.0 # inert: logodds (this interim court's judge) is unweighted -- linear is the weighted judge. Section replaced wholesale in the config swap.
       options:
         base_url: http://ollama:11434/v1
         model: llama3
