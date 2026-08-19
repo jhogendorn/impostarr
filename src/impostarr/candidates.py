@@ -52,3 +52,26 @@ NormalizedCandidate = InSeriesCandidate | CrossSeriesCandidate | JunkCandidate
 
 class Unnormalizable(BaseModel):
     reason: str
+
+
+def candidate_key(candidate: NormalizedCandidate) -> Any:
+    """Canonical hashable grouping key for a `NormalizedCandidate`: a
+    `frozenset[int]` of episode ids for `in_series`, `("cross", sorted
+    external-id items)` for `cross_series`, `("junk",)` for `junk`.
+
+    Lives here (rather than duplicated per judge package) because both
+    `scoring.py`'s routing helpers and the pooling judges
+    (`impostarr_judge_linear`/`logodds`/`consensus`/`tier`) need the same
+    grouping key and this module is the dependency-free leaf both sides
+    already sit on -- see the module docstring above for why `candidates.py`
+    exists as that leaf. Ported from (and kept in sync with) the private
+    `_key_for` in `scoring.py`, which Task 10 will delete in favor of this
+    public version once the court executor replaces `aggregate()`.
+    """
+    if isinstance(candidate, InSeriesCandidate):
+        return candidate.episode_ids
+    if isinstance(candidate, CrossSeriesCandidate):
+        return ("cross", tuple(sorted(candidate.external_ids.items())))
+    if isinstance(candidate, JunkCandidate):
+        return ("junk",)
+    raise TypeError(f"not a NormalizedCandidate: {candidate!r}")
