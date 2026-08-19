@@ -154,7 +154,7 @@ function NodeBand({
   return (
     <div
       data-node-path={node.node_path}
-      className="mb-2 grid rounded-lg border border-slate-800 bg-slate-900/60 p-2"
+      className="mb-2 grid gap-x-3 rounded-lg border border-slate-800 bg-slate-900/60 p-2"
       style={{ gridTemplateColumns: RULING_GRID_COLUMNS }}
     >
       <div style={{ gridColumn: 1, paddingLeft: 16 + depth * 40 }} className="flex items-center">
@@ -306,7 +306,14 @@ function RulingTreeSection({ detail, onSelectEpisode }: { detail: JobDetail; onS
             </g>
           ))}
         </svg>
-        <div className="mb-1 grid text-[11px] uppercase text-slate-500" style={{ gridTemplateColumns: RULING_GRID_COLUMNS }}>
+        {/* Same horizontal padding + (transparent) border as a NodeBand, so
+         * both grids resolve identical fr tracks — without this the header's
+         * content box is 18px wider and its labels drift up to 9px off the
+         * band columns (invisible to jsdom; caught by scripts/verify-ruling-tree.mjs). */}
+        <div
+          className="mb-1 grid gap-x-3 border-x border-transparent px-2 text-[11px] uppercase text-slate-500"
+          style={{ gridTemplateColumns: RULING_GRID_COLUMNS }}
+        >
           {HEADER_LABELS.map((label) => (
             <span key={label} className={['conf', 'time', 'tokens', 'cost'].includes(label) ? 'text-right' : undefined}>
               {label}
