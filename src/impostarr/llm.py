@@ -238,7 +238,18 @@ def build_response_format() -> dict[str, Any]:
     with `strict: true` (OpenAI Chat Completions structured-outputs shape).
     Per `docs/BACKLOG.md` item 1, providers that reject this format
     altogether are a `json_object` fallback case -- live behaviour per
-    provider is recorded by Task 5, not detected here."""
+    provider is recorded by Task 5, not detected here.
+
+    Strict-mode legality: `refs` has no `minItems`/`maxItems` -- OpenAI's
+    documented strict-mode constraints list array-bounds keywords as
+    UNSUPPORTED, so a schema carrying one would 400 on every real strict
+    request; the runtime empty-refs guard in `identify_episode` enforces
+    "at least one ref" instead. `season`/`episode` are nullable
+    (`["integer", "null"]`) via the documented strict-mode null-union
+    idiom -- the model declares them `null` for a multi-ref candidate,
+    since one season/episode pair can't describe a span -- while staying
+    in `required`, because strict mode requires every property to be
+    listed there regardless of nullability."""
     return {
         "type": "json_schema",
         "json_schema": {
@@ -255,11 +266,10 @@ def build_response_format() -> dict[str, Any]:
                                 "refs": {
                                     "type": "array",
                                     "items": {"type": "string"},
-                                    "minItems": 1,
                                 },
                                 "confidence": {"type": "number"},
-                                "season": {"type": "integer"},
-                                "episode": {"type": "integer"},
+                                "season": {"type": ["integer", "null"]},
+                                "episode": {"type": ["integer", "null"]},
                                 "numbering_convention": {"type": "string"},
                                 "evidence_quotes": {
                                     "type": "array",
@@ -304,8 +314,8 @@ def build_identification_system_prompt(series_title: str, roster: Roster) -> str
         "declare the season/episode number and numbering convention (aired order, production "
         "order, absolute, etc) you believe applies -- this is a cross-check only, never the "
         "answer; your refs choice is the answer regardless of what number you declare for it "
-        "(a single season/episode number cannot describe a multi-ref candidate, so only declare "
-        "one for single-ref candidates). Quote the exact text from the evidence that supports "
+        "(a single season/episode number cannot describe a multi-ref candidate, so for multi-ref "
+        "candidates set season and episode to null). Quote the exact text from the evidence that supports "
         "each candidate verbatim in evidence_quotes -- do not paraphrase.\n\n"
         "If the evidence is generic or formulaic (the rubric's bottom band), still return your "
         "best-guess candidates, ranked, scored low per the rubric -- do not withhold them. "

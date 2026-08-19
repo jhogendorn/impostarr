@@ -10,6 +10,7 @@ from impostarr.llm import (
     LlmClient,
     LlmProvider,
     build_episode_roster,
+    build_response_format,
     clamp01,
     identify_episode,
 )
@@ -45,6 +46,41 @@ def test_clamp01_is_public():
     assert clamp01(-1.0) == 0.0
     assert clamp01(2.0) == 1.0
     assert clamp01(0.5) == 0.5
+
+
+def _walk(node):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _walk(item)
+
+
+def test_response_format_is_strict_legal():
+    # OpenAI's documented strict-mode constraints: `minItems`/`maxItems`
+    # (and other array-bounds keywords) are UNSUPPORTED -- a schema
+    # carrying one would 400 on every real strict request. The runtime
+    # empty-refs guard in identify_episode enforces "at least one ref"
+    # instead. season/episode must be nullable (declared null for
+    # multi-ref candidates) via the strict-mode null-union idiom, while
+    # staying in `required` (strict mode requires every property).
+    response_format = build_response_format()
+
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["strict"] is True
+
+    schema = response_format["json_schema"]["schema"]
+    for node in _walk(schema):
+        assert "minItems" not in node
+        assert "maxItems" not in node
+
+    candidate_schema = schema["properties"]["candidates"]["items"]
+    assert candidate_schema["properties"]["season"]["type"] == ["integer", "null"]
+    assert candidate_schema["properties"]["episode"]["type"] == ["integer", "null"]
+    assert "season" in candidate_schema["required"]
+    assert "episode" in candidate_schema["required"]
 
 
 @respx.mock
@@ -142,6 +178,71 @@ async def test_matching_numbering_no_penalty_no_disagreement_flag():
     assert candidate.numbering == (5, 17)
     assert candidate.evidence["numbering_disagreement"] is False
     assert candidate.confidence == 0.9
+
+
+@respx.mock
+async def test_null_declared_numbering_on_single_ref_candidate_no_penalty_no_flag():
+    # A single-ref candidate that declares season/episode as null (the
+    # model is allowed to abstain from the cross-check) must not be
+    # penalized or flagged -- the both-fields-present gate exempts it.
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    {
+                        "refs": ["e688"],
+                        "confidence": 0.7,
+                        "season": None,
+                        "episode": None,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": [],
+                    }
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    candidate = result.candidates[0]
+    assert candidate.episode_ids == [688]
+    assert candidate.numbering is None
+    assert candidate.evidence["numbering_disagreement"] is False
+    assert candidate.confidence == 0.7
+
+
+@respx.mock
+async def test_multi_ref_candidate_with_null_numbering_parses_cleanly():
+    respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
+        return_value=_ok(
+            {
+                "candidates": [
+                    {
+                        "refs": ["e101", "e102"],
+                        "confidence": 0.8,
+                        "season": None,
+                        "episode": None,
+                        "numbering_convention": "aired",
+                        "evidence_quotes": [],
+                    }
+                ],
+                "none_of_these": False,
+            }
+        )
+    )
+    roster = build_episode_roster(EPISODES)
+    client = _client([PROVIDER_A])
+
+    result = await identify_episode(client, roster, "Test Show", "some transcript text")
+
+    candidate = result.candidates[0]
+    assert candidate.episode_ids == [101, 102]
+    assert candidate.numbering is None
+    assert candidate.evidence["numbering_disagreement"] is False
+    assert candidate.confidence == 0.8
 
 
 @respx.mock
