@@ -86,6 +86,7 @@ class Episode(BaseModel):
 
     id: int
     title: str | None = Field(default=None)
+    overview: str | None = Field(default=None)
     season_number: int = Field(alias="seasonNumber")
     episode_number: int = Field(alias="episodeNumber")
     tvdb_id: int | None = Field(default=None, alias="tvdbId")
