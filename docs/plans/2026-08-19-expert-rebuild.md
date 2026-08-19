@@ -101,7 +101,7 @@ Behaviours:
 Same behaviours as Task 3 over transcript input. Shared logic stays in
 `impostarr/llm.py` — if Task 3 left anything copy-pasted, hoist it now.
 
-- [ ] Failing tests → implement → green → commit `feat(transcript-llm): opaque-ref identification`.
+- [x] Failing tests → implement → green → commit `feat(transcript-llm): opaque-ref identification`.
 
 ### Task 5: Live verification against real providers
 
