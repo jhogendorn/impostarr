@@ -45,9 +45,35 @@ describe('InspectModal (v4)', () => {
     const applyRemap = await screen.findByRole('combobox', { name: 'Apply Remap' })
     const stickyHeader = applyRemap.closest('.sticky')!
     expect(stickyHeader).toHaveClass('top-0')
+    // Opaque background matching the modal surface, and a bottom border
+    // separating it from the scrolling content beneath — content must
+    // never show through the pinned header while scrolling.
+    expect(stickyHeader).toHaveClass('bg-slate-900')
+    expect(stickyHeader).toHaveClass('border-b')
+    expect(stickyHeader).toHaveClass('border-slate-800')
     // The old filename/title heading is gone entirely — only a visually
     // hidden DialogTitle remains, for assistive tech.
     expect(screen.queryByText('Show.S01E01.mkv')).not.toBeInTheDocument()
+  })
+
+  it('the sticky header sits inside its own scroll container, separate from the rounded/clipping dialog panel — the fix for content bleeding above the pinned header (position:sticky + border-radius + overflow-auto on one element is a known browser quirk)', async () => {
+    getJobMock.mockResolvedValue(jobDetailFixture)
+    render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)
+
+    const applyRemap = await screen.findByRole('combobox', { name: 'Apply Remap' })
+    const stickyHeader = applyRemap.closest('.sticky')!
+    const scrollContainer = stickyHeader.parentElement!
+    const dialogPanel = document.body.querySelector('.max-w-7xl')!
+
+    expect(scrollContainer).not.toBe(dialogPanel)
+    expect(scrollContainer).toHaveClass('overflow-y-auto')
+    // The scrolling container itself carries no padding — the sticky header
+    // sits flush against its real top edge without relying on a
+    // negative-margin bleed trick.
+    expect(scrollContainer.className).not.toMatch(/\bp-6\b/)
+    expect(dialogPanel).toHaveClass('overflow-hidden')
+    expect(dialogPanel).toHaveClass('rounded-lg')
+    expect(dialogPanel).toContainElement(scrollContainer as HTMLElement)
   })
 
   it('renders a Close button that calls onClose', async () => {
