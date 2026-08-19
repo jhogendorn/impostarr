@@ -79,6 +79,31 @@ edge into `impostarr.plugins` and reopens the cycle those guard tests pin.
 No caching, no file watching, no manifest handling beyond the single
 entry-point pointer -- courts are read fresh on every `load_court` call,
 which is fine since it only happens at startup (Task 11).
+
+**Config merge rule** (spec: "Config merge rule"). `load_court`'s optional
+`expert_overrides` parameter is `settings.experts` -- operator-local,
+per-expert options (endpoints, credentials, model choices) keyed by expert
+plugin name. Every expert node's effective config is the court document's
+own `config:` (behavioural intent, shareable) overlaid by
+`expert_overrides[node.plugin]` (deployment infra, operator-local) --
+**operator wins on key conflict**. The merge happens here, before
+registry/config-model validation, so a validation error always describes
+the *effective* config a node will actually run with, not the document's
+bare one; judge nodes are never touched (overrides are keyed by expert
+plugin name and `_apply_expert_overrides` only ever matches expert nodes).
+An override key naming an expert the resolved court tree never hears is
+harmless (a no-op -- nothing to merge it onto) but logged as a warning,
+since it's more likely a stale/typo'd `experts:` entry than intentional.
+
+**Secrets never live in court documents** (spec: "Secrets never live in
+court documents"). `_check_no_secrets` walks the court document's OWN
+`config:` values (called before the overlay is applied) and rejects any
+expert node whose config contains a key from `_SECRET_KEYS`
+(`api_key`/`password`/`token`/`credential`/`secret`) -- court documents are
+shareable, so a credential baked into one would leak to everyone who
+installs it. Checking only the pre-overlay tree means the operator's own
+`expert_overrides` -- the correct place for a real credential -- is exempt
+by construction, never scanned.
 """
 
 from __future__ import annotations
@@ -86,7 +111,7 @@ from __future__ import annotations
 import importlib.metadata as importlib_metadata
 import importlib.util
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import Distribution
 from pathlib import Path
@@ -101,6 +126,11 @@ from .document import CourtDocument, CourtDocumentError, CourtNode, parse_court_
 logger = logging.getLogger(__name__)
 
 COURT_ENTRY_POINT_GROUP = "impostarr.courts"
+
+# Config keys forbidden in a court document's own `config:` (see the module
+# docstring's "Secrets never live in court documents"). Operator overlays
+# (`expert_overrides`) are exempt -- that's where these belong.
+_SECRET_KEYS = frozenset({"api_key", "password", "token", "credential", "secret"})
 
 
 class CourtLoaderError(CourtDocumentError):
@@ -232,7 +262,11 @@ def _discover_documents() -> list[tuple[str, CourtDocument]]:
     return found
 
 
-def load_court(name: str, registry: Registry) -> CourtDocument:
+def load_court(
+    name: str,
+    registry: Registry,
+    expert_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+) -> CourtDocument:
     found = _discover_documents()
     matches = [(dist_name, doc) for dist_name, doc in found if doc.name == name]
     if not matches:
@@ -245,8 +279,58 @@ def load_court(name: str, registry: Registry) -> CourtDocument:
         )
 
     _, doc = matches[0]
-    _validate_node(doc.root, registry)
-    return doc
+    overrides = expert_overrides or {}
+    _check_no_secrets(doc.root)
+    merged_root = _apply_expert_overrides(doc.root, overrides)
+    _validate_node(merged_root, registry)
+    _warn_unused_overrides(merged_root, overrides)
+    return doc.model_copy(update={"root": merged_root})
+
+
+def _check_no_secrets(node: CourtNode) -> None:
+    if node.kind == "expert":
+        bad = _SECRET_KEYS & set(node.config)
+        if bad:
+            raise CourtLoaderError(
+                f"{node.node_path}: config for {node.plugin!r} contains secret key(s) "
+                f"{sorted(bad)}; secrets never live in court documents; put it in "
+                "impostarr.yml experts:"
+            )
+        return
+    for child in node.hears:
+        _check_no_secrets(child)
+
+
+def _apply_expert_overrides(
+    node: CourtNode, overrides: Mapping[str, Mapping[str, Any]]
+) -> CourtNode:
+    if node.kind == "expert":
+        overlay = overrides.get(node.plugin)
+        if not overlay:
+            return node
+        return node.model_copy(update={"config": {**node.config, **overlay}})
+    hears = [_apply_expert_overrides(child, overrides) for child in node.hears]
+    return node.model_copy(update={"hears": hears})
+
+
+def _expert_plugin_names(node: CourtNode) -> set[str]:
+    if node.kind == "expert":
+        return {node.plugin}
+    names: set[str] = set()
+    for child in node.hears:
+        names |= _expert_plugin_names(child)
+    return names
+
+
+def _warn_unused_overrides(node: CourtNode, overrides: Mapping[str, Mapping[str, Any]]) -> None:
+    heard = _expert_plugin_names(node)
+    for name in overrides:
+        if name not in heard:
+            logger.warning(
+                "settings.experts[%r] is configured but no expert node in this court "
+                "hears it; ignored",
+                name,
+            )
 
 
 def _validate_node(node: CourtNode, registry: Registry) -> None:

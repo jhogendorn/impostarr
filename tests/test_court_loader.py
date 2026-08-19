@@ -24,6 +24,7 @@ import pytest
 from pydantic import BaseModel
 
 from impostarr.dag import loader as loader_mod
+from impostarr.dag.document import CourtNode
 from impostarr.dag.loader import (
     CourtLoaderError,
     Registry,
@@ -54,6 +55,22 @@ class FakeExpertPlugin(IdentifierPlugin):
         return PluginResult(status="abstain", reason="fake")
 
 
+class FakeConfigurableExpertConfig(BaseModel):
+    base_url: str = "http://default.test"
+    provider: str = "none"
+
+
+class FakeConfigurableExpertPlugin(IdentifierPlugin):
+    name = "fake-configurable-expert"
+    version = "1.0.0"
+    config_model = FakeConfigurableExpertConfig
+
+    async def identify(
+        self, claimed: ClaimedIdent, assets: AssetBundle, ctx: SeriesContext
+    ) -> PluginResult:
+        return PluginResult(status="abstain", reason="fake")
+
+
 class FakeJudgeConfig(BaseModel):
     threshold: float = 0.5
 
@@ -71,9 +88,26 @@ class FakeJudgePlugin(JudgePlugin):
 
 
 def _registry() -> Registry:
-    experts = [LoadedPlugin(plugin=FakeExpertPlugin(), weight=1.0, config=None)]
+    experts = [
+        LoadedPlugin(plugin=FakeExpertPlugin(), weight=1.0, config=None),
+        LoadedPlugin(
+            plugin=FakeConfigurableExpertPlugin(),
+            weight=1.0,
+            config=FakeConfigurableExpertConfig(),
+        ),
+    ]
     judges = {"fake-judge": FakeJudgePlugin()}
     return build_registry(experts, judges)
+
+
+def _find_node(node: CourtNode, plugin_name: str) -> CourtNode | None:
+    if node.plugin == plugin_name:
+        return node
+    for child in node.hears:
+        found = _find_node(child, plugin_name)
+        if found is not None:
+            return found
+    return None
 
 
 def _write_record(dist_info: Path, rows: list[tuple[str, str, str]]) -> None:
@@ -372,3 +406,151 @@ def test_discover_uses_real_distribution_metadata_api(tmp_path, monkeypatch):
     eps = [ep for ep in dists[0].entry_points if ep.group == "impostarr.courts"]
     assert len(eps) == 1
     assert eps[0].value == "fake_court:court.yml"
+
+
+# -- config merge rule (spec: "Config merge rule") --------------------------
+
+_CONFIGURABLE_COURT_YML = textwrap.dedent("""\
+    name: default
+    court:
+      - judge: fake-judge
+        config:
+          threshold: 0.7
+        hears:
+          - expert: fake-configurable-expert
+            config:
+              provider: court-provider
+    """)
+
+
+def test_operator_overlay_reaches_the_validated_node(tmp_path, monkeypatch):
+    """A key present only in the operator's `experts.<name>` overlay (never
+    in the court document's own `config:`) must still land on the
+    registry-validated node."""
+    path = _build_court_dist(tmp_path, court_yml=_CONFIGURABLE_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    doc = load_court(
+        "default",
+        _registry(),
+        expert_overrides={"fake-configurable-expert": {"base_url": "http://operator.test"}},
+    )
+
+    node = _find_node(doc.root, "fake-configurable-expert")
+    assert node is not None
+    assert node.config["base_url"] == "http://operator.test"
+    # The court document's own config for a key the overlay didn't touch
+    # survives untouched.
+    assert node.config["provider"] == "court-provider"
+
+
+def test_operator_overlay_wins_on_conflict(tmp_path, monkeypatch):
+    path = _build_court_dist(tmp_path, court_yml=_CONFIGURABLE_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    doc = load_court(
+        "default",
+        _registry(),
+        expert_overrides={"fake-configurable-expert": {"provider": "operator-provider"}},
+    )
+
+    node = _find_node(doc.root, "fake-configurable-expert")
+    assert node is not None
+    assert node.config["provider"] == "operator-provider"
+
+
+def test_overlay_for_expert_not_in_court_is_ignored(tmp_path, monkeypatch, caplog):
+    """`settings.experts` may configure an expert this particular court
+    never hears (e.g. leftover config from switching courts) -- it must not
+    fail load, and must not appear anywhere in the resolved tree; a warning
+    is logged so a genuine typo is still discoverable."""
+    path = _build_court_dist(tmp_path, court_yml=_CONFIGURABLE_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    with caplog.at_level(logging.WARNING, logger="impostarr.dag.loader"):
+        doc = load_court(
+            "default",
+            _registry(),
+            expert_overrides={"some-other-expert": {"base_url": "http://irrelevant.test"}},
+        )
+
+    node = _find_node(doc.root, "fake-configurable-expert")
+    assert node is not None
+    assert node.config == {"provider": "court-provider"}  # untouched
+    assert "some-other-expert" in caplog.text
+
+
+def test_overlay_never_touches_judge_config(tmp_path, monkeypatch):
+    """Overlays are keyed by expert plugin name and applied to expert nodes
+    only -- an overlay key that happens to match a judge's plugin name must
+    never reach the judge's config."""
+    path = _build_court_dist(tmp_path, court_yml=_CONFIGURABLE_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    doc = load_court(
+        "default",
+        _registry(),
+        expert_overrides={"fake-judge": {"threshold": 0.99}},
+    )
+
+    assert doc.root.plugin == "fake-judge"
+    assert doc.root.config == {"threshold": 0.7}
+
+
+def test_no_overrides_leaves_court_config_as_authored(tmp_path, monkeypatch):
+    path = _build_court_dist(tmp_path, court_yml=_CONFIGURABLE_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    doc = load_court("default", _registry())
+
+    node = _find_node(doc.root, "fake-configurable-expert")
+    assert node is not None
+    assert node.config == {"provider": "court-provider"}
+
+
+# -- secrets denylist (spec: "Secrets never live in court documents") -------
+
+_SECRET_IN_DOCUMENT_COURT_YML = textwrap.dedent("""\
+    name: default
+    court:
+      - judge: fake-judge
+        config:
+          threshold: 0.7
+        hears:
+          - expert: fake-configurable-expert
+            config:
+              provider: court-provider
+              api_key: sk-leaked-in-the-shared-document
+    """)
+
+
+def test_secret_key_in_court_document_config_rejected(tmp_path, monkeypatch):
+    path = _build_court_dist(tmp_path, court_yml=_SECRET_IN_DOCUMENT_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    with pytest.raises(CourtLoaderError) as exc_info:
+        load_court("default", _registry())
+
+    message = str(exc_info.value)
+    assert "api_key" in message
+    assert "secrets never live in court documents" in message
+    assert "impostarr.yml experts:" in message
+    assert "court[0].hears[0]" in message
+
+
+def test_secret_key_in_operator_overlay_is_exempt(tmp_path, monkeypatch):
+    """Secrets belong in the operator overlay -- an overlay-supplied
+    `api_key` must NOT trigger the denylist, since it never appears in the
+    shareable court document itself."""
+    path = _build_court_dist(tmp_path, court_yml=_CONFIGURABLE_COURT_YML)
+    _patch_distributions(monkeypatch, path)
+
+    doc = load_court(
+        "default",
+        _registry(),
+        expert_overrides={"fake-configurable-expert": {"api_key": "sk-operator-secret"}},
+    )
+
+    node = _find_node(doc.root, "fake-configurable-expert")
+    assert node is not None
+    assert node.config["api_key"] == "sk-operator-secret"
