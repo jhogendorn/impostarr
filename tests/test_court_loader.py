@@ -13,6 +13,7 @@ only monkeypatched seam.
 from __future__ import annotations
 
 import csv
+import logging
 import textwrap
 from collections.abc import Sequence
 from importlib.metadata import EntryPoint, distributions
@@ -23,7 +24,13 @@ import pytest
 from pydantic import BaseModel
 
 from impostarr.dag import loader as loader_mod
-from impostarr.dag.loader import CourtLoaderError, Registry, build_registry, load_court
+from impostarr.dag.loader import (
+    CourtLoaderError,
+    Registry,
+    build_registry,
+    discover_court_documents,
+    load_court,
+)
 from impostarr.dag.report import NodeReport
 from impostarr.plugins.base import (
     AssetBundle,
@@ -86,6 +93,7 @@ def _build_court_dist(
     extra_py_files: dict[str, int] | None = None,
     init_size: int = 0,
     omit_record: bool = False,
+    write_target: bool = True,
 ) -> Path:
     """Builds a wheel-shaped install tree under `tmp_path` declaring one
     `impostarr.courts` entry point pointing at `<pkg>/court.yml`.
@@ -96,6 +104,8 @@ def _build_court_dist(
     field. `init_size` lets a test make `__init__.py` non-empty. `omit_record`
     skips writing RECORD entirely, so `Distribution.files` is `None` (real
     wheels without RECORD, or with a corrupted one, look like this).
+    `write_target=False` declares the entry point without ever creating
+    `<pkg>/court.yml` on disk, simulating a stale/broken pointer.
     """
     dist_info = tmp_path / f"{pkg}-{version}.dist-info"
     dist_info.mkdir(parents=True)
@@ -113,15 +123,16 @@ def _build_court_dist(
         f"[impostarr.courts]\n{ep_name} = {pkg}:court.yml\n"
     )
     (pkg_dir / "__init__.py").write_text("x" * init_size)
-    (pkg_dir / "court.yml").write_text(court_yml)
 
     rows = [
         (f"{pkg}/__init__.py", "", str(init_size)),
-        (f"{pkg}/court.yml", "", str(len(court_yml.encode()))),
         (f"{dist_info.name}/METADATA", "", ""),
         (f"{dist_info.name}/entry_points.txt", "", ""),
         (f"{dist_info.name}/RECORD", "", ""),
     ]
+    if write_target:
+        (pkg_dir / "court.yml").write_text(court_yml)
+        rows.append((f"{pkg}/court.yml", "", str(len(court_yml.encode()))))
     for relpath, size in (extra_py_files or {}).items():
         (pkg_dir / relpath).write_bytes(b"x" * size)
         rows.append((f"{pkg}/{relpath}", "", str(size)))
@@ -171,25 +182,34 @@ def test_load_court_never_calls_entry_point_load(tmp_path, monkeypatch):
     assert doc.name == "default"
 
 
-def test_module_bearing_wheel_rejected_names_the_file(tmp_path, monkeypatch):
+def test_module_bearing_wheel_rejected_names_the_file(tmp_path, monkeypatch, caplog):
+    """Rejection no longer aborts the whole call (see the isolation tests
+    below) -- a lone offending distribution just yields zero documents,
+    with the offending filename logged."""
     path = _build_court_dist(
         tmp_path, court_yml=_HAPPY_COURT_YML, extra_py_files={"plugin.py": 123}
     )
     _patch_distributions(monkeypatch, path)
 
-    with pytest.raises(CourtLoaderError, match="plugin.py"):
-        load_court("default", _registry())
+    with caplog.at_level(logging.ERROR, logger="impostarr.dag.loader"):
+        documents = discover_court_documents()
+
+    assert documents == []
+    assert "plugin.py" in caplog.text
 
 
-def test_nonempty_init_rejected(tmp_path, monkeypatch):
+def test_nonempty_init_rejected(tmp_path, monkeypatch, caplog):
     path = _build_court_dist(tmp_path, court_yml=_HAPPY_COURT_YML, init_size=10)
     _patch_distributions(monkeypatch, path)
 
-    with pytest.raises(CourtLoaderError, match="__init__.py"):
-        load_court("default", _registry())
+    with caplog.at_level(logging.ERROR, logger="impostarr.dag.loader"):
+        documents = discover_court_documents()
+
+    assert documents == []
+    assert "__init__.py" in caplog.text
 
 
-def test_missing_record_with_python_module_fails_closed(tmp_path, monkeypatch):
+def test_missing_record_with_python_module_fails_closed(tmp_path, monkeypatch, caplog):
     path = _build_court_dist(
         tmp_path,
         court_yml=_HAPPY_COURT_YML,
@@ -198,19 +218,82 @@ def test_missing_record_with_python_module_fails_closed(tmp_path, monkeypatch):
     )
     _patch_distributions(monkeypatch, path)
 
-    with pytest.raises(CourtLoaderError, match="RECORD"):
-        load_court("default", _registry())
+    with caplog.at_level(logging.ERROR, logger="impostarr.dag.loader"):
+        documents = discover_court_documents()
+
+    assert documents == []
+    assert "RECORD" in caplog.text
 
 
-def test_missing_record_with_no_extra_files_still_fails_closed(tmp_path, monkeypatch):
+def test_missing_record_with_no_extra_files_still_fails_closed(tmp_path, monkeypatch, caplog):
     """Unverifiable is not the same as compliant: a distribution with no
     RECORD is rejected even when nothing on disk looks suspicious, since
     there is no way to confirm it doesn't ship other modules."""
     path = _build_court_dist(tmp_path, court_yml=_HAPPY_COURT_YML, omit_record=True)
     _patch_distributions(monkeypatch, path)
 
-    with pytest.raises(CourtLoaderError, match="RECORD"):
+    with caplog.at_level(logging.ERROR, logger="impostarr.dag.loader"):
+        documents = discover_court_documents()
+
+    assert documents == []
+    assert "RECORD" in caplog.text
+
+
+def test_broken_wheel_is_skipped_good_court_still_loads(tmp_path, monkeypatch, caplog):
+    """One bad community wheel must not take down discovery for everyone
+    else: a distribution that fails the data-only check is logged and
+    skipped, not raised, so a good court alongside it still loads."""
+    _build_court_dist(
+        tmp_path,
+        pkg="bad_court",
+        court_yml=_HAPPY_COURT_YML,
+        extra_py_files={"evil.py": 9},
+    )
+    _build_court_dist(tmp_path, pkg="fake_court", court_yml=_HAPPY_COURT_YML)
+    _patch_distributions(monkeypatch, tmp_path)
+
+    with caplog.at_level(logging.ERROR, logger="impostarr.dag.loader"):
+        doc = load_court("default", _registry())
+
+    assert doc.name == "default"
+    assert any("bad-court" in record.message for record in caplog.records)
+
+
+def test_missing_target_file_wrapped_as_court_loader_error(tmp_path):
+    """`_read_court_text` must wrap FileNotFoundError/OSError as
+    `CourtLoaderError` so the one-exception-family contract holds."""
+    path = _build_court_dist(tmp_path, court_yml=_HAPPY_COURT_YML, write_target=False)
+    dist = next(iter(distributions(path=[str(path)])))
+
+    with pytest.raises(CourtLoaderError, match="fake-court"):
+        loader_mod._read_court_text(dist, "fake_court", "court.yml")
+
+
+def test_missing_target_file_is_skipped_during_discovery(tmp_path, monkeypatch, caplog):
+    _build_court_dist(
+        tmp_path, pkg="broken_pointer", court_yml=_HAPPY_COURT_YML, write_target=False
+    )
+    _build_court_dist(tmp_path, pkg="fake_court", court_yml=_HAPPY_COURT_YML)
+    _patch_distributions(monkeypatch, tmp_path)
+
+    with caplog.at_level(logging.ERROR, logger="impostarr.dag.loader"):
+        doc = load_court("default", _registry())
+
+    assert doc.name == "default"
+    assert any("broken-pointer" in record.message for record in caplog.records)
+
+
+def test_duplicate_court_name_across_distributions_fails_closed(tmp_path, monkeypatch):
+    _build_court_dist(tmp_path, pkg="fake_court_a", court_yml=_HAPPY_COURT_YML)
+    _build_court_dist(tmp_path, pkg="fake_court_b", court_yml=_HAPPY_COURT_YML)
+    _patch_distributions(monkeypatch, tmp_path)
+
+    with pytest.raises(CourtLoaderError) as exc_info:
         load_court("default", _registry())
+
+    message = str(exc_info.value)
+    assert "fake-court-a" in message
+    assert "fake-court-b" in message
 
 
 def test_unknown_court_name_lists_available(tmp_path, monkeypatch):

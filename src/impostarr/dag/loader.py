@@ -15,21 +15,31 @@ the filename), resolved through the owning `Distribution`'s `files`/
 executes as a result of loading a court.
 
 Data-only enforcement: for any distribution that declares an
-`impostarr.courts` entry point, every `.py` file in its `RECORD` must be an
-empty `__init__.py` -- "empty" is decided by `RECORD`'s recorded byte size
-being exactly `0` (not by parsing/stripping the file's text; a package that
-wants to pass this check ships a genuinely empty file, which is what
-`impostarr_court_default` does). Any other `.py` file, or a non-empty
-`__init__.py`, fails the whole distribution with the offending filename
-named in the error. This check only runs for distributions that declare a
-court entry point -- unrelated installed packages (fastapi, pydantic, ...)
-are not scanned.
+`impostarr.courts` entry point, every `__init__.py` (any depth) must be 0
+bytes -- decided by `RECORD`'s recorded byte size being exactly `0` (not by
+parsing/stripping the file's text; a package that wants to pass this check
+ships a genuinely empty file, which is what `impostarr_court_default` does)
+-- and no other `.py` file may exist at all. Any violation fails the whole
+distribution with the offending filename named in the error. This check
+only runs for distributions that declare a court entry point -- unrelated
+installed packages (fastapi, pydantic, ...) are not scanned.
 
 Fail-closed on an unreadable file list: `Distribution.files` is `None`
 (not `[]`) when the distribution has no `RECORD` (or equivalent) to read --
 that means "unverifiable", not "zero files", and a court distribution with
 no way to enumerate its files is rejected outright rather than treated as
 compliant.
+
+Isolation: a distribution that fails the data-only check, can't be read
+(`_read_court_text` wraps `FileNotFoundError`/`OSError` as
+`CourtLoaderError`, naming the distribution and the entry-point pointer), or
+fails to parse is logged (`logger.exception`) and skipped by
+`_discover_documents` -- one bad community wheel never blocks the others,
+matching `plugins/loader.py`'s disable-the-plugin-not-the-app convention.
+That isolation applies to *loading* failures only: two distributions that
+each load successfully but publish the same document `name:` is a fail-closed
+case, raised by `load_court` (not discovery) when that name is requested,
+naming every distribution that published it.
 
 `load_court(name, registry)` finds the document whose `name:` matches (error
 lists the available names otherwise), then validates every node against a
@@ -74,6 +84,7 @@ which is fine since it only happens at startup (Task 11).
 from __future__ import annotations
 
 import importlib.metadata as importlib_metadata
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib.metadata import Distribution
@@ -85,6 +96,8 @@ from pydantic import BaseModel, ValidationError
 from ..plugins.judge import JudgePlugin
 from ..plugins.loader import LoadedPlugin
 from .document import CourtDocument, CourtDocumentError, CourtNode, parse_court_document
+
+logger = logging.getLogger(__name__)
 
 COURT_ENTRY_POINT_GROUP = "impostarr.courts"
 
@@ -144,33 +157,64 @@ def _check_data_only(dist: Distribution) -> None:
 
 def _read_court_text(dist: Distribution, ep_module: str, ep_attr: str) -> str:
     relpath = f"{ep_module.replace('.', '/')}/{ep_attr}"
-    return Path(dist.locate_file(relpath)).read_text()
+    try:
+        return Path(dist.locate_file(relpath)).read_text()
+    except OSError as exc:
+        raise CourtLoaderError(
+            f"{dist.name}: cannot read court document at {ep_module}:{ep_attr}: {exc}"
+        ) from exc
 
 
 def discover_court_documents() -> list[CourtDocument]:
-    """Enumerates every `impostarr.courts` entry point across installed
-    distributions and parses each pointed-at file into a `CourtDocument`.
-    Never calls `EntryPoint.load()`."""
-    documents: list[CourtDocument] = []
+    """Every successfully loaded court document, across all installed court
+    distributions. A distribution/entry point that fails the data-only
+    check, can't be read, or doesn't parse is logged and skipped -- one bad
+    community wheel never blocks the others, mirroring `plugins/loader.py`'s
+    disable-the-plugin-not-the-app convention."""
+    return [doc for _, doc in _discover_documents()]
+
+
+def _discover_documents() -> list[tuple[str, CourtDocument]]:
+    found: list[tuple[str, CourtDocument]] = []
     for dist in _distributions():
         eps = [ep for ep in dist.entry_points if ep.group == COURT_ENTRY_POINT_GROUP]
         if not eps:
             continue
-        _check_data_only(dist)
+        try:
+            _check_data_only(dist)
+        except CourtDocumentError:
+            logger.exception(
+                "court distribution %r failed the data-only check; skipping", dist.name
+            )
+            continue
         for ep in eps:
-            text = _read_court_text(dist, ep.module, ep.attr)
-            documents.append(parse_court_document(text))
-    return documents
+            try:
+                text = _read_court_text(dist, ep.module, ep.attr)
+                doc = parse_court_document(text)
+            except CourtDocumentError:
+                logger.exception(
+                    "court distribution %r entry point %r failed to load; skipping",
+                    dist.name,
+                    ep.name,
+                )
+                continue
+            found.append((dist.name, doc))
+    return found
 
 
 def load_court(name: str, registry: Registry) -> CourtDocument:
-    documents = discover_court_documents()
-    matches = [doc for doc in documents if doc.name == name]
+    found = _discover_documents()
+    matches = [(dist_name, doc) for dist_name, doc in found if doc.name == name]
     if not matches:
-        available = sorted({doc.name for doc in documents})
+        available = sorted({doc.name for _, doc in found})
         raise CourtLoaderError(f"unknown court {name!r}; available courts: {available}")
+    if len(matches) > 1:
+        sources = sorted({dist_name for dist_name, _ in matches})
+        raise CourtLoaderError(
+            f"court name {name!r} is published by multiple distributions: {sources}"
+        )
 
-    doc = matches[0]
+    _, doc = matches[0]
     _validate_node(doc.root, registry)
     return doc
 

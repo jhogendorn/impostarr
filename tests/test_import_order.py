@@ -45,3 +45,18 @@ def test_normalize_then_plugins_judge():
 def test_plugins_judge_alone():
     result = _run("import impostarr.plugins.judge")
     assert result.returncode == 0, result.stderr
+
+
+def test_dag_loader_then_plugins():
+    """Pins `dag/loader.py`'s docstring claim: it is deliberately NOT
+    re-exported from `dag/__init__.py`, so `impostarr.dag` never gains a
+    transitive edge into `impostarr.plugins` (loader.py imports
+    `..plugins.judge`/`..plugins.loader`, the reverse of `plugins/judge.py`'s
+    existing edge into `impostarr.dag`)."""
+    result = _run("import impostarr.dag.loader; import impostarr.plugins")
+    assert result.returncode == 0, result.stderr
+
+
+def test_plugins_then_dag_loader():
+    result = _run("import impostarr.plugins; import impostarr.dag.loader")
+    assert result.returncode == 0, result.stderr
