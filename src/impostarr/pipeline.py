@@ -1,5 +1,5 @@
-"""Worker pipeline: `process_job` runs one job through asset extraction,
-identifier plugins, scoring/routing, verdict persistence, and remediation.
+"""Worker pipeline: `process_job` runs one job through asset extraction, the
+court engine, scoring/routing, verdict persistence, and remediation.
 
 Stage caching: probe/audio/subs/frames each compute the same
 `assets.extract.fingerprint()` the extractor itself would use *before*
@@ -13,18 +13,18 @@ existence-only (no fingerprint check) per spec: any `transcript` asset row
 means "already transcribed for this file", not"unchanged since transcript
 was last extracted" — the audio slice is expected to be stable input.
 
-Plugin caching: `plugin_results` rows are looked up by `(job_id,
-plugin_name, input_fingerprint)`; the fingerprint folds in plugin
-name+version, plugin config, the asset fingerprints the plugin could see,
-the claimed ident, and a digest of the series context, so any of those
-changing invalidates the cache and re-runs `identify()`. Only a cached
-`status="ok"` row is reused, though: "abstain"/"error" are environmental
-or transient (missing reference subtitle, provider outage, a transient
-exception, ...), not a verdict about the input itself, so replaying them
-would permanently freeze a job as inconclusive/errored even once the
-underlying environment is fixed. Rows are inserted one per execution
-(append-style, no upsert) rather than updated in place, so a job's
-`plugin_results` history shows every attempt.
+Identification: `deps.court_doc` (a validated `dag.document.CourtDocument`)
+and `deps.registry` (a `dag.loader.Registry` of loaded experts/judges) drive
+`dag.executor.run_court()`, which evaluates the whole expert/judge tree for
+this job -- including its own `plugin_results` caching/persistence (keyed by
+node path + config fingerprint + the same asset/claimed/series-digest inputs
+`_run_plugin_stage` used to fold in) and the claimed-key rule. `process_job`
+no longer talks to `plugin_results` or individual plugins directly; it
+builds a `dag.executor.JobContext` from the assets/claimed-ident/series-
+context/asset-fingerprints it already assembled, and derives the routing
+`ScoreSheet` from the resulting ruling via `dag.adapter.sheet_from_ruling()`.
+The full ruling tree is also serialized onto the verdict's `ruling` column
+(`NodeReport.model_dump(mode="json")`) for the inspect panel's evidence view.
 
 Dupe detection (spec: "Dupe check"): frame-hash similarity against other
 files' stored `frame_hashes` is computed and logged (`log.warning`) for
@@ -52,15 +52,13 @@ the caller's (worker.py's) concern, not a pipeline failure.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import xxhash
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from impostarr import jobs
@@ -68,19 +66,14 @@ from impostarr.api.events import EventBus
 from impostarr.assets import extract
 from impostarr.assets.transcribe import TranscribeError, Transcriber
 from impostarr.config import Settings, SonarrInstance
+from impostarr.dag.adapter import sheet_from_ruling
+from impostarr.dag.document import CourtDocument
+from impostarr.dag.executor import JobContext, run_court
+from impostarr.dag.loader import Registry
 from impostarr.models import Asset, File, FrameHash, Job, PhashCorpusEntry, Verdict
-from impostarr.models import PluginResult as PluginResultRow
-from impostarr.normalize import normalize
-from impostarr.plugins.base import (
-    AssetBundle,
-    Candidate,
-    ClaimedIdent,
-    PluginResult,
-    SeriesContext,
-)
-from impostarr.plugins.loader import LoadedPlugin
+from impostarr.plugins.base import AssetBundle, ClaimedIdent, SeriesContext
 from impostarr.remediate import Remediator
-from impostarr.scoring import InstanceFlags, PluginOutcome, Remap, aggregate, route
+from impostarr.scoring import InstanceFlags, Remap, route
 from impostarr.sonarr import SonarrClient
 
 logger = logging.getLogger(__name__)
@@ -97,7 +90,8 @@ class PipelineDeps:
     sonarr_client: SonarrClient
     settings: Settings
     instance_cfg: SonarrInstance
-    plugins: list[LoadedPlugin]
+    court_doc: CourtDocument
+    registry: Registry
     transcriber: Transcriber
     refsubs: Any
     worker_id: str
@@ -438,132 +432,6 @@ def _check_duplicates(
     return best
 
 
-# -- plugin stage ------------------------------------------------------
-
-
-def _plugin_fingerprint(
-    loaded: LoadedPlugin,
-    asset_fingerprints: dict[str, Any],
-    claimed: ClaimedIdent,
-    ctx: SeriesContext,
-) -> str:
-    series_digest = xxhash.xxh64(
-        json.dumps(ctx.model_dump(mode="json"), sort_keys=True).encode()
-    ).hexdigest()
-    payload = {
-        "plugin_name": loaded.plugin.name,
-        "plugin_version": loaded.plugin.version,
-        "plugin_config": loaded.config.model_dump(mode="json") if loaded.config is not None else None,
-        "asset_fingerprints": asset_fingerprints,
-        "claimed": claimed.model_dump(mode="json"),
-        "series_digest": series_digest,
-    }
-    encoded = json.dumps(payload, sort_keys=True)
-    return xxhash.xxh64(encoded.encode()).hexdigest()
-
-
-def _plugin_executions_today(session: Session, plugin_name: str) -> int:
-    """Count of `plugin_results` rows for `plugin_name` created since UTC
-    midnight -- an execution is a real `identify()` call that produced a
-    row (cache hits and budget-synthesized abstains don't insert one), so
-    this is the true per-UTC-day call count `PluginConfig.daily_budget`
-    gates."""
-    start_of_day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    return session.execute(
-        select(func.count(PluginResultRow.id)).where(
-            PluginResultRow.plugin_name == plugin_name,
-            PluginResultRow.created_at >= start_of_day,
-        )
-    ).scalar_one()
-
-
-async def _run_plugin_stage(
-    session: Session,
-    job: Job,
-    deps: PipelineDeps,
-    bundle: AssetBundle,
-    claimed: ClaimedIdent,
-    ctx: SeriesContext,
-    asset_fingerprints: dict[str, Any],
-) -> list[PluginOutcome]:
-    outcomes: list[PluginOutcome] = []
-    for loaded in deps.plugins:
-        fp = _plugin_fingerprint(loaded, asset_fingerprints, claimed, ctx)
-        # Only an "ok" result is legitimately cacheable: it means the
-        # plugin actually evaluated the evidence and reached a verdict for
-        # this exact input. "abstain"/"error" are environmental/transient
-        # (missing reference subtitle, a provider outage, a transient
-        # exception, ...) -- reusing them would permanently freeze a job
-        # as inconclusive/errored even after the underlying environment is
-        # fixed, since the input fingerprint itself never changes. Rows are
-        # inserted one per execution (no upsert, see PluginResult's lack of
-        # a unique constraint on this triple), so filtering the lookup to
-        # status="ok" both skips stale non-ok rows AND keeps the query safe
-        # as abstain/error rows accumulate across re-runs (LIMIT 1 orders
-        # by most recent so scalar_one_or_none() never sees >1 row).
-        cached_row = session.execute(
-            select(PluginResultRow)
-            .where(
-                PluginResultRow.job_id == job.id,
-                PluginResultRow.plugin_name == loaded.plugin.name,
-                PluginResultRow.input_fingerprint == fp,
-                PluginResultRow.status == "ok",
-            )
-            .order_by(PluginResultRow.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-
-        if cached_row is not None:
-            result = PluginResult(
-                status=cached_row.status,
-                reason=cached_row.reason,
-                candidates=[Candidate.model_validate(c) for c in cached_row.candidates],
-            )
-        elif (
-            loaded.daily_budget is not None
-            and _plugin_executions_today(session, loaded.plugin.name) >= loaded.daily_budget
-        ):
-            # Budget exceeded: skip the actual identify() call entirely and
-            # synthesize an abstain instead. Deliberately NOT persisted as
-            # a plugin_results row -- doing so would count toward (and
-            # inflate) the very execution count this check reads, and an
-            # execution never actually happened.
-            logger.info(
-                "plugin %s daily budget (%s) reached, skipping execution",
-                loaded.plugin.name, loaded.daily_budget,
-            )
-            result = PluginResult(status="abstain", reason="daily budget reached")
-        else:
-            try:
-                result = await loaded.plugin.identify(claimed, bundle, ctx)
-            except Exception as exc:  # a plugin bug must not kill the job
-                logger.exception("plugin %s raised during identify", loaded.plugin.name)
-                result = PluginResult(status="error", reason=f"plugin raised: {exc!r}")
-
-            normalized_for_row = [normalize(c, ctx, claimed) for c in result.candidates]
-            row = PluginResultRow(
-                job_id=job.id,
-                plugin_name=loaded.plugin.name,
-                plugin_version=loaded.plugin.version,
-                status=result.status,
-                reason=result.reason,
-                candidates=[c.model_dump(mode="json") for c in result.candidates],
-                normalized=[n.model_dump(mode="json") for n in normalized_for_row],
-                input_fingerprint=fp,
-            )
-            session.add(row)
-            session.commit()
-
-        normalized = [normalize(c, ctx, claimed) for c in result.candidates]
-        outcomes.append(
-            PluginOutcome(
-                plugin_name=loaded.plugin.name, weight=loaded.weight,
-                result=result, normalized=normalized,
-            )
-        )
-    return outcomes
-
-
 # -- phash corpus --------------------------------------------------------
 
 
@@ -676,11 +544,15 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
                 if frame_seq else None,
             }
 
-            outcomes = await _run_plugin_stage(
-                session, job, deps, bundle, claimed, ctx, asset_fingerprints
+            job_ctx = JobContext(
+                job_id=job.id,
+                assets=bundle,
+                claimed=claimed,
+                series_ctx=ctx,
+                asset_fingerprints=asset_fingerprints,
             )
-
-            sheet = aggregate(outcomes, frozenset(claimed.episode_ids), deps.settings.scoring)
+            ruling = await run_court(deps.court_doc, deps.registry, job_ctx, deps.session_factory)
+            sheet = sheet_from_ruling(ruling, frozenset(claimed.episode_ids))
             flags = InstanceFlags(
                 auto_remap=deps.instance_cfg.auto_remap,
                 auto_replace=deps.instance_cfg.auto_replace,
@@ -700,6 +572,7 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
                 proposed_action=proposed_action,
                 source="auto",
                 dupe_info=dupe_info,
+                ruling=ruling.model_dump(mode="json"),
             )
             session.add(verdict)
             session.commit()

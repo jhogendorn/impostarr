@@ -35,16 +35,41 @@ from impostarr.api.events import EventBus
 from impostarr.api.logbuffer import RingBufferHandler
 from impostarr.api.routes import router
 from impostarr.config import Settings, SonarrInstance, load_settings
+from impostarr.dag.document import parse_court_document
+from impostarr.dag.loader import build_registry
 from impostarr.db import init_db, make_session_factory
 from impostarr.discovery import Discoverer
 from impostarr.pipeline import PipelineDeps
-from impostarr.plugins.loader import activate_plugin_overlay, ensure_external_plugins, load_plugins
+from impostarr.plugins.loader import (
+    activate_plugin_overlay,
+    ensure_external_plugins,
+    load_judges,
+    load_plugins,
+)
 from impostarr.plugins.transcribers import load_transcriber
 from impostarr.refsubs import RefSubService
 from impostarr.sonarr import SonarrClient
 from impostarr.worker import WorkerPool
 
 logger = logging.getLogger(__name__)
+
+# TODO(court-core Task 11): this hardcodes the shape `impostarr_court_default`
+# will ship as a data-only court package (`docs/specs/2026-08-19-court-design.md`),
+# once `settings.court` exists to select it by name. For now it's the only
+# court `create_app` ever loads -- logodds root, outlier rejection on
+# (matching today's `ScoringConfig()` default), hearing all three shipped
+# experts with no per-node config, reproducing the pre-court engine's
+# default behaviour exactly.
+_INTERIM_DEFAULT_COURT_YAML = """
+name: interim-default
+court:
+  - judge: logodds
+    config: {reject_outliers: true}
+    hears:
+      - expert: whisper-subs
+      - expert: subs-llm
+      - expert: transcript-llm
+"""
 
 
 @dataclass
@@ -117,6 +142,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ensure_external_plugins(settings.plugins.sources, settings.state_dir, plugin_venv_dir)
     activate_plugin_overlay(plugin_venv_dir)
     loaded_plugins = load_plugins(settings)
+    loaded_judges = load_judges()
+    registry = build_registry(loaded_plugins, loaded_judges)
+    court_doc = parse_court_document(_INTERIM_DEFAULT_COURT_YAML)
 
     transcriber = load_transcriber(settings)
     event_bus = EventBus()
@@ -151,7 +179,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sonarr_client=client,
             settings=settings,
             instance_cfg=instance_cfg,
-            plugins=loaded_plugins,
+            court_doc=court_doc,
+            registry=registry,
             transcriber=transcriber,
             refsubs=refsub_service,
             worker_id=f"pool-{instance_cfg.name}",

@@ -56,9 +56,10 @@ def test_downgrade_then_upgrade_round_trip_preserves_head_columns(tmp_path):
     dsn = resolve_dsn(settings)
     cfg = _alembic_config(dsn)
 
-    # -4 from head (court node reports -> verdict apply_at -> trash_items ->
-    # sync timestamps/dupe info) lands on the initial schema revision.
-    command.downgrade(cfg, "-4")
+    # -5 from head (verdict ruling -> court node reports -> verdict apply_at
+    # -> trash_items -> sync timestamps/dupe info) lands on the initial
+    # schema revision.
+    command.downgrade(cfg, "-5")
     insp = sa.inspect(engine)
     instance_cols = {c["name"] for c in insp.get_columns("instances")}
     assert "last_polled_at" not in instance_cols
@@ -89,15 +90,16 @@ def test_fresh_db_migrates_to_head_with_trash_items_table(tmp_path):
 
 
 def test_trash_items_migration_downgrades_alone(tmp_path):
-    """Downgrading past the court-node-reports and verdict-apply_at
-    revisions (-3 from head) must drop only trash_items, leaving the
-    sync-timestamps/dupe-info columns from the prior revision intact."""
+    """Downgrading past the verdict-ruling, court-node-reports, and
+    verdict-apply_at revisions (-4 from head) must drop only trash_items,
+    leaving the sync-timestamps/dupe-info columns from the prior revision
+    intact."""
     settings = Settings(state_dir=tmp_path)
     engine = init_db(settings)
     dsn = resolve_dsn(settings)
     cfg = _alembic_config(dsn)
 
-    command.downgrade(cfg, "-3")
+    command.downgrade(cfg, "-4")
     insp = sa.inspect(engine)
     assert "trash_items" not in insp.get_table_names()
     instance_cols = {c["name"] for c in insp.get_columns("instances")}
@@ -108,15 +110,16 @@ def test_trash_items_migration_downgrades_alone(tmp_path):
 
 
 def test_verdict_apply_at_migration_downgrades_alone(tmp_path):
-    """Downgrading past the court-node-reports revision and the
-    verdict-apply_at revision (-2 from head) must drop the apply_at column,
-    leaving trash_items and the sync-timestamps/dupe-info columns intact."""
+    """Downgrading past the verdict-ruling and court-node-reports revisions
+    plus the verdict-apply_at revision (-3 from head) must drop the
+    apply_at column, leaving trash_items and the sync-timestamps/dupe-info
+    columns intact."""
     settings = Settings(state_dir=tmp_path)
     engine = init_db(settings)
     dsn = resolve_dsn(settings)
     cfg = _alembic_config(dsn)
 
-    command.downgrade(cfg, "-2")
+    command.downgrade(cfg, "-3")
     insp = sa.inspect(engine)
     verdict_cols = {c["name"] for c in insp.get_columns("verdicts")}
     assert "apply_at" not in verdict_cols
@@ -128,15 +131,16 @@ def test_verdict_apply_at_migration_downgrades_alone(tmp_path):
 
 
 def test_court_node_reports_migration_downgrades_alone(tmp_path):
-    """Downgrading just the court-node-reports revision (-1 from head) must
-    drop only the node-identity/telemetry columns and revert the status
-    CHECK constraint, leaving apply_at, trash_items, and dupe_info intact."""
+    """Downgrading past verdict-ruling to just before the court-node-reports
+    revision (-2 from head) must drop only the node-identity/telemetry
+    columns and revert the status CHECK constraint, leaving apply_at,
+    trash_items, and dupe_info intact."""
     settings = Settings(state_dir=tmp_path)
     engine = init_db(settings)
     dsn = resolve_dsn(settings)
     cfg = _alembic_config(dsn)
 
-    command.downgrade(cfg, "-1")
+    command.downgrade(cfg, "-2")
     insp = sa.inspect(engine)
     plugin_result_cols = {c["name"] for c in insp.get_columns("plugin_results")}
     assert not plugin_result_cols & {
@@ -154,6 +158,36 @@ def test_court_node_reports_migration_downgrades_alone(tmp_path):
     assert "model" in plugin_result_cols
 
 
+def test_verdict_ruling_migration_downgrades_alone(tmp_path):
+    """Downgrading just the verdict-ruling revision (-1 from head) must drop
+    only the ruling column, leaving the node-identity/telemetry columns,
+    apply_at, trash_items, and dupe_info intact."""
+    settings = Settings(state_dir=tmp_path)
+    engine = init_db(settings)
+    dsn = resolve_dsn(settings)
+    cfg = _alembic_config(dsn)
+
+    command.downgrade(cfg, "-1")
+    insp = sa.inspect(engine)
+    verdict_cols = {c["name"] for c in insp.get_columns("verdicts")}
+    assert "ruling" not in verdict_cols
+    assert "apply_at" in verdict_cols
+    assert "dupe_info" in verdict_cols
+    plugin_result_cols = {c["name"] for c in insp.get_columns("plugin_results")}
+    assert "node_path" in plugin_result_cols
+
+    command.upgrade(cfg, "head")
+    assert "ruling" in {c["name"] for c in sa.inspect(engine).get_columns("verdicts")}
+
+
+def test_fresh_db_migrates_to_head_with_verdict_ruling_column(tmp_path):
+    settings = Settings(state_dir=tmp_path)
+    engine = init_db(settings)
+
+    verdict_cols = {c["name"] for c in sa.inspect(engine).get_columns("verdicts")}
+    assert "ruling" in verdict_cols
+
+
 def test_existing_plugin_results_row_survives_court_node_reports_upgrade(tmp_path):
     """A plugin_results row written under the pre-court schema must survive
     the upgrade unchanged, with the new node-identity/telemetry columns
@@ -163,7 +197,7 @@ def test_existing_plugin_results_row_survives_court_node_reports_upgrade(tmp_pat
     dsn = resolve_dsn(settings)
     cfg = _alembic_config(dsn)
 
-    command.downgrade(cfg, "-1")
+    command.downgrade(cfg, "-2")
     with engine.begin() as conn:
         conn.execute(sa.text("PRAGMA foreign_keys=OFF"))
         conn.execute(

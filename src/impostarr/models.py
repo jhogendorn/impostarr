@@ -220,6 +220,11 @@ class Verdict(Base):
     source: Mapped[str] = mapped_column()
     human_ident: Mapped[dict | None] = mapped_column(MutableDict.as_mutable(JSON), default=None)
     dupe_info: Mapped[dict | None] = mapped_column(MutableDict.as_mutable(JSON), default=None)
+    # The full court ruling tree (NodeReport.model_dump(mode="json")) this
+    # verdict's ScoreSheet was derived from -- None for human-sourced
+    # verdicts, which never ran a court. See dag/adapter.py's
+    # sheet_from_ruling() for how the two relate.
+    ruling: Mapped[dict | None] = mapped_column(MutableDict.as_mutable(JSON), default=None)
     apply_at: Mapped[str | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
