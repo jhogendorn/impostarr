@@ -263,11 +263,20 @@ outlier rejection over all three experts, no tiers.
 
 Breaking config change, pre-1.0, no compatibility shim:
 
-- `plugins:` and `scoring:` (fusion/outlier fields) are replaced by two
-  sections: `court: <name>` (default: `default`) selecting the court, and
+- `plugins:` and `scoring:` (fusion/outlier fields) are replaced by three
+  sections: `court: <name>` (default: `default`) selecting the court;
   `extensions: {sources: [...]}` replacing `plugins.sources` as the
   boot-time pip-install list for expert/judge/court wheels (same overlay
-  venv mechanism in `main.py`).
+  venv mechanism in `main.py`); and `experts: {<name>: {<options>}}` —
+  operator-local per-expert options (endpoints, credentials, model
+  choices: deployment infrastructure that a shareable court must never
+  carry).
+- **Config merge rule.** An expert node's effective config = the court
+  node's `config:` (behavioural intent, shareable) overlaid by the
+  operator's `experts.<name>` options (deployment infra) — **operator
+  wins on conflict**. The merge happens in the court-loading path before
+  config-model validation, so a court that works unconfigured also works
+  configured, and validation errors always describe the effective config.
 - **Secrets never live in court documents** — courts are shareable.
   Provider credentials (LLM API keys, OpenSubtitles) stay in `impostarr.yml`
   / env; an expert's `config:` in a court names a provider, and the
