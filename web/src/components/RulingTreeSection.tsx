@@ -144,11 +144,11 @@ function CandidateRow({
         {formatScore(score.confidence)}
       </div>
       <div className={cellClass} title={evidenceTitle}>
-        <span className={`rounded px-1.5 text-[10.5px] ${SOURCE_CHIP_CLASS[chip]}`}>{chip}</span>
+        <span className={`rounded px-1.5 ${SOURCE_CHIP_CLASS[chip]}`}>{chip}</span>
       </div>
       <div className={`truncate ${cellClass}`} title={evidenceTitle}>
         {evidenceEntries.map(([k, v]) => (
-          <span key={k} className="mr-1 rounded bg-slate-800 px-1.5 text-[11px] text-slate-400">
+          <span key={k} className="mr-1 rounded bg-slate-800 px-1.5 text-slate-400">
             {k}={truncate(JSON.stringify(v), 24)}
           </span>
         ))}
@@ -182,7 +182,7 @@ function NodeBand({
       <div style={{ gridColumn: 1, paddingLeft: 16 + depth * 40 }} className="flex items-start">
         <span
           ref={(el) => registerBox(node.node_path, el)}
-          className={`relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 text-[13px] ${STATUS_BOX[node.status]}`}
+          className={`relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 ${STATUS_BOX[node.status]}`}
         >
           <Icon size={15} className={STATUS_ICON[node.status]} />
           {displayName}
@@ -199,19 +199,19 @@ function NodeBand({
           {node.status}: {node.reason ?? '(no reason given)'}
         </div>
       )}
-      <div style={{ gridColumn: 6 }} className="flex items-start justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
+      <div style={{ gridColumn: 6 }} className="flex items-start justify-end text-slate-400 tabular-nums whitespace-nowrap">
         {formatDuration(node.stats.duration_s)}
       </div>
-      <div style={{ gridColumn: 7 }} className="flex items-start justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
+      <div style={{ gridColumn: 7 }} className="flex items-start justify-end text-slate-400 tabular-nums whitespace-nowrap">
         {formatTokens(node.stats.tokens_in, node.stats.tokens_out)}
       </div>
-      <div style={{ gridColumn: 8 }} className="flex items-start justify-end text-xs text-slate-400 tabular-nums whitespace-nowrap">
+      <div style={{ gridColumn: 8 }} className="flex items-start justify-end text-slate-400 tabular-nums whitespace-nowrap">
         {formatCost(node.stats.cost)}
       </div>
       <div
         style={{ gridColumn: 9 }}
         title={modelInfo.title ?? undefined}
-        className="flex items-start text-xs text-slate-400 tabular-nums whitespace-nowrap"
+        className="flex items-start text-slate-400 tabular-nums whitespace-nowrap"
       >
         {modelInfo.text}
       </div>
@@ -254,7 +254,7 @@ function computeEdges(flat: FlatNode[], boxes: Map<string, HTMLElement>, contain
 
 function Legend() {
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+    <div className="mb-2 flex flex-wrap items-center gap-3 text-xs text-slate-400">
       <span className="flex items-center gap-1">
         <span className={`h-2.5 w-2.5 rounded-sm border ${STATUS_BOX.ok}`} /> ok
       </span>
@@ -313,7 +313,7 @@ function RulingTreeSection({ detail, onSelectEpisode }: { detail: JobDetail; onS
     <section className="glow-panel rounded-lg p-4">
       <h3 className="mb-2 font-medium text-slate-200">Ruling</h3>
       <Legend />
-      <div ref={containerRef} className="relative">
+      <div ref={containerRef} className="relative text-xs">
         <svg
           data-testid="ruling-tree-edges"
           aria-hidden="true"
@@ -333,7 +333,7 @@ function RulingTreeSection({ detail, onSelectEpisode }: { detail: JobDetail; onS
          * content box is 18px wider and its labels drift up to 9px off the
          * band columns (invisible to jsdom; caught by scripts/verify-ruling-tree.mjs). */}
         <div
-          className="mb-1 grid gap-x-3 border-x border-transparent px-2 text-[11px] uppercase text-slate-500"
+          className="mb-1 grid gap-x-3 border-x border-transparent px-2 uppercase text-slate-500"
           style={{ gridTemplateColumns: RULING_GRID_COLUMNS }}
         >
           {HEADER_LABELS.map((label) => (
