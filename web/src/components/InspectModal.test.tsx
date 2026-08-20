@@ -36,41 +36,39 @@ describe('InspectModal (v4)', () => {
     vi.clearAllMocks()
   })
 
-  // -- structural order: sticky header (A+B), then C, D, E, F -------------
+  // -- structural order: banner+action bar (A+B) as ordinary scrolling
+  // content, then C, D, E, F, all inside one scroll container -----------
 
-  it('the sticky header holds the action bar, with no old title/subtitle identity row above it', async () => {
+  it('the banner + action bar are ordinary scrolling content — no sticky/fixed positioning anywhere between them and the panel’s single scroll container', async () => {
     getJobMock.mockResolvedValue(jobDetailFixture)
     render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)
 
     const applyRemap = await screen.findByRole('combobox', { name: 'Apply Remap' })
-    const stickyHeader = applyRemap.closest('.sticky')!
-    expect(stickyHeader).toHaveClass('top-0')
-    // Opaque background matching the modal surface, and a bottom border
-    // separating it from the scrolling content beneath — content must
-    // never show through the pinned header while scrolling.
-    expect(stickyHeader).toHaveClass('bg-slate-900')
-    expect(stickyHeader).toHaveClass('border-b')
-    expect(stickyHeader).toHaveClass('border-slate-800')
+    const scrollContainer = applyRemap.closest('.overflow-y-auto')!
+    expect(scrollContainer).not.toBeNull()
+
+    for (let el: HTMLElement | null = applyRemap; el && el !== scrollContainer; el = el.parentElement) {
+      expect(el.className).not.toMatch(/\bsticky\b/)
+      expect(el.className).not.toMatch(/\bfixed\b/)
+    }
+
     // The old filename/title heading is gone entirely — only a visually
     // hidden DialogTitle remains, for assistive tech.
     expect(screen.queryByText('Show.S01E01.mkv')).not.toBeInTheDocument()
   })
 
-  it('the sticky header sits inside its own scroll container, separate from the rounded/clipping dialog panel — the fix for content bleeding above the pinned header (position:sticky + border-radius + overflow-auto on one element is a known browser quirk)', async () => {
+  it('the banner/action bar block and the rest of the panel content (Plugin Results et al.) share one scroll container', async () => {
     getJobMock.mockResolvedValue(jobDetailFixture)
     render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)
 
     const applyRemap = await screen.findByRole('combobox', { name: 'Apply Remap' })
-    const stickyHeader = applyRemap.closest('.sticky')!
-    const scrollContainer = stickyHeader.parentElement!
+    const pluginResults = await screen.findByText('Plugin Results')
     const dialogPanel = document.body.querySelector('.max-w-7xl')!
 
+    const scrollContainer = applyRemap.closest('.overflow-y-auto')!
     expect(scrollContainer).not.toBe(dialogPanel)
-    expect(scrollContainer).toHaveClass('overflow-y-auto')
-    // The scrolling container itself carries no padding — the sticky header
-    // sits flush against its real top edge without relying on a
-    // negative-margin bleed trick.
-    expect(scrollContainer.className).not.toMatch(/\bp-6\b/)
+    expect(scrollContainer).toContainElement(applyRemap)
+    expect(scrollContainer).toContainElement(pluginResults)
     expect(dialogPanel).toHaveClass('overflow-hidden')
     expect(dialogPanel).toHaveClass('rounded-lg')
     expect(dialogPanel).toContainElement(scrollContainer as HTMLElement)
@@ -88,33 +86,31 @@ describe('InspectModal (v4)', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
-  it('pins the Close button to the DialogPanel corner, above the sticky header, with a comfortable hit area', async () => {
+  it('renders a red, circular close button straddling the panel’s top-right border, with a lucide icon (not a ✕ character)', async () => {
     getJobMock.mockResolvedValue(jobDetailFixture)
     render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)
 
     const closeButton = await screen.findByRole('button', { name: 'Close' })
     const dialogPanel = document.body.querySelector('.max-w-7xl')!
 
-    // Direct child of the rounded DialogPanel itself (not the sticky
-    // header, which only scrolls with the header's own stacking context),
-    // so its inset reads against the modal's real top-right corner.
-    expect(closeButton.parentElement).toBe(dialogPanel)
-    expect(dialogPanel).toHaveClass('relative')
+    // Sits outside DialogPanel's own overflow clip, on the relative
+    // wrapper around it, straddling the panel's real top-right corner.
+    expect(closeButton.parentElement).not.toBe(dialogPanel)
+    expect(closeButton.parentElement).toContainElement(dialogPanel as HTMLElement)
+    expect(closeButton.parentElement).toHaveClass('relative')
 
-    // Symmetric inset from both edges, and above the sticky header's z-20
-    // so it's never overlapped or covered while the body scrolls.
     expect(closeButton).toHaveClass('absolute')
-    expect(closeButton).toHaveClass('right-3')
-    expect(closeButton).toHaveClass('top-3')
-    expect(closeButton).toHaveClass('z-30')
+    expect(closeButton).toHaveClass('-right-3')
+    expect(closeButton).toHaveClass('-top-3')
 
-    // Comfortable hit area (~32px) beyond just the glyph's own box.
-    expect(closeButton).toHaveClass('h-8')
-    expect(closeButton).toHaveClass('w-8')
+    // Red circular styling reads as the exit.
+    expect(closeButton).toHaveClass('rounded-full')
+    expect(closeButton).toHaveClass('bg-red-600')
 
-    // Icon/aria semantics unchanged.
+    // Icon/aria semantics: lucide svg, not a ✕ text glyph.
     expect(closeButton).toHaveAttribute('aria-label', 'Close')
-    expect(closeButton).toHaveTextContent('✕')
+    expect(closeButton).not.toHaveTextContent('✕')
+    expect(closeButton.querySelector('svg')).toBeInTheDocument()
   })
 
   it('the dialog panel carries the elevated indigo glow treatment', async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from '@headlessui/react'
+import { X } from 'lucide-react'
 import { getJob } from '../api/client'
 import type { JobDetail } from '../api/types'
 import { collectAlternates, defaultPreviewEpisodeId } from '../lib/inspectData'
@@ -22,8 +23,9 @@ interface InspectModalProps {
 /** Inspect panel v4. Content order: (A) proposed-action banner — ALWAYS
  * renders now, even with no proposal (item 5); (B) action bar, whose
  * Apply Remap combobox+confirm-button is the single control for
- * previewing/performing a remap (item 1) — both sticky at the top
- * together; (C) two-column comparison (Sonarr-label/Content-Identity
+ * previewing/performing a remap (item 1) — both ordinary scrolling content
+ * at the top of the panel, no different from any other section; (C)
+ * two-column comparison (Sonarr-label/Content-Identity
  * columns, confidence badge, timeline scrubber moved inside the LHS
  * column below Framegrabs — item 4); (D) the court ruling tree
  * (`RulingTreeSection`) when `detail.report_tree` is present, else the flat
@@ -115,83 +117,71 @@ function InspectModal({ jobId, open, onClose, onChanged }: InspectModalProps) {
     <Dialog open={open} onClose={onClose} className="relative z-50">
       <DialogBackdrop className="fixed inset-0 bg-black/70" />
       <div className="fixed inset-0 flex items-center justify-center p-4">
-        <DialogPanel className="glow-elevated relative flex max-h-[85vh] w-[90vw] max-w-7xl flex-col overflow-hidden rounded-lg bg-slate-900 text-slate-100">
-          <DialogTitle className="sr-only">{`Job #${jobId} inspect panel`}</DialogTitle>
+        {/* Positioning wrapper: lets the close button straddle the modal's
+         * actual border, which DialogPanel's own overflow-hidden clip would
+         * otherwise cut off. */}
+        <div className="relative">
+          <DialogPanel className="glow-elevated flex max-h-[85vh] w-[90vw] max-w-7xl flex-col overflow-hidden rounded-lg bg-slate-900 text-slate-100">
+            <DialogTitle className="sr-only">{`Job #${jobId} inspect panel`}</DialogTitle>
 
-          {/* Positioned against DialogPanel itself (not the sticky header
-           * below, which is only a scrolling child) so the inset reads
-           * against the modal's own top-right corner and radius, and
-           * z-30 so it stays above the sticky header's z-20 rather than
-           * scrolling as part of the banner row. */}
+            {/* Single scroll container for the whole panel. The banner +
+             * action bar (Sections A + B) are its first ordinary child —
+             * plain flow content, not pinned or lifted out — so they scroll
+             * away with everything below exactly like ComparisonSection
+             * does. */}
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="px-6 pb-4 pt-6">
+                {/* Sections A (banner) + B (action bar) share one glow
+                 * section (item 3). */}
+                <div className="glow-panel rounded-lg p-4">
+                  {detail && <ProposedActionBanner job={detail} hoverKey={hoverKey} />}
+                  {detail && selectedEpisodeId !== null && (
+                    <ActionBar
+                      job={detail}
+                      onChanged={handleChanged}
+                      selectedEpisodeId={selectedEpisodeId}
+                      onSelectEpisode={onSelectEpisode}
+                      candidates={candidates}
+                      allEpisodes={allEpisodes}
+                      hoverKey={hoverKey}
+                      setHoverKey={setHoverKey}
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="px-6 pb-6">
+                {loading && <p className="mt-4 text-sm text-slate-400">Loading…</p>}
+                {error && <p className="mt-4 text-sm text-red-400">{error}</p>}
+
+                {detail && selectedEpisodeId !== null && (
+                  <div className="mt-6 space-y-6 text-sm">
+                    <ComparisonSection detail={detail} selectedEpisodeId={selectedEpisodeId} candidates={candidates} />
+                    {detail.report_tree ? (
+                      <RulingTreeSection detail={detail} selectedEpisodeId={selectedEpisodeId} onSelectEpisode={onSelectEpisode} />
+                    ) : (
+                      <PluginResultsSection detail={detail} />
+                    )}
+                    <DetailsSection detail={detail} />
+                    <DatapackSection jobId={detail.job.id} />
+                  </div>
+                )}
+              </div>
+            </div>
+          </DialogPanel>
+
+          {/* Close button straddles the panel's top-right border — outside
+           * the panel's clip via the relative wrapper, red so it reads as
+           * the exit, never part of the document flow inside. */}
           <button
             type="button"
             aria-label="Close"
             onClick={onClose}
-            className="absolute right-3 top-3 z-30 flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            className="absolute -right-3 -top-3 z-30 flex h-9 w-9 items-center justify-center rounded-full border border-red-400/70 bg-red-600 text-white shadow-lg hover:bg-red-500"
           >
-            ✕
+            <X size={16} />
           </button>
-
-          {/* Scroll container is a separate element from the rounded,
-           * clipping DialogPanel above: `position: sticky` combined with
-           * `border-radius` + `overflow-auto` on the *same* element is a
-           * known browser quirk that throws off the sticky offset
-           * calculation, leaving a gap the scrolling content bleeds through
-           * above the "stuck" header. Splitting the clip (DialogPanel,
-           * overflow-hidden + rounded-lg, not scrolling) from the scroll
-           * (this div, overflow-y-auto, square) fixes it — DialogPanel's
-           * own clip still rounds this div's contents, including the
-           * sticky header once it reaches the top. */}
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {/* Sections A + B share this sticky header. No horizontal/top
-             * padding on the scroll container above means this can sit
-             * flush against the scrollport's real top edge — no
-             * negative-margin bleed trick needed. pt-6 matches px-6 so the
-             * gap from the modal's top edge to the banner reads the same as
-             * the side gaps (previously pt-4, visibly tighter than px-6). */}
-            <div className="sticky top-0 z-20 border-b border-slate-800 bg-slate-900 px-6 pb-4 pt-6">
-              {/* Sections A (banner) + B (action bar) now share one
-               * bordered/glow section (item 3) instead of two separate
-               * blocks. pr-10 clears the close button pinned to the
-               * DialogPanel corner above — kept on the banner's own line
-               * only (not the whole section) so ActionBar's row keeps its
-               * full width. */}
-              <div className="glow-panel rounded-lg p-4">
-                <div className="pr-10">{detail && <ProposedActionBanner job={detail} hoverKey={hoverKey} />}</div>
-                {detail && selectedEpisodeId !== null && (
-                  <ActionBar
-                    job={detail}
-                    onChanged={handleChanged}
-                    selectedEpisodeId={selectedEpisodeId}
-                    onSelectEpisode={onSelectEpisode}
-                    candidates={candidates}
-                    allEpisodes={allEpisodes}
-                    hoverKey={hoverKey}
-                    setHoverKey={setHoverKey}
-                  />
-                )}
-              </div>
-            </div>
-
-            <div className="px-6 pb-6">
-              {loading && <p className="mt-4 text-sm text-slate-400">Loading…</p>}
-              {error && <p className="mt-4 text-sm text-red-400">{error}</p>}
-
-              {detail && selectedEpisodeId !== null && (
-                <div className="mt-6 space-y-6 text-sm">
-                  <ComparisonSection detail={detail} selectedEpisodeId={selectedEpisodeId} candidates={candidates} />
-                  {detail.report_tree ? (
-                    <RulingTreeSection detail={detail} selectedEpisodeId={selectedEpisodeId} onSelectEpisode={onSelectEpisode} />
-                  ) : (
-                    <PluginResultsSection detail={detail} />
-                  )}
-                  <DetailsSection detail={detail} />
-                  <DatapackSection jobId={detail.job.id} />
-                </div>
-              )}
-            </div>
-          </div>
-        </DialogPanel>
+        </div>
       </div>
     </Dialog>
   )
