@@ -187,8 +187,7 @@ export const jobDetailFixture: JobDetail = {
       candidates: [
         {
           confidence: 0.92,
-          ident: { series: 'claimed', season: 1, episodes: [1] },
-          numbering: 'tvdb',
+          ident: { series: 'claimed', season: 1, episodes: [1], source: 'tvdb' },
           evidence: {},
         },
       ],

@@ -132,6 +132,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 
+from impostarr.numbering import EpisodeNumbering
 from impostarr.plugins.base import (
     AssetBundle,
     Candidate,
@@ -226,7 +227,7 @@ def _series_ext_ids(series: dict[str, Any]) -> dict[str, Any]:
 
 class WhisperSubsPlugin(IdentifierPlugin):
     name = "whisper-subs"
-    version = "1.1.0"
+    version = "2.0.0"
     config_model = WhisperSubsConfig
 
     def __init__(self, config: WhisperSubsConfig | None = None) -> None:
@@ -267,8 +268,11 @@ class WhisperSubsPlugin(IdentifierPlugin):
                 *(
                     ctx.refsubs.get(
                         ext_ids,
-                        claimed.season,
-                        ep["episode_number"],
+                        EpisodeNumbering(
+                            season=claimed.season,
+                            episode=ep["episode_number"],
+                            source="tvdb",
+                        ),
                         language=transcript_language,
                         episode_title=ep.get("title"),
                         series_episode_titles=all_titles,
@@ -291,9 +295,11 @@ class WhisperSubsPlugin(IdentifierPlugin):
                     Candidate(
                         confidence=discounted_ratio,
                         ident=CandidateIdent(
-                            series="claimed", season=claimed.season, episodes=[ep_num]
+                            series="claimed",
+                            season=claimed.season,
+                            episodes=[ep_num],
+                            source="tvdb",
                         ),
-                        numbering="tvdb",
                         evidence={
                             "source": "subtitle-similarity",
                             "match_ratio": ratio,

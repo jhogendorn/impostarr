@@ -147,7 +147,11 @@ def _build_claimed_ident(file: File, episodes: list[dict[str, Any]]) -> ClaimedI
     if resolved is None:
         return None
     season, numbers = resolved
-    return ClaimedIdent(season=season, episodes=numbers, episode_ids=list(file.episode_ids))
+    # Sonarr numbers by TVDB; the claim's numbers are source-bound like
+    # everyone else's (impostarr.numbering).
+    return ClaimedIdent(
+        season=season, episodes=numbers, episode_ids=list(file.episode_ids), source="tvdb"
+    )
 
 
 # -- asset stage helpers ------------------------------------------------
@@ -467,6 +471,7 @@ def _write_phash_corpus(
         external_ids=_external_ids_from_series(series),
         season=season,
         episodes=numbers,
+        numbering_source="tvdb",
         confidence=confidence,
         source="auto",
     )

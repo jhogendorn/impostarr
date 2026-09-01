@@ -1,5 +1,12 @@
 """Normalize plugin candidates to Sonarr episode ids.
 
+This is the one sanctioned conversion point between numbering sources
+(`impostarr.numbering`): a candidate's numbers arrive bound to an
+`ident.source`, get mapped through that source's own matcher against
+Sonarr's per-episode mapping fields, and leave as episode ids — the only
+representation that compares across sources. Nothing else in the app may
+equate numbers from different sources.
+
 Pure, no I/O. `ctx.episodes` is assumed to be a list of `Episode.model_dump()`
 dicts (see `impostarr.sonarr.types.Episode`) — field names are therefore
 snake_case (`season_number`, `episode_number`, `absolute_episode_number`,
@@ -10,13 +17,13 @@ Mapping rules (spec "Plugin contract" / "Core normalizes..."):
 - `ident is None` -> junk (negative evidence, no ident to map).
 - `ident.series != "claimed"` -> cross-series (external ids carried through,
   no episode mapping attempted).
-- numbering "tvdb" -> match each episode number against
+- source "tvdb" -> match each episode number against
   `(season_number, episode_number)`.
-- numbering "tmdb" -> treated as tvdb standard order (documented limitation:
+- source "tmdb" -> treated as tvdb standard order (documented limitation:
   no separate tmdb-ordered episode list is available to map against).
-- numbering "absolute" -> match against `absolute_episode_number`; the
+- source "absolute" -> match against `absolute_episode_number`; the
   candidate's `season` is ignored (absolute numbering is season-independent).
-- numbering "scene" -> three-tier precedence per episode number: exact
+- source "scene" -> three-tier precedence per episode number: exact
   `(scene_season_number, scene_episode_number)` match first; then
   `scene_absolute_episode_number` (season-independent, like absolute
   numbering); then plain `(season_number, episode_number)` as the final
@@ -107,7 +114,7 @@ def normalize(
     if ident.series != "claimed":
         return CrossSeriesCandidate(external_ids=ident.series.model_dump(exclude_none=True))
 
-    matcher = _MATCHERS[candidate.numbering]
+    matcher = _MATCHERS[ident.source]
     episode_ids: set[int] = set()
     for epnum in ident.episodes:
         matched_id = matcher(ctx.episodes, ident.season, epnum)
@@ -115,7 +122,7 @@ def normalize(
             return Unnormalizable(
                 reason=(
                     f"no episode found for season={ident.season} episode={epnum} "
-                    f"numbering={candidate.numbering!r}"
+                    f"source={ident.source!r}"
                 )
             )
         episode_ids.add(matched_id)

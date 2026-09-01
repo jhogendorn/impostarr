@@ -16,6 +16,14 @@ match the actual claimed season/episode numbers, because the contract
 models (this module) have no access to the `ClaimedIdent` the plugin was
 called with; that stronger check ("is there a candidate for the *exact*
 claimed episode") is a caller-side concern, not a model validator.
+
+Numbering: season/episode numbers never travel without their source
+(`impostarr.numbering`). Both ident models therefore carry `source` as part
+of the number itself — `CandidateIdent.source` names the convention the
+plugin's numbers are expressed in (resolved to episode ids by
+`normalize.py`), and `ClaimedIdent.source` names Sonarr's ("tvdb"). The
+former sibling field `Candidate.numbering` is gone: a source detached from
+its numbers is how bare pairs leak.
 """
 
 from __future__ import annotations
@@ -24,6 +32,8 @@ from abc import ABC, abstractmethod
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from impostarr.numbering import ResolvableSource
 
 
 class ExternalIds(BaseModel):
@@ -44,19 +54,15 @@ class CandidateIdent(BaseModel):
     series: Literal["claimed"] | ExternalIds
     season: int
     episodes: list[int] = Field(min_length=1)
+    # The numbering convention season/episodes are expressed in — part of
+    # the number, not metadata about it (impostarr.numbering).
+    source: ResolvableSource
 
 
 class Candidate(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     ident: CandidateIdent | None
-    numbering: Literal["tvdb", "tmdb", "absolute", "scene"] | None
     evidence: dict[str, Any] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def _numbering_ident_coupling(self) -> Candidate:
-        if (self.ident is None) != (self.numbering is None):
-            raise ValueError("numbering must be None if and only if ident is None")
-        return self
 
 
 class PluginResult(BaseModel):
@@ -78,11 +84,15 @@ class PluginResult(BaseModel):
 
 
 class ClaimedIdent(BaseModel):
-    """The episode Sonarr claims the file is, as passed to a plugin."""
+    """The episode Sonarr claims the file is, as passed to a plugin.
+    `source` is always "tvdb" in practice (Sonarr numbers by TVDB) but is
+    carried explicitly: the claim's numbers are as source-bound as anyone
+    else's."""
 
     season: int
     episodes: list[int] = Field(min_length=1)
     episode_ids: list[int] = Field(min_length=1)
+    source: ResolvableSource
 
 
 class AssetBundle(BaseModel):

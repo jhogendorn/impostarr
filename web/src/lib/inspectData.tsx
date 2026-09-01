@@ -16,13 +16,26 @@ export interface CandidateIdent {
   series: unknown
   season: number
   episodes: number[]
+  /** Numbering source the season/episodes are expressed in ("tvdb", ...).
+   * Part of the number itself (impostarr.numbering); absent only on rows
+   * written before the source moved into the ident. */
+  source?: string
 }
 
 export interface Candidate {
   confidence: number
   ident: CandidateIdent | null
-  numbering: string | null
+  /** Legacy pre-source rows carried the numbering scheme here, beside the
+   * ident instead of inside it. Read via candidateSource(). */
+  numbering?: string | null
   evidence?: Record<string, unknown>
+}
+
+/** The numbering source for a candidate: `ident.source` on current rows,
+ * the legacy sibling `numbering` field on rows persisted before the source
+ * moved into the ident. */
+export function candidateSource(candidate: Candidate): string | null {
+  return candidate.ident?.source ?? candidate.numbering ?? null
 }
 
 export interface RemediationStep {

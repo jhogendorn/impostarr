@@ -11,6 +11,7 @@ import respx
 
 from impostarr import __version__
 from impostarr.config import RefSubsConfig
+from impostarr.numbering import EpisodeNumbering
 from impostarr.refsubs import RefSubService
 
 BASE_URL = "https://api.opensubtitles.com/api/v1"
@@ -54,7 +55,7 @@ async def test_manual_dir_takes_precedence_over_cache(tmp_path):
     write_srt(cache_path, "cache content")
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result == manual_path
     assert result.read_text() == "manual content"
@@ -68,7 +69,7 @@ async def test_cache_hit_skips_network(tmp_path):
     write_srt(cache_path, "cache content")
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result == cache_path
     assert result.read_text() == "cache content"
@@ -80,7 +81,7 @@ async def test_missing_tvdb_id_returns_none_with_no_http_calls(tmp_path):
     cfg = make_cfg(tmp_path)
     service = await make_service(cfg)
 
-    result = await service.get({"imdb": "tt1234567"}, season=1, episode=2)
+    result = await service.get({"imdb": "tt1234567"}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is None
     assert len(respx.calls) == 0
@@ -125,7 +126,7 @@ async def test_api_success_path_caches_file_and_increments_quota(tmp_path):
     )
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     expected_path = Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.en.srt"
     assert result == expected_path
@@ -158,7 +159,7 @@ async def test_quota_exhausted_returns_none_with_no_http_calls(tmp_path):
     quota_path.write_text(json.dumps({"date": today, "count": cfg.daily_quota}))
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is None
     assert len(respx.calls) == 0
@@ -191,7 +192,7 @@ async def test_quota_resets_on_date_rollover_and_api_proceeds(tmp_path):
     )
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is not None
     quota_data = json.loads(quota_path.read_text())
@@ -207,7 +208,7 @@ async def test_search_5xx_returns_none_without_crash(tmp_path):
     respx.get(f"{BASE_URL}/subtitles").mock(return_value=httpx.Response(500, text="boom"))
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is None
     assert not (Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.en.srt").exists()
@@ -249,7 +250,7 @@ async def test_login_401_then_relogin_once_succeeds(tmp_path):
     )
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is not None
     assert login_route.call_count == 2
@@ -296,8 +297,8 @@ async def test_concurrent_get_calls_respect_quota_reservation(tmp_path):
 
     service = await make_service(cfg)
     results = await asyncio.gather(
-        service.get({"tvdb": 123456}, season=1, episode=1),
-        service.get({"tvdb": 123456}, season=1, episode=2),
+        service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=1, source="tvdb")),
+        service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb")),
     )
 
     successes = [r for r in results if r is not None]
@@ -336,7 +337,7 @@ async def test_user_agent_header_sent_on_every_opensubtitles_request(tmp_path):
     )
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is not None
     assert login_route.calls.last.request.headers["User-Agent"] == EXPECTED_USER_AGENT
@@ -382,7 +383,7 @@ async def test_concurrent_get_calls_share_a_single_login(tmp_path):
 
     service = await make_service(cfg)
     results = await asyncio.gather(
-        *(service.get({"tvdb": 123456}, season=1, episode=ep) for ep in range(1, 8))
+        *(service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=ep, source="tvdb")) for ep in range(1, 8))
     )
 
     assert all(r is not None for r in results)
@@ -426,7 +427,7 @@ async def test_login_429_backs_off_and_retries_once_then_succeeds(tmp_path, monk
     )
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is not None
     assert login_route.call_count == 2
@@ -446,7 +447,7 @@ async def test_login_429_twice_gives_up_cleanly(tmp_path, monkeypatch):
     )
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is None
     assert login_route.call_count == 2
@@ -478,7 +479,7 @@ async def test_search_params_sent_in_alphabetical_key_order(tmp_path):
     search_route = respx.get(f"{BASE_URL}/subtitles").mock(return_value=httpx.Response(200, json={"data": []}))
 
     service = await make_service(cfg)
-    await service.get({"tvdb": 123456}, season=1, episode=2)
+    await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     sent_keys = list(search_route.calls.last.request.url.params.keys())
     assert sent_keys == sorted(sent_keys)
@@ -501,7 +502,7 @@ async def test_search_follows_redirects_instead_of_raising(tmp_path):
     _mock_download_and_file()
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is not None
 
@@ -521,7 +522,7 @@ async def test_search_without_redirect_following_swallows_json_decode_error(tmp_
 
         http = httpx.AsyncClient(follow_redirects=False)
         service = RefSubService(cfg, http)
-        result = await service.get({"tvdb": 123456}, season=1, episode=2)
+        result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
         assert result is None
 
@@ -535,7 +536,7 @@ async def test_search_imdb_success_short_circuits_tvdb_and_query(tmp_path):
 
     service = await make_service(cfg)
     result = await service.get(
-        {"tvdb": 123456, "imdb": "tt1086788", "title": "No Heroics"}, season=1, episode=2
+        {"tvdb": 123456, "imdb": "tt1086788", "title": "No Heroics"}, EpisodeNumbering(season=1, episode=2, source="tvdb")
     )
 
     assert result is not None
@@ -560,7 +561,7 @@ async def test_search_imdb_400_falls_back_to_tvdb(tmp_path):
 
     service = await make_service(cfg)
     result = await service.get(
-        {"tvdb": 123456, "imdb": "tt1086788", "title": "No Heroics"}, season=1, episode=2
+        {"tvdb": 123456, "imdb": "tt1086788", "title": "No Heroics"}, EpisodeNumbering(season=1, episode=2, source="tvdb")
     )
 
     assert result is not None
@@ -584,7 +585,7 @@ async def test_search_imdb_and_tvdb_dead_falls_back_to_query(tmp_path):
 
     service = await make_service(cfg)
     result = await service.get(
-        {"tvdb": 123456, "imdb": "tt1086788", "title": "No Heroics"}, season=1, episode=2
+        {"tvdb": 123456, "imdb": "tt1086788", "title": "No Heroics"}, EpisodeNumbering(season=1, episode=2, source="tvdb")
     )
 
     assert result is not None
@@ -602,7 +603,7 @@ async def test_search_no_imdb_no_title_uses_tvdb_only(tmp_path):
     _mock_download_and_file()
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is not None
     assert search_route.call_count == 1
@@ -617,7 +618,7 @@ async def test_search_all_strategies_exhausted_returns_none(tmp_path):
 
     service = await make_service(cfg)
     result = await service.get(
-        {"tvdb": 123456, "imdb": "tt1086788", "title": "No Heroics"}, season=1, episode=2
+        {"tvdb": 123456, "imdb": "tt1086788", "title": "No Heroics"}, EpisodeNumbering(season=1, episode=2, source="tvdb")
     )
 
     assert result is None
@@ -654,7 +655,7 @@ async def test_concurrent_get_calls_serialize_api_requests(tmp_path):
 
     service = await make_service(cfg)
     results = await asyncio.gather(
-        *(service.get({"tvdb": 123456}, season=1, episode=ep) for ep in range(1, 6))
+        *(service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=ep, source="tvdb")) for ep in range(1, 6))
     )
 
     assert all(r is not None for r in results)
@@ -682,7 +683,7 @@ async def test_min_request_interval_enforced_between_successive_requests(tmp_pat
 
     service = await make_service(cfg)
     results = await asyncio.gather(
-        *(service.get({"tvdb": 123456}, season=1, episode=ep) for ep in range(1, 3))
+        *(service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=ep, source="tvdb")) for ep in range(1, 3))
     )
 
     assert all(r is not None for r in results)
@@ -712,7 +713,7 @@ async def test_download_429_then_success_retries_once(tmp_path):
 
     with patch("asyncio.sleep", side_effect=fake_sleep):
         service = await make_service(cfg)
-        result = await service.get({"tvdb": 123456}, season=1, episode=2)
+        result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is not None
     assert download_route.call_count == 2
@@ -732,7 +733,7 @@ async def test_download_429_twice_gives_up_cleanly_and_releases_quota(tmp_path):
 
     with patch("asyncio.sleep", new=_no_sleep):
         service = await make_service(cfg)
-        result = await service.get({"tvdb": 123456}, season=1, episode=2)
+        result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is None
     assert download_route.call_count == 2
@@ -754,7 +755,7 @@ async def test_search_429_then_success_retries_once(tmp_path):
 
     with patch("asyncio.sleep", new=_no_sleep):
         service = await make_service(cfg)
-        result = await service.get({"tvdb": 123456}, season=1, episode=2)
+        result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is not None
     assert search_route.call_count == 2
@@ -771,7 +772,7 @@ async def test_language_arg_tried_first_in_search_params(tmp_path):
     _mock_download_and_file()
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2, language="ja")
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"), language="ja")
 
     assert result is not None
     assert search_route.calls.last.request.url.params["languages"] == "ja"
@@ -794,7 +795,7 @@ async def test_language_arg_falls_back_to_configured_languages_on_miss(tmp_path)
     _mock_download_and_file()
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2, language="ja")
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"), language="ja")
 
     assert result is not None
     assert search_route.call_count == 2
@@ -811,7 +812,7 @@ async def test_language_arg_deduped_against_configured_languages(tmp_path):
     search_route = respx.get(f"{BASE_URL}/subtitles").mock(return_value=httpx.Response(200, json={"data": []}))
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2, language="en")
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"), language="en")
 
     assert result is None
     assert search_route.call_count == 1
@@ -830,7 +831,7 @@ async def test_no_language_arg_uses_configured_languages_order(tmp_path):
     _mock_download_and_file()
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2)
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"))
 
     assert result is not None
     assert search_route.calls[0].request.url.params["languages"] == "ja"
@@ -845,7 +846,7 @@ async def test_cache_path_is_language_scoped(tmp_path):
     _mock_download_and_file()
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2, language="ja")
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"), language="ja")
 
     assert result == Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.ja.srt"
 
@@ -860,7 +861,7 @@ async def test_cache_hit_for_one_language_does_not_serve_another(tmp_path):
     _mock_download_and_file()
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2, language="ja")
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"), language="ja")
 
     # ja isn't cached -- must go to the API for ja, not silently return
     # the en cache entry.
@@ -877,7 +878,7 @@ async def test_manual_dir_prefers_language_suffixed_over_legacy(tmp_path):
     write_srt(legacy, "legacy content")
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2, language="en")
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"), language="en")
 
     assert result == suffixed
     assert result.read_text() == "suffixed content"
@@ -891,7 +892,7 @@ async def test_manual_dir_falls_back_to_legacy_unsuffixed_name(tmp_path):
     write_srt(legacy, "legacy content")
 
     service = await make_service(cfg)
-    result = await service.get({"tvdb": 123456}, season=1, episode=2, language="ja")
+    result = await service.get({"tvdb": 123456}, EpisodeNumbering(season=1, episode=2, source="tvdb"), language="ja")
 
     assert result == legacy
     assert result.read_text() == "legacy content"
@@ -999,7 +1000,7 @@ async def test_search_prefers_title_verified_result_over_higher_downloads(tmp_pa
     service = await make_service(cfg)
 
     result = await service.get(
-        {"tvdb": 123456, "imdb": "tt397306"}, season=5, episode=16, **_TITLE_KWARGS
+        {"tvdb": 123456, "imdb": "tt397306"}, EpisodeNumbering(season=5, episode=16, source="tvdb"), **_TITLE_KWARGS
     )
 
     assert result is not None
@@ -1030,7 +1031,7 @@ async def test_search_rejects_wrong_episode_and_untitled_results(tmp_path):
     service = await make_service(cfg)
 
     result = await service.get(
-        {"tvdb": 123456, "imdb": "tt397306"}, season=5, episode=16, **_TITLE_KWARGS
+        {"tvdb": 123456, "imdb": "tt397306"}, EpisodeNumbering(season=5, episode=16, source="tvdb"), **_TITLE_KWARGS
     )
 
     assert result is None
@@ -1076,7 +1077,7 @@ async def test_search_verifies_against_file_name_for_pack_uploads(tmp_path):
     service = await make_service(cfg)
 
     result = await service.get(
-        {"tvdb": 123456, "imdb": "tt397306"}, season=5, episode=16, **_TITLE_KWARGS
+        {"tvdb": 123456, "imdb": "tt397306"}, EpisodeNumbering(season=5, episode=16, source="tvdb"), **_TITLE_KWARGS
     )
 
     assert result is not None
@@ -1109,7 +1110,7 @@ async def test_no_episode_title_keeps_legacy_download_count_pick(tmp_path):
     )
     service = await make_service(cfg)
 
-    result = await service.get({"tvdb": 123456, "imdb": "tt397306"}, season=5, episode=16)
+    result = await service.get({"tvdb": 123456, "imdb": "tt397306"}, EpisodeNumbering(season=5, episode=16, source="tvdb"))
 
     assert result is not None
     assert json.loads(download_route.calls[0].request.content) == {"file_id": 7}
@@ -1142,9 +1143,25 @@ async def test_legacy_v1_cache_file_is_ignored(tmp_path):
     service = await make_service(cfg)
 
     result = await service.get(
-        {"tvdb": 123456, "imdb": "tt397306"}, season=5, episode=16, **_TITLE_KWARGS
+        {"tvdb": 123456, "imdb": "tt397306"}, EpisodeNumbering(season=5, episode=16, source="tvdb"), **_TITLE_KWARGS
     )
 
     assert result == Path(cfg.cache_dir) / "v2" / "123456" / "S05E16.en.srt"
     assert result.read_text() == "fresh verified content"
     assert len(download_route.calls) == 1
+
+
+@respx.mock
+async def test_non_tvdb_source_refused_without_network(tmp_path):
+    """Provider queries and cache keys are tvdb-numbered; a number under any
+    other source cannot be safely expressed as a query, so the service
+    refuses (None, no calls) rather than translating implicitly."""
+    cfg = make_cfg(tmp_path)
+    service = await make_service(cfg)
+
+    result = await service.get(
+        {"tvdb": 123456}, EpisodeNumbering(season=5, episode=16, source="scene")
+    )
+
+    assert result is None
+    assert len(respx.calls) == 0

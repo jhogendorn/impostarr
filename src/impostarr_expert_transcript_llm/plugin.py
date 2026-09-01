@@ -94,7 +94,7 @@ class TranscriptLlmConfig(BaseModel):
 
 class TranscriptLlmPlugin(IdentifierPlugin):
     name = "transcript-llm"
-    version = "1.0.0"
+    version = "2.0.0"
     config_model = TranscriptLlmConfig
 
     def __init__(

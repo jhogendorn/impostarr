@@ -14,33 +14,23 @@ from impostarr.plugins.base import (
 def _claimed_candidate(**overrides) -> Candidate:
     defaults = {
         "confidence": 0.9,
-        "ident": CandidateIdent(series="claimed", season=1, episodes=[1]),
-        "numbering": "tvdb",
+        "ident": CandidateIdent(series="claimed", season=1, episodes=[1], source="tvdb"),
         "evidence": {},
     }
     defaults.update(overrides)
     return Candidate(**defaults)
 
 
-def test_junk_candidate_has_no_numbering():
-    candidate = Candidate(confidence=0.7, ident=None, numbering=None, evidence={})
+def test_junk_candidate_carries_no_numbers():
+    candidate = Candidate(confidence=0.7, ident=None, evidence={})
     assert candidate.ident is None
-    assert candidate.numbering is None
 
 
-def test_numbering_without_ident_rejected():
-    with pytest.raises(ValidationError, match="numbering must be None"):
-        Candidate(confidence=0.5, ident=None, numbering="tvdb", evidence={})
-
-
-def test_ident_without_numbering_rejected():
-    with pytest.raises(ValidationError, match="numbering must be None"):
-        Candidate(
-            confidence=0.5,
-            ident=CandidateIdent(series="claimed", season=1, episodes=[1]),
-            numbering=None,
-            evidence={},
-        )
+def test_ident_requires_numbering_source():
+    # Season/episode numbers never travel without their source
+    # (impostarr.numbering) -- the ident model enforces it structurally.
+    with pytest.raises(ValidationError, match="source"):
+        CandidateIdent(series="claimed", season=1, episodes=[1])
 
 
 def test_confidence_bounds():
@@ -67,8 +57,9 @@ def test_ok_status_requires_claimed_candidate():
             candidates=[
                 Candidate(
                     confidence=0.5,
-                    ident=CandidateIdent(series=ExternalIds(tvdb=9), season=1, episodes=[1]),
-                    numbering="tvdb",
+                    ident=CandidateIdent(
+                        series=ExternalIds(tvdb=9), season=1, episodes=[1], source="tvdb"
+                    ),
                     evidence={},
                 )
             ],

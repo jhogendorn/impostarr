@@ -87,7 +87,7 @@ def make_job_ctx(job_id: int, **overrides: Any) -> JobContext:
     defaults: dict[str, Any] = {
         "job_id": job_id,
         "assets": AssetBundle(),
-        "claimed": ClaimedIdent(season=1, episodes=[1], episode_ids=[100]),
+        "claimed": ClaimedIdent(season=1, episodes=[1], episode_ids=[100], source="tvdb"),
         "series_ctx": SeriesContext(
             series={"id": 1, "title": "Show"},
             episodes=[
@@ -159,10 +159,10 @@ class FakeExpert(IdentifierPlugin):
         if cfg.status != "ok":
             return PluginResult(status=cfg.status, reason="fake")
         episode = 1 if cfg.normalizes_to_claimed else 2
-        ident = CandidateIdent(series="claimed", season=1, episodes=[episode])
+        ident = CandidateIdent(series="claimed", season=1, episodes=[episode], source="tvdb")
         return PluginResult(
             status="ok",
-            candidates=[Candidate(confidence=cfg.confidence, ident=ident, numbering="tvdb")],
+            candidates=[Candidate(confidence=cfg.confidence, ident=ident)],
         )
 
 
