@@ -68,6 +68,11 @@ _MEDIA_TYPES = {
 class HumanIdent(BaseModel):
     season: int
     episodes: list[int]
+    # Numbering source (impostarr.numbering). Defaults to "tvdb" because
+    # the UI displays and collects Sonarr's numbering -- the default keeps
+    # the existing request payload valid while making the source explicit
+    # in the model rather than implicit in the resolver.
+    source: Literal["tvdb"] = "tvdb"
 
 
 class VerdictRequest(BaseModel):
@@ -939,6 +944,7 @@ def _write_phash_corpus_for_verdict(
         external_ids={},
         season=season,
         episodes=numbers,
+        numbering_source="tvdb",
         confidence=confidence,
         source=source,
     )

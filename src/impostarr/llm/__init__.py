@@ -23,7 +23,6 @@ from impostarr.llm.client import (
 )
 from impostarr.llm.identify import (
     CONFIDENCE_RUBRIC,
-    NUMBERING_DISAGREEMENT_PENALTY,
     IdentificationResult,
     IdentifiedCandidate,
     Roster,
@@ -40,7 +39,6 @@ from impostarr.llm.identify import (
 
 __all__ = [
     "CONFIDENCE_RUBRIC",
-    "NUMBERING_DISAGREEMENT_PENALTY",
     "_JSON_REMINDER",
     "IdentificationResult",
     "IdentifiedCandidate",

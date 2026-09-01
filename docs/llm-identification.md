@@ -56,10 +56,14 @@ confident mismatch.
   a list we supply and answers with our own token; we map it back locally.
   Numbering-convention ambiguity (production vs aired order, the whole reason
   shows like American Dad are hard) becomes structurally impossible.
-- **A declared season/episode + convention is worth requesting anyway**, as a
-  cross-check. Disagreement with the ref's real numbering is a measurable
-  confusion signal: record it in evidence and penalise confidence; never let
-  the number override the ref.
+- **A declared season/episode + convention is worth requesting anyway**, as
+  recorded evidence for a human. It is a `"declared"`-source number
+  (`impostarr.numbering`): its convention is whatever the model used, so it
+  is never compared against the ref's tvdb numbering and never moves
+  confidence. (The original "record and penalise" version of this decision
+  penalised *correct* picks throughout the S05 benchmark — see the 2026-08-19
+  re-run below and `docs/american-dad-s05-ground-truth.md` — and was removed
+  when episode numbers became source-typed.)
 - **Confidence needs an explicit rubric with anchors.** Without one every
   answer is 0.9. With one, experiment 2 produced honest hedging and
   experiment 3 produced calibrated ranking.

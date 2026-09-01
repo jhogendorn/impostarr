@@ -15,6 +15,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from impostarr.llm.client import LlmAttempt, LlmClient, LlmProvider
+from impostarr.numbering import EpisodeNumbering
 from impostarr.plugins.base import Candidate, CandidateIdent, ClaimedIdent
 
 logger = logging.getLogger(__name__)
@@ -69,12 +70,14 @@ class Roster(BaseModel):
         entry = self.entries.get(self._strip_brackets(ref))
         return entry.episode_id if entry is not None else None
 
-    def numbering(self, ref: str) -> tuple[int, int] | None:
-        """Maps a ref to its real `(season, episode)` numbering, for the
-        ref-vs-number cross-check -- or `None` if the ref is unknown.
-        Bracket-tolerant like `resolve`."""
+    def numbering(self, ref: str) -> EpisodeNumbering | None:
+        """Maps a ref to its real numbering under the roster's source
+        (Sonarr/TVDB) -- or `None` if the ref is unknown. Bracket-tolerant
+        like `resolve`."""
         entry = self.entries.get(self._strip_brackets(ref))
-        return (entry.season, entry.episode) if entry is not None else None
+        if entry is None:
+            return None
+        return EpisodeNumbering(season=entry.season, episode=entry.episode, source="tvdb")
 
 
 def build_episode_roster(episodes: list[dict[str, Any]]) -> Roster:
@@ -105,18 +108,17 @@ def build_episode_roster(episodes: list[dict[str, Any]]) -> Roster:
     return Roster(lines=lines, entries=entries)
 
 
-NUMBERING_DISAGREEMENT_PENALTY = 0.8
-"""Multiplicative confidence penalty applied when a candidate's declared
-season/episode/numbering_convention disagrees with the ref's actual
-numbering (`Roster.numbering`) -- see `docs/llm-identification.md`
-experiment 4: models reliably pick the right episode via the ref and then
-emit the wrong number for it, so disagreement is a confusion signal worth
-recording and discounting, never a reason to override the ref (the ref
-always wins the identity question). This is a placeholder value pending
-calibration against real verdict data (`docs/BACKLOG.md` item 1) -- it is
-intentionally NOT exposed as operator config; a single module-level
-constant keeps it visible to change in one place once calibration data
-exists."""
+# There is deliberately no confidence penalty on declared-number
+# "disagreement" any more. The model's declared season/episode is a
+# `"declared"`-source number (`impostarr.numbering`): its convention is
+# whatever the model happened to use, so comparing it against the ref's
+# tvdb numbering is a cross-source comparison -- exactly the operation the
+# numbering invariant forbids acting on. The ground-truth benchmark
+# (`docs/american-dad-s05-ground-truth.md`) measured the old 0.8x penalty
+# firing on *correct* identifications throughout (a numbering-confused
+# show makes the model's declaration disagree with TVDB by design of the
+# confusion), capping expert consensus below the quarantine threshold.
+# Both values are still recorded in evidence, verbatim, for humans.
 
 CONFIDENCE_RUBRIC = """Confidence rubric -- score each candidate independently against this scale:
 - 0.9-1.0: A specific, distinctive plot event, character interaction, or named
@@ -145,15 +147,16 @@ class IdentifiedCandidate(BaseModel):
     candidate is dropped upstream rather than resolving a *different* span
     than what the model meant. `numbering` is the ref's real
     `(season, episode)` from `Roster.numbering`, populated only for
-    single-ref candidates: a single declared season/episode pair cannot
-    describe a multi-episode span, so the cross-check (and its penalty)
-    does not apply to multi-ref candidates and `numbering` stays `None` for
-    them. `confidence` is post-penalty."""
+    single-ref candidates: one season/episode pair cannot describe a
+    multi-episode span, so `numbering` stays `None` for multi-ref
+    candidates. The model's own declared numbers live in
+    `evidence["declared"]` as a `"declared"`-source record -- never
+    compared against `numbering`, never an input to `confidence`."""
 
     episode_ids: list[int] = Field(min_length=1)
     refs: list[str] = Field(min_length=1)
     confidence: float
-    numbering: tuple[int, int] | None
+    numbering: EpisodeNumbering | None
     evidence: dict[str, Any]
 
 
@@ -294,9 +297,9 @@ async def identify_episode(
     strict schema, calls `client`, resolves each candidate's `refs` to
     episode ids via `roster.resolve` (never via the declared season/episode
     -- see `Roster.numbering`'s docstring and
-    `docs/llm-identification.md`), applies `NUMBERING_DISAGREEMENT_PENALTY`
-    on ref-vs-declared-number disagreement for single-ref candidates, and
-    returns an `IdentificationResult` for `subs-llm`/`transcript-llm`
+    `docs/llm-identification.md`), records the model's declared numbers as
+    `"declared"`-source evidence (never compared, never a confidence
+    input), and returns an `IdentificationResult` for `subs-llm`/`transcript-llm`
     (Tasks 3/4) to map onto their `Candidate` contract.
 
     A single malformed candidate entry never aborts the whole response: a
@@ -369,23 +372,25 @@ async def identify_episode(
             )
             continue
 
-        # The declared-number cross-check only makes sense for single-ref
-        # candidates -- a candidate spanning multiple episodes can't be
-        # described by one season/episode pair, so multi-ref candidates
-        # skip it entirely: no `numbering`, no disagreement flag, no
-        # penalty, regardless of what the model declared.
-        numbering: tuple[int, int] | None = None
-        disagreement = False
+        # `numbering` is OUR roster's fact about the ref (tvdb-sourced),
+        # populated for single-ref candidates only -- one season/episode
+        # pair can't describe a multi-episode span. The model's declared
+        # numbers are recorded beside it as a `"declared"`-source value:
+        # data for a human reading the evidence, never an input to
+        # confidence (see the module comment above on why the old
+        # disagreement penalty is gone).
+        numbering: EpisodeNumbering | None = None
         if len(refs) == 1:
-            # numbering is OUR roster's fact about the ref, carried regardless of
-            # what the model declared (live finding: models sometimes send null
-            # declarations even for single-ref candidates, which previously left
-            # this field empty and muted the cross-check channel downstream).
             numbering = roster.numbering(refs[0])
-            if numbering is not None and declared_season is not None and declared_episode is not None:
-                disagreement = (declared_season, declared_episode) != numbering
-                if disagreement:
-                    confidence *= NUMBERING_DISAGREEMENT_PENALTY
+
+        declared: dict[str, Any] | None = None
+        if declared_season is not None and declared_episode is not None:
+            declared = {
+                "season": declared_season,
+                "episode": declared_episode,
+                "source": "declared",
+                "convention_per_model": raw.get("numbering_convention"),
+            }
 
         candidates.append(
             IdentifiedCandidate(
@@ -395,10 +400,8 @@ async def identify_episode(
                 numbering=numbering,
                 evidence={
                     "evidence_quotes": list(raw.get("evidence_quotes") or []),
-                    "numbering_disagreement": disagreement,
-                    "declared_season": declared_season,
-                    "declared_episode": declared_episode,
-                    "numbering_convention": raw.get("numbering_convention"),
+                    "declared": declared,
+                    "ref_numbering": numbering.model_dump() if numbering is not None else None,
                 },
             )
         )
@@ -422,7 +425,7 @@ def same_season(identified: IdentifiedCandidate, roster: Roster) -> bool:
     intent. Dropped rather than fabricated, mirroring `identify_episode`'s
     own drop-don't-fabricate handling of unresolvable refs. Shared by
     subs-llm and transcript-llm via `filter_usable_candidates`."""
-    seasons = {roster.numbering(ref)[0] for ref in identified.refs}
+    seasons = {roster.numbering(ref).season for ref in identified.refs}
     return len(seasons) == 1
 
 
@@ -483,8 +486,8 @@ def build_identified_candidates(
 
     for identified in usable:
         numbering = [roster.numbering(ref) for ref in identified.refs]
-        season = numbering[0][0]
-        episodes = [n[1] for n in numbering]
+        season = numbering[0].season
+        episodes = [n.episode for n in numbering]
         evidence = {
             **identified.evidence,
             "source": "llm",
@@ -496,8 +499,9 @@ def build_identified_candidates(
         candidates.append(
             Candidate(
                 confidence=identified.confidence,
-                ident=CandidateIdent(series="claimed", season=season, episodes=episodes),
-                numbering="tvdb",
+                ident=CandidateIdent(
+                    series="claimed", season=season, episodes=episodes, source="tvdb"
+                ),
                 evidence=evidence,
             )
         )
@@ -510,9 +514,11 @@ def build_identified_candidates(
             Candidate(
                 confidence=clamp01(1 - top_confidence),
                 ident=CandidateIdent(
-                    series="claimed", season=claimed.season, episodes=list(claimed.episodes)
+                    series="claimed",
+                    season=claimed.season,
+                    episodes=list(claimed.episodes),
+                    source="tvdb",
                 ),
-                numbering="tvdb",
                 evidence={
                     "derived": True,
                     "reason": "top LLM candidate did not include the claimed episode",

@@ -55,6 +55,7 @@ import httpx
 
 from . import __version__
 from .config import RefSubsConfig
+from .numbering import EpisodeNumbering
 
 logger = logging.getLogger(__name__)
 
@@ -156,19 +157,30 @@ class RefSubService:
     async def get(
         self,
         series_ext_ids: dict[str, Any],
-        season: int,
-        episode: int,
+        number: EpisodeNumbering,
         language: str | None = None,
         episode_title: str | None = None,
         series_episode_titles: list[str] | None = None,
     ) -> Path | None:
-        """`episode_title` is the expected episode's title under the
-        caller's numbering authority (Sonarr/TVDB); `series_episode_titles`
-        is every episode title in the series, used to recognise results
-        that name a *different* episode. Without `episode_title` the
-        title-verification of search results (module docstring) cannot run
-        and selection falls back to best-by-download-count -- callers
-        should pass it whenever they have it."""
+        """`number` is the requested episode under a named numbering source
+        (`impostarr.numbering`); provider queries and cache keys are
+        expressed in tvdb numbering, so any other source is refused (None,
+        logged -- this service never raises). The numbers are search hints
+        only: `episode_title` is what actually verifies a result, and
+        `series_episode_titles` (every title in the series) is what
+        recognises results naming a *different* episode. Without
+        `episode_title` the title-verification of search results (module
+        docstring) cannot run and selection falls back to
+        best-by-download-count -- callers should pass it whenever they
+        have it."""
+        if number.source != "tvdb":
+            logger.warning(
+                "refsubs.get: %s-source numbering refused; provider queries and "
+                "cache keys are tvdb-only",
+                number.source,
+            )
+            return None
+        season, episode = number.season, number.episode
         tvdb_id = series_ext_ids.get("tvdb")
         if not tvdb_id:
             logger.warning("series_ext_ids has no tvdb id, cannot fetch reference subtitle")

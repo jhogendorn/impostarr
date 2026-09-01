@@ -6,7 +6,6 @@ import httpx
 import respx
 
 from impostarr.llm import (
-    NUMBERING_DISAGREEMENT_PENALTY,
     LlmClient,
     LlmProvider,
     build_episode_roster,
@@ -14,6 +13,7 @@ from impostarr.llm import (
     clamp01,
     identify_episode,
 )
+from impostarr.numbering import EpisodeNumbering
 
 PROVIDER_A = LlmProvider(name="a", base_url="https://a.test/v1", model="model-a", api_key="key-a")
 PROVIDER_B = LlmProvider(name="b", base_url="https://b.test/v1", model="model-b", api_key="key-b")
@@ -116,9 +116,12 @@ async def test_declared_numbering_never_used_to_resolve_episode():
 
 
 @respx.mock
-async def test_numbering_disagreement_sets_flag_and_penalizes_confidence():
-    # e688's real numbering is (5, 17); the model declares (5, 3) -- a
-    # mismatch that must be recorded and penalized, never override the ref.
+async def test_declared_numbers_recorded_never_compared_or_penalized():
+    # e688's real numbering is (5, 17); the model declares (5, 3). The
+    # declaration is a "declared"-source number (impostarr.numbering):
+    # recorded verbatim, never compared against tvdb, never a confidence
+    # input -- the old 0.8x penalty fired on correct picks throughout the
+    # ground-truth season (docs/american-dad-s05-ground-truth.md).
     respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
         return_value=_ok(
             {
@@ -143,13 +146,23 @@ async def test_numbering_disagreement_sets_flag_and_penalizes_confidence():
 
     candidate = result.candidates[0]
     assert candidate.episode_ids == [688]
-    assert candidate.numbering == (5, 17)
-    assert candidate.evidence["numbering_disagreement"] is True
-    assert candidate.confidence == 0.9 * NUMBERING_DISAGREEMENT_PENALTY
+    assert candidate.numbering == EpisodeNumbering(season=5, episode=17, source="tvdb")
+    assert candidate.confidence == 0.9
+    assert candidate.evidence["declared"] == {
+        "season": 5,
+        "episode": 3,
+        "source": "declared",
+        "convention_per_model": "aired",
+    }
+    assert candidate.evidence["ref_numbering"] == {
+        "season": 5,
+        "episode": 17,
+        "source": "tvdb",
+    }
 
 
 @respx.mock
-async def test_matching_numbering_no_penalty_no_disagreement_flag():
+async def test_matching_declared_numbers_also_just_recorded():
     # e688's real numbering IS (5, 17) -- declared numbering agrees, so no
     # penalty and the flag is False.
     respx.post(f"{PROVIDER_A.base_url}/chat/completions").mock(
@@ -175,13 +188,14 @@ async def test_matching_numbering_no_penalty_no_disagreement_flag():
     result = await identify_episode(client, roster, "Test Show", "some transcript text")
 
     candidate = result.candidates[0]
-    assert candidate.numbering == (5, 17)
-    assert candidate.evidence["numbering_disagreement"] is False
+    assert candidate.numbering == EpisodeNumbering(season=5, episode=17, source="tvdb")
+    assert candidate.evidence["declared"]["season"] == 5
+    assert candidate.evidence["declared"]["episode"] == 17
     assert candidate.confidence == 0.9
 
 
 @respx.mock
-async def test_null_declared_numbering_on_single_ref_candidate_no_penalty_no_flag():
+async def test_null_declared_numbering_on_single_ref_candidate_records_none():
     # A single-ref candidate that declares season/episode as null (the
     # model is allowed to abstain from the cross-check) must not be
     # penalized or flagged -- the both-fields-present gate exempts it.
@@ -212,8 +226,8 @@ async def test_null_declared_numbering_on_single_ref_candidate_no_penalty_no_fla
     # numbering is the roster's own fact about the ref, carried even when the
     # model declines to declare numbers (live finding: models send nulls) --
     # only the penalty/flag depend on an actual declared disagreement.
-    assert candidate.numbering == (5, 17)
-    assert candidate.evidence["numbering_disagreement"] is False
+    assert candidate.numbering == EpisodeNumbering(season=5, episode=17, source="tvdb")
+    assert candidate.evidence["declared"] is None
     assert candidate.confidence == 0.7
 
 
@@ -244,7 +258,7 @@ async def test_multi_ref_candidate_with_null_numbering_parses_cleanly():
     candidate = result.candidates[0]
     assert candidate.episode_ids == [101, 102]
     assert candidate.numbering is None
-    assert candidate.evidence["numbering_disagreement"] is False
+    assert candidate.evidence["ref_numbering"] is None
     assert candidate.confidence == 0.8
 
 
@@ -282,7 +296,7 @@ async def test_multi_ref_candidate_resolves_to_both_episode_ids():
     # single declared season/episode can't describe a span -- so no penalty
     # is applied even though a season/episode was declared.
     assert candidate.numbering is None
-    assert candidate.evidence["numbering_disagreement"] is False
+    assert candidate.evidence["ref_numbering"] is None
     assert candidate.confidence == 0.8
 
 

@@ -288,7 +288,12 @@ class PhashCorpusEntry(Base):
     season: Mapped[int] = mapped_column()
     episodes: Mapped[list] = mapped_column(MutableList.as_mutable(JSON))
     confidence: Mapped[float] = mapped_column()
+    # Verdict provenance (auto/human...), NOT the numbering source below.
     source: Mapped[str] = mapped_column()
+    # The database season/episodes number against (impostarr.numbering) --
+    # corpus rows travel between libraries, so it's a column, not an
+    # assumption. Always "tvdb" for locally-written rows (Sonarr data).
+    numbering_source: Mapped[str] = mapped_column(server_default="tvdb")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
     __table_args__ = (CheckConstraint(_enum_check("source", VERDICT_SOURCES), name="source_valid"),)

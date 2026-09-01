@@ -15,7 +15,7 @@ export interface EpisodeRefEpisode {
  * This is the one place every rendered episode reference in the inspect
  * panel (plugin-table candidates, LHS ident, RHS ident, proposal text)
  * should go through — see inspect-v4 spec item A: the "tvdb" text
- * elsewhere in the panel is `candidate.numbering` (a numbering SCHEME
+ * elsewhere in the panel is `candidateSource(candidate)` (a numbering SCHEME
  * label), not a database reference, and stays plain text. */
 function EpisodeRef({ season, episodes }: { season: number; episodes: EpisodeRefEpisode[] }) {
   const s = String(season).padStart(2, '0')

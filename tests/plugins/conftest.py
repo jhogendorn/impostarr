@@ -35,7 +35,7 @@ def make_episode(season: int, episode: int, **overrides: Any) -> dict[str, Any]:
 
 def make_claimed(season: int, episodes: list[int], episode_ids: list[int] | None = None) -> ClaimedIdent:
     ids = episode_ids if episode_ids is not None else [season * 1000 + e for e in episodes]
-    return ClaimedIdent(season=season, episodes=episodes, episode_ids=ids)
+    return ClaimedIdent(season=season, episodes=episodes, episode_ids=ids, source="tvdb")
 
 
 def make_ctx(series: dict[str, Any], episodes: list[dict[str, Any]]) -> SeriesContext:

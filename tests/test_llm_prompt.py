@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from impostarr.llm import build_episode_roster
+from impostarr.numbering import EpisodeNumbering
 from impostarr.sonarr import Episode
 
 EPISODES = [
@@ -70,8 +71,9 @@ def test_resolve_is_bracket_tolerant():
 def test_numbering_returns_season_and_episode_for_a_ref():
     roster = build_episode_roster(EPISODES)
 
-    assert roster.numbering("e688") == (5, 17)
-    assert roster.numbering("[e688]") == (5, 17)
+    expected = EpisodeNumbering(season=5, episode=17, source="tvdb")
+    assert roster.numbering("e688") == expected
+    assert roster.numbering("[e688]") == expected
     assert roster.numbering("e999999") is None
 
 

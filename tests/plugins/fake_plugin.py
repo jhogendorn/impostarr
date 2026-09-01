@@ -42,8 +42,7 @@ class FakePlugin(IdentifierPlugin):
                     confidence=0.9,
                     ident=CandidateIdent(
                         series="claimed", season=claimed.season, episodes=claimed.episodes
-                    ),
-                    numbering="tvdb",
+                    , source="tvdb"),
                     evidence={},
                 )
             ],
@@ -68,8 +67,7 @@ class NoConfigFakePlugin(IdentifierPlugin):
                     confidence=0.5,
                     ident=CandidateIdent(
                         series="claimed", season=claimed.season, episodes=claimed.episodes
-                    ),
-                    numbering="tvdb",
+                    , source="tvdb"),
                     evidence={},
                 )
             ],

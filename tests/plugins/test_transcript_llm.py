@@ -64,10 +64,9 @@ async def test_match_case_single_claimed_candidate():
     assert candidate.ident.season == 1
     assert candidate.ident.episodes == [5]
     assert candidate.confidence == 0.9
-    assert candidate.numbering == "tvdb"
+    assert candidate.ident.source == "tvdb"
     assert candidate.evidence["evidence_quotes"] == ["matches"]
     assert candidate.evidence["model"] == "test-model"
-    assert candidate.evidence["numbering_disagreement"] is False
     assert candidate.evidence["source"] == "llm"
     assert candidate.evidence["segment_count"] == 25
 
@@ -251,7 +250,7 @@ async def test_derived_dispute_anchors_on_max_confidence_not_rank_order():
 
 
 @respx.mock
-async def test_numbering_disagreement_applies_penalty():
+async def test_declared_numbers_recorded_not_penalized():
     transcript = make_transcript([f"line {i}" for i in range(25)])
     episodes = [make_episode(1, n) for n in range(1, 8)]
     ctx = make_ctx(make_series(), episodes)
@@ -272,8 +271,22 @@ async def test_numbering_disagreement_applies_penalty():
     assert result.status == "ok"
     candidate = result.candidates[0]
     assert candidate.ident.episodes == [5]
-    assert candidate.confidence == pytest.approx(0.9 * 0.8)
-    assert candidate.evidence["numbering_disagreement"] is True
+    # The declaration is a "declared"-source number: recorded verbatim for
+    # humans, never compared against the ref's tvdb numbering, never a
+    # confidence input (impostarr.numbering; the old 0.8x penalty fired on
+    # correct picks throughout the ground-truth season).
+    assert candidate.confidence == 0.9
+    assert candidate.evidence["declared"] == {
+        "season": 1,
+        "episode": 4,
+        "source": "declared",
+        "convention_per_model": "aired",
+    }
+    assert candidate.evidence["ref_numbering"] == {
+        "season": 1,
+        "episode": 5,
+        "source": "tvdb",
+    }
 
 
 @respx.mock

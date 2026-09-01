@@ -385,8 +385,7 @@ def claimed_only(confidence: float) -> Callable[..., PluginResult]:
                     confidence=confidence,
                     ident=CandidateIdent(
                         series="claimed", season=claimed.season, episodes=claimed.episodes
-                    ),
-                    numbering="tvdb",
+                    , source="tvdb"),
                     evidence={},
                 )
             ],
@@ -406,14 +405,12 @@ def claimed_and_alt(
                     confidence=claimed_confidence,
                     ident=CandidateIdent(
                         series="claimed", season=claimed.season, episodes=claimed.episodes
-                    ),
-                    numbering="tvdb",
+                    , source="tvdb"),
                     evidence={},
                 ),
                 Candidate(
                     confidence=alt_confidence,
-                    ident=CandidateIdent(series="claimed", season=alt_season, episodes=alt_episodes),
-                    numbering="tvdb",
+                    ident=CandidateIdent(series="claimed", season=alt_season, episodes=alt_episodes, source="tvdb"),
                     evidence={},
                 ),
             ],
@@ -445,8 +442,7 @@ def abstain_then_ok(confidence: float) -> Callable[..., PluginResult]:
                     confidence=confidence,
                     ident=CandidateIdent(
                         series="claimed", season=claimed.season, episodes=claimed.episodes
-                    ),
-                    numbering="tvdb",
+                    , source="tvdb"),
                     evidence={},
                 )
             ],
@@ -471,8 +467,7 @@ def raise_then_ok(confidence: float) -> Callable[..., PluginResult]:
                     confidence=confidence,
                     ident=CandidateIdent(
                         series="claimed", season=claimed.season, episodes=claimed.episodes
-                    ),
-                    numbering="tvdb",
+                    , source="tvdb"),
                     evidence={},
                 )
             ],

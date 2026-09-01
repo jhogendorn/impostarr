@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from impostarr.numbering import EpisodeNumbering
 from impostarr.plugins.base import AssetBundle, ClaimedIdent, SeriesContext
 from impostarr_expert_whisper_subs import plugin as whisper_subs
 from impostarr_expert_whisper_subs.plugin import WhisperSubsConfig, WhisperSubsPlugin
@@ -22,17 +23,17 @@ class StubRefSubs:
     async def get(
         self,
         series_ext_ids: dict[str, Any],
-        season: int,
-        episode: int,
+        number: EpisodeNumbering,
         language: str | None = None,
         episode_title: str | None = None,
         series_episode_titles: list[str] | None = None,
     ) -> Path | None:
-        self.calls.append((season, episode))
+        assert number.source == "tvdb"
+        self.calls.append((number.season, number.episode))
         self.ext_ids_calls.append(series_ext_ids)
         self.language_calls.append(language)
         self.title_calls.append((episode_title, series_episode_titles))
-        return self.mapping.get((season, episode))
+        return self.mapping.get((number.season, number.episode))
 
 
 def make_series(**overrides: Any) -> dict[str, Any]:
@@ -65,7 +66,7 @@ def make_episode(season: int, episode: int, **overrides: Any) -> dict[str, Any]:
 
 
 def make_claimed(season: int, episodes: list[int]) -> ClaimedIdent:
-    return ClaimedIdent(season=season, episodes=episodes, episode_ids=[1])
+    return ClaimedIdent(season=season, episodes=episodes, episode_ids=[1], source="tvdb")
 
 
 def make_transcript(lines: list[str]) -> dict[str, Any]:
@@ -245,7 +246,7 @@ async def test_correct_ranked_candidates_with_mislabel(tmp_path):
     assert set(by_ep) == {17, 18}
     assert by_ep[18].confidence > by_ep[17].confidence
     assert by_ep[18].ident.series == "claimed"
-    assert by_ep[18].numbering == "tvdb"
+    assert by_ep[18].ident.source == "tvdb"
     assert by_ep[18].evidence["refsub_path"] == str(e18_path)
 
 

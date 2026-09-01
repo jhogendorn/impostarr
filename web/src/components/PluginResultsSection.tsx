@@ -1,6 +1,6 @@
 import type { JobDetail } from '../api/types'
 import { formatPercent } from '../lib/format'
-import { isCandidate, normalizedAnnotation, normalizedInSeriesEpisodeIds, pluginReasoning } from '../lib/inspectData'
+import { candidateSource, isCandidate, normalizedAnnotation, normalizedInSeriesEpisodeIds, pluginReasoning } from '../lib/inspectData'
 import EpisodeRef from './EpisodeRef'
 
 /** Section D: own delineated section (own heading + card). The Reason
@@ -11,7 +11,7 @@ import EpisodeRef from './EpisodeRef'
  * `ExternalLinks`'s `tvdbUrl`/`imdbUrl`. Every candidate's own SxxEyy is
  * ALSO a real per-episode TVDB link (item A) via `EpisodeRef`, resolved
  * through the matching `normalized[i]` in-series entry's episode ids —
- * `candidate.numbering` (the text literally reading "tvdb"/"tmdb"/etc.)
+ * `candidateSource(candidate)` (the text literally reading "tvdb"/"tmdb"/etc.)
  * is a numbering SCHEME label, not a database reference, and stays plain
  * text next to the (now linked) episode ref, per the root-cause finding
  * that drove this rework: it was never the broken link. */
@@ -53,7 +53,7 @@ function PluginResultsSection({ detail }: { detail: JobDetail }) {
                         const episodeIds = normalizedInSeriesEpisodeIds(result.normalized, i)
                         return (
                           <li key={i} title={candidate.evidence ? JSON.stringify(candidate.evidence) : undefined}>
-                            conf {formatPercent(candidate.confidence)} · {candidate.numbering ?? '—'}{' '}
+                            conf {formatPercent(candidate.confidence)} · {candidateSource(candidate) ?? '—'}{' '}
                             {candidate.ident && (
                               <EpisodeRef
                                 season={candidate.ident.season}

@@ -146,7 +146,7 @@ def _first_srt(sub_paths: list[str]) -> str | None:
 
 class SubsLlmPlugin(IdentifierPlugin):
     name = "subs-llm"
-    version = "1.0.0"
+    version = "2.0.0"
     config_model = SubsLlmConfig
 
     def __init__(

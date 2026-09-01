@@ -138,14 +138,19 @@ submission, approve/reject/replace/park/rerun, trash, backfill.
 - **Remediation is non-resumable.** Re-entry is blocked only when the log
   contains a *mutating*, successful, non-DRY-RUN step (`MUTATING_STEPS`), so
   refusals and notes never wedge a legitimate retry.
-- **Every episode number carries the database it comes from.** Numbers from
-  different databases never compare — a comparison requires both sides to
-  name the same authority. Sources genuinely disagree on this show-by-show
-  (TVDB vs scene vs Wikipedia order), so a bare `SxxEyy` is not a fact;
-  `(tvdb, SxxEyy)` is. Sonarr episode-ids are the only cross-source
-  comparison currency. First enforcement point: `refsubs.py`
-  title-verifies subtitle search results because providers bucket uploads
-  by uploader-claimed numbering (`docs/integrations.md` § OpenSubtitles).
+- **An episode numbering is a type: season, episode, source — everywhere.**
+  Databases genuinely disagree show-by-show (TVDB vs scene vs Wikipedia
+  order), so a bare `SxxEyy` is not a fact; `(tvdb, SxxEyy)` is. Numbers
+  from different sources never compare; Sonarr episode-ids are the only
+  cross-source comparison currency, and `normalize.py` is the one
+  sanctioned conversion point. The type lives in `impostarr.numbering`;
+  every model carrying season/episode carries `source` (`CandidateIdent`,
+  `ClaimedIdent`, `HumanIdent`, `PhashCorpusEntry.numbering_source`,
+  `RefSubService.get`). `"declared"` marks self-reported numbers (an LLM's
+  declaration, a subtitle uploader's claimed slot): record-only, and
+  deliberately excluded from `ResolvableSource` so the type system keeps
+  them out of resolution — `refsubs.py` title-verifies search results for
+  exactly this reason (`docs/integrations.md` § OpenSubtitles).
 
 ### Plugins
 
