@@ -63,6 +63,17 @@ evidence as `thin_refsub_discount`.
 Reference subtitle fetches for the candidate window are issued concurrently
 via `asyncio.gather` — `RefSubService` is designed for concurrent use (its
 quota reservation guards concurrent `get()` calls with an internal lock).
+Each fetch passes the candidate episode's title and the full series title
+roster so `RefSubService` can title-verify search results (subtitle
+providers bucket uploads by uploader-*claimed* numbering, which disagrees
+with TVDB on numbering-confused shows — the American Dad S05 benchmark
+found the entire cached season was wrong-episode subtitles; see
+`impostarr.refsubs`' module docstring). An unverifiable reference now
+yields no refsub at all rather than a wrong-episode comparison, which
+lands in the abstain paths below. The 1.0.0 -> 1.1.0 version bump exists
+to invalidate cached `status="ok"` results computed against that
+unverified refsub generation (plugin version is part of the executor's
+expert fingerprint).
 Results are zipped back against the window list in its original,
 distance-sorted order, so candidate ordering stays deterministic regardless
 of fetch completion order.
@@ -215,7 +226,7 @@ def _series_ext_ids(series: dict[str, Any]) -> dict[str, Any]:
 
 class WhisperSubsPlugin(IdentifierPlugin):
     name = "whisper-subs"
-    version = "1.0.0"
+    version = "1.1.0"
     config_model = WhisperSubsConfig
 
     def __init__(self, config: WhisperSubsConfig | None = None) -> None:
@@ -251,10 +262,16 @@ class WhisperSubsPlugin(IdentifierPlugin):
             # lock-guarded for exactly this. gather() preserves per-input
             # result order, so zipping back against season_episodes (already
             # distance-sorted) keeps candidate ordering deterministic.
+            all_titles = [e.get("title") for e in ctx.episodes if e.get("title")]
             srt_paths = await asyncio.gather(
                 *(
                     ctx.refsubs.get(
-                        ext_ids, claimed.season, ep["episode_number"], language=transcript_language
+                        ext_ids,
+                        claimed.season,
+                        ep["episode_number"],
+                        language=transcript_language,
+                        episode_title=ep.get("title"),
+                        series_episode_titles=all_titles,
                     )
                     for ep in season_episodes
                 )

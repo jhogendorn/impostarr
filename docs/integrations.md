@@ -60,6 +60,20 @@ this file as the record so it isn't rediscovered painfully.
   guard persists across restarts.
 - An account's username/password is **not** an API key; the REST API also
   needs an app-level consumer key registered separately.
+- **Search buckets mix different episodes' subtitles.** Uploads are filed
+  under the season/episode the *uploader* claimed, and `feature_details`
+  describes that bucket, not the upload's content — so it can never verify
+  what a subtitle actually is. Verified live (2026-09-02, American Dad
+  S05E16, parent_imdb strategy): of 7 results in the bucket, 5 were provably
+  "Bully for Steve" (scene numbering; the title appears in `release` or
+  `files[].file_name`), 2 were untitled scene releases, 1 was verifiably the
+  requested "Delorean Story-An" — and every one carried
+  `feature_details.title: "Delorean Story-An"`. Best-by-download-count
+  picked a wrong-episode sub for the *whole cached season* (the
+  ground-truth doc's refsub finding). Selection therefore title-verifies
+  against `release` + `files[].file_name` (the only signals tied to
+  content) and refuses to serve results naming a different roster episode
+  or naming nothing — see `impostarr.refsubs`.
 
 ## Bazarr
 

@@ -16,11 +16,27 @@ against Japanese subs first rather than always assuming English. Each
 language is tried end-to-end (manual dir -> cache -> API) before moving to
 the next, mirroring `_search`'s imdb -> tvdb -> title fallback shape.
 
-Cache paths are language-scoped (`<cache>/<tvdb>/SxxEyy.<lang>.srt`) so
+Cache paths are language-scoped (`<cache>/v2/<tvdb>/SxxEyy.<lang>.srt`) so
 different languages for the same episode don't collide. The manual
 drop-in directory checks the language-suffixed name first, then falls back
 to the legacy unsuffixed name (`SxxEyy.srt`) for back-compat with existing
 manual drop-ins predating language awareness.
+
+Episode-title verification: OpenSubtitles files uploads into per-episode
+buckets by the *uploader's claimed* season/episode numbers, and
+`feature_details` describes the bucket, not the upload -- so on shows
+where release-group numbering disagrees with TVDB (American Dad), a bucket
+mixes subtitles for several different episodes and the most-downloaded one
+is routinely the wrong episode (verified live 2026-09-02; see
+`docs/integrations.md` § OpenSubtitles). When the caller supplies the
+expected episode title, selection only accepts results whose release
+string or file_name names that title; results naming a *different* roster
+episode's title are rejected as certainly-wrong, and untitled results are
+never served (dependent plugins abstain instead of comparing against a
+wrong-episode reference). The cache lives under a `v2/` generation
+directory because everything cached before verification existed is an
+unverified generation -- lookups never serve a v1 file. Manual drop-ins
+are exempt from all of this: the operator vouches for them.
 """
 
 from __future__ import annotations
@@ -30,6 +46,7 @@ import datetime
 import json
 import logging
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -47,6 +64,23 @@ OPENSUBTITLES_BASE_URL = "https://api.opensubtitles.com/api/v1"
 # User-Agent (`kong-user-agent-block`) -- sent on every request, including
 # the off-API CDN link fetch.
 USER_AGENT = f"Impostarr/{__version__} (github.com/jhogendorn/impostarr)"
+
+
+def _title_tokens(text: str) -> list[str]:
+    """Lowercased alphanumeric tokens, so 'Delorean Story-An' matches
+    'American.Dad.S05E16.Delorean.Story-An.DVDRip' regardless of the
+    separator/punctuation style a release name uses."""
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _contains_tokens(haystack: list[str], needle: list[str]) -> bool:
+    """True when `needle` appears as a contiguous token run in `haystack`.
+    Contiguity (not subset) keeps short generic titles from matching on
+    scattered coincidental words."""
+    if not needle or len(needle) > len(haystack):
+        return False
+    n = len(needle)
+    return any(haystack[i : i + n] == needle for i in range(len(haystack) - n + 1))
 
 
 class RefSubService:
@@ -120,8 +154,21 @@ class RefSubService:
         return {"used": data.get("count", 0), "limit": self.cfg.daily_quota}
 
     async def get(
-        self, series_ext_ids: dict[str, Any], season: int, episode: int, language: str | None = None
+        self,
+        series_ext_ids: dict[str, Any],
+        season: int,
+        episode: int,
+        language: str | None = None,
+        episode_title: str | None = None,
+        series_episode_titles: list[str] | None = None,
     ) -> Path | None:
+        """`episode_title` is the expected episode's title under the
+        caller's numbering authority (Sonarr/TVDB); `series_episode_titles`
+        is every episode title in the series, used to recognise results
+        that name a *different* episode. Without `episode_title` the
+        title-verification of search results (module docstring) cannot run
+        and selection falls back to best-by-download-count -- callers
+        should pass it whenever they have it."""
         tvdb_id = series_ext_ids.get("tvdb")
         if not tvdb_id:
             logger.warning("series_ext_ids has no tvdb id, cannot fetch reference subtitle")
@@ -143,11 +190,25 @@ class RefSubService:
         # file must not silently pre-empt fetching the preferred language,
         # or the whole point of language awareness (comparing against the
         # right language) is defeated.
+        # Titles that identify a different episode than the requested one --
+        # a search result naming any of these is certainly the wrong episode.
+        other_titles = [
+            t
+            for t in (series_episode_titles or [])
+            if t and t != episode_title
+        ]
+
         for lang in langs:
-            cache_path = cache_dir / str(tvdb_id) / self._srt_name(season, episode, lang)
+            # `v2/` is the cache generation that title-verifies at fetch
+            # time; anything directly under `<cache>/<tvdb>/` predates
+            # verification and is never served (module docstring).
+            cache_path = cache_dir / "v2" / str(tvdb_id) / self._srt_name(season, episode, lang)
             if cache_path.exists():
                 return cache_path
-            result = await self._fetch(series_ext_ids, season, episode, lang, cache_dir, cache_path)
+            result = await self._fetch(
+                series_ext_ids, season, episode, lang, cache_dir, cache_path,
+                episode_title, other_titles,
+            )
             if result is not None:
                 return result
         return None
@@ -160,6 +221,8 @@ class RefSubService:
         language: str,
         cache_dir: Path,
         cache_path: Path,
+        episode_title: str | None,
+        other_titles: list[str],
     ) -> Path | None:
         """One end-to-end API fetch attempt for a single language: quota
         reservation, search, download, save. Mirrors the pre-language-aware
@@ -174,7 +237,9 @@ class RefSubService:
         # transient error doesn't burn a real quota unit.
         committed = False
         try:
-            file_id = await self._search(series_ext_ids, season, episode, language)
+            file_id = await self._search(
+                series_ext_ids, season, episode, language, episode_title, other_titles
+            )
             if file_id is None:
                 return None
             link = await self._download(file_id)
@@ -353,7 +418,13 @@ class RefSubService:
         return int(text) if text.isdigit() else None
 
     async def _search(
-        self, series_ext_ids: dict[str, Any], season: int, episode: int, language: str
+        self,
+        series_ext_ids: dict[str, Any],
+        season: int,
+        episode: int,
+        language: str,
+        episode_title: str | None,
+        other_titles: list[str],
     ) -> int | None:
         """Tries `parent_imdb_id` -> `parent_tvdb_id` -> `query` (series
         title), moving to the next strategy whenever one comes back empty
@@ -368,7 +439,9 @@ class RefSubService:
                     "languages": language,
                     "parent_imdb_id": imdb_id,
                     "season_number": season,
-                }
+                },
+                episode_title,
+                other_titles,
             )
             if file_id is not None:
                 logger.info("reference subtitle search served by imdb strategy: S%02dE%02d", season, episode)
@@ -382,7 +455,9 @@ class RefSubService:
                     "languages": language,
                     "parent_tvdb_id": tvdb_id,
                     "season_number": season,
-                }
+                },
+                episode_title,
+                other_titles,
             )
             if file_id is not None:
                 logger.info("reference subtitle search served by tvdb strategy: S%02dE%02d", season, episode)
@@ -396,7 +471,9 @@ class RefSubService:
                     "languages": language,
                     "query": title,
                     "season_number": season,
-                }
+                },
+                episode_title,
+                other_titles,
             )
             if file_id is not None:
                 logger.info("reference subtitle search served by query strategy: S%02dE%02d", season, episode)
@@ -405,11 +482,20 @@ class RefSubService:
         logger.info("no reference subtitle results from any search strategy: S%02dE%02d", season, episode)
         return None
 
-    async def _search_query(self, params: dict[str, Any]) -> int | None:
+    async def _search_query(
+        self, params: dict[str, Any], episode_title: str | None, other_titles: list[str]
+    ) -> int | None:
         """Issues one `/subtitles` search. Params are sent in alphabetical
         key order -- OpenSubtitles treats that as canonical and 301s
         anything else (handled by the client's `follow_redirects=True`,
-        but sending canonical order avoids the redirect round-trip)."""
+        but sending canonical order avoids the redirect round-trip).
+
+        Selection verifies each result's episode identity against its
+        release string + file_name (module docstring: `feature_details`
+        reflects the bucket the upload was *claimed* into, so it cannot
+        verify anything). With an `episode_title`: best-by-download-count
+        among title-verified results only; without one: legacy
+        best-by-download-count over everything."""
         response = await self._authed_request(
             "GET",
             f"{OPENSUBTITLES_BASE_URL}/subtitles",
@@ -418,17 +504,42 @@ class RefSubService:
         if response is None:
             return None
 
+        expected = _title_tokens(episode_title) if episode_title else None
+        others = [_title_tokens(t) for t in other_titles]
+
         best_file_id = None
         best_download_count = -1
+        rejected = unknown = 0
         for item in response.json().get("data", []):
             attributes = item.get("attributes", {})
             files = attributes.get("files") or []
             if not files:
                 continue
+            if expected is not None:
+                text = _title_tokens(
+                    f"{attributes.get('release') or ''} {files[0].get('file_name') or ''}"
+                )
+                if not _contains_tokens(text, expected):
+                    if any(_contains_tokens(text, o) for o in others):
+                        rejected += 1
+                    else:
+                        unknown += 1
+                    continue
             download_count = attributes.get("download_count", 0)
             if download_count > best_download_count:
                 best_download_count = download_count
                 best_file_id = files[0].get("file_id")
+
+        if best_file_id is None and (rejected or unknown):
+            logger.warning(
+                "no title-verified subtitle for %r among %d results "
+                "(%d name a different episode, %d name none) -- refusing to serve an "
+                "unverified reference",
+                episode_title,
+                rejected + unknown,
+                rejected,
+                unknown,
+            )
         return best_file_id
 
     async def _download(self, file_id: int) -> str | None:

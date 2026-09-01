@@ -138,6 +138,14 @@ submission, approve/reject/replace/park/rerun, trash, backfill.
 - **Remediation is non-resumable.** Re-entry is blocked only when the log
   contains a *mutating*, successful, non-DRY-RUN step (`MUTATING_STEPS`), so
   refusals and notes never wedge a legitimate retry.
+- **Every episode number carries the database it comes from.** Numbers from
+  different databases never compare — a comparison requires both sides to
+  name the same authority. Sources genuinely disagree on this show-by-show
+  (TVDB vs scene vs Wikipedia order), so a bare `SxxEyy` is not a fact;
+  `(tvdb, SxxEyy)` is. Sonarr episode-ids are the only cross-source
+  comparison currency. First enforcement point: `refsubs.py`
+  title-verifies subtitle search results because providers bucket uploads
+  by uploader-claimed numbering (`docs/integrations.md` § OpenSubtitles).
 
 ### Plugins
 
