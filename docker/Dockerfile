@@ -75,13 +75,37 @@ RUN apt-get update && apt-get install -y --no-install-recommends binutils \
       -exec strip --strip-unneeded {} + \
  && rm -rf /var/lib/apt/lists/*
 
-# The strip filter above is empirical, so prove it here rather than
-# discovering a corrupt object at pod-start. Importing is the whole test:
-# a mis-stripped shared object fails at load, not at call.
+# Python cannot be tree-shaken statically -- imports are dynamic, and this
+# codebase leans on that (entry points, the plugin loader) -- so this is the
+# safe approximation: delete subtrees nothing imports, then prove it below
+# by running the real code path.
+#
+# tests/: no library imports its own test suite at runtime. 50 dirs, 32 MB.
+#
+# scipy: imagehash.phash is the ONLY scipy caller here, and it needs just
+# scipy.fftpack (imagehash/__init__.py's `import scipy.fftpack`). The
+# subpackages below are unreachable from it. This cannot change a hash
+# value -- the DCT code is untouched, only unrelated files are removed --
+# so the failure mode is a loud ImportError, never silent phash-corpus
+# drift. If a future dependency does need one of these, delete it from the
+# list rather than working around the import error.
+RUN find /app/.venv -type d -name tests -prune -exec rm -rf {} + \
+ && cd /app/.venv/lib/python3.12/site-packages/scipy \
+ && rm -rf stats sparse optimize spatial io signal interpolate ndimage \
+       integrate cluster odr constants datasets misc
+
+# The strip filter and the prune list above are both empirical, so prove
+# them here rather than discovering the breakage at pod-start. Importing
+# catches a mis-stripped shared object (those fail at load, not at call);
+# computing a phash catches an over-eager prune, and pins the exact value
+# the stored phash corpus is built from.
 RUN /app/.venv/bin/python -c "\
 import numpy, scipy.fftpack, imagehash, pywhispercpp, uvloop, \
        psycopg, PIL, rapidfuzz, xxhash; \
-print('strip verified:', float(numpy.ones(3) @ numpy.ones(3)))"
+from PIL import Image; \
+h = str(imagehash.phash(Image.fromarray(numpy.arange(64*64, dtype=numpy.uint8).reshape(64, 64)))); \
+assert h == 'aa00000000000000', 'phash changed: ' + h; \
+print('strip + prune verified; phash', h)"
 
 # Project wheel, built OUTSIDE the venv deliberately. `uv sync
 # --no-editable` here would rewrite site-packages, and the runtime's
