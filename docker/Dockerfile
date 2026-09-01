@@ -121,13 +121,18 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ---- Stage 3: runtime -------------------------------------------------------
 FROM python:3.12-slim-bookworm AS runtime
 
+# Docs and the package cache are stripped in the same layer -- a later RUN
+# could not reclaim them, since layers only add. `! -name copyright` keeps
+# the Debian licence files, which a redistributed image should carry.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg \
       mkvtoolnix \
       tesseract-ocr \
       curl \
       gosu \
-    && rm -rf /var/lib/apt/lists/*
+    && find /usr/share/doc -type f ! -name copyright -delete \
+    && find /usr/share/man /usr/share/info -type f -delete \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*
 
 # `uv` binary is needed at boot: create_app() -> ensure_external_plugins()
 # shells out to `uv venv` / `uv pip install` to build the pinned external
@@ -149,10 +154,6 @@ COPY --from=python-builder --chown=impostarr:impostarr /app/.venv /app/.venv
 RUN --mount=type=bind,from=python-builder,source=/wheels,target=/wheels \
     UV_NO_CACHE=1 gosu impostarr uv pip install --python /app/.venv --no-deps /wheels/*.whl
 
-# Not on sys.path -- the wheel installs the package into site-packages, so
-# this copy is not how the app loads its code. Kept as the reference copy of
-# what the image shipped, which is worth having next to a dev-synced tree.
-COPY --chown=impostarr:impostarr src ./src
 # _resolve_web_dist() in main.py falls back to ./web/dist relative to cwd
 # when it isn't anchored two parents above main.py (which isn't the case
 # here: the wheel installs the package into site-packages, not src/).
