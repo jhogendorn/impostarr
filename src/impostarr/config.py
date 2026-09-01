@@ -117,7 +117,16 @@ class WorkersConfig(BaseModel):
     # `impostarr.transcribers` group ("faster-whisper" | "whisper-cpp" |
     # "remote" | "none", or a third-party backend). See
     # `impostarr.plugins.transcribers.load_transcriber`.
-    transcriber: str = "faster-whisper"
+    #
+    # "whisper-cpp" and "remote" work out of the box in the published
+    # image. "faster-whisper" needs its dependency installed first -- it is
+    # not bundled, because it costs 322 MB and measured no better at
+    # picking the right episode (see docker/Dockerfile's header). Add
+    # `faster-whisper` to `extensions.sources` and it becomes importable,
+    # or build an image with the `whisper` extra. Choosing a backend whose
+    # dependency is missing degrades to NullTranscriber with a log line,
+    # it does not crash startup.
+    transcriber: str = "whisper-cpp"
     # Backend-specific options, keyed by whatever the chosen backend reads
     # (e.g. whisper-cpp: pywhispercpp params like `language`/`use_gpu`;
     # remote: `base_url`/`api_key`/`model`/`timeout_s`).

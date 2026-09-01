@@ -5,20 +5,28 @@
 #   docker build -f docker/Dockerfile -t impostarr:latest .
 #
 # Transcription backend is a deployment choice (`workers.transcriber` in
-# impostarr.yml), never a dead identifier — both the `whisper` extra
-# (faster-whisper + ctranslate2) and the `whispercpp` extra (pywhispercpp,
-# a small CPU-only manylinux wheel — no compiler needed) are always
-# installed, so switching backends needs no image rebuild. Default
-# (`faster-whisper`) runs on CPU with no extra setup; CUDA acceleration is
-# opportunistic (install nvidia-container-toolkit, run with `--gpus all`,
-# set `workers.whisper_device: cuda`) — ctranslate2's GPU wheels bundle the
-# CUDA runtime libraries they need, so no separate CUDA base image is
-# required. Non-NVIDIA GPUs (e.g. Intel iGPUs) are NOT accelerated by
-# anything in this image: `whisper-cpp`'s Vulkan iGPU path requires a
-# source build (not done here — see README GPU section); the `remote`
-# backend is the recommended option for an Impostarr box with only a
-# non-NVIDIA GPU, pointing at an OpenAI-compatible transcription server
-# running wherever the GPU actually lives. See README GPU section.
+# impostarr.yml). The image bundles `whispercpp` (pywhispercpp, a small
+# CPU-only manylinux wheel) and `remote`; it deliberately does NOT bundle
+# the `whisper` extra.
+#
+# faster-whisper costs 322 MB of a 614 MB venv on its own -- ctranslate2,
+# PyAV (a second copy of ffmpeg, next to the apt one below), onnxruntime
+# and tokenizers -- while whispercpp costs 14 MB for the same job. Measured
+# on six real episodes from one season, scored with whisper-subs' own
+# _match_ratio against their embedded subtitles: both backends picked the
+# correct episode 6/6, and whisper-cpp's mean margin over the best wrong
+# episode was slightly BETTER (0.267 vs 0.256). Identification quality is
+# what this image exists to serve, and it does not pay 322 MB for it.
+#
+# The cost is real and is not hidden: whisper-cpp ran ~1.6x slower on the
+# same audio, and CUDA is gone with ctranslate2. An operator who wants
+# faster-whisper back does not need a fork -- add it to `extensions:` in
+# impostarr.yml and the overlay venv puts it on sys.path before
+# `load_transcriber` runs (main.py), or build an image with `--extra
+# whisper`. Non-NVIDIA GPUs were never accelerated here anyway:
+# `whisper-cpp`'s Vulkan path needs a source build, and `remote` remains
+# the recommendation for a box whose GPU lives elsewhere. See README GPU
+# section.
 
 # ---- Stage 1: web build ---------------------------------------------------
 FROM node:24-slim AS web
@@ -45,12 +53,12 @@ WORKDIR /app
 # The cache mount persists uv's wheel cache across builds (BuildKit-only).
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-install-project --extra whisper --extra whispercpp --extra postgres
+    uv sync --frozen --no-dev --no-install-project --extra whispercpp --extra postgres
 
-# manylinux wheels ship their shared objects unstripped -- ctranslate2 alone
-# carries ~133 MB of debug symbols across two objects, and uvloop, tokenizers,
-# hf_xet and numpy add more. Nothing at runtime reads them: --strip-unneeded
-# keeps the dynamic symbol table every import and dlopen needs.
+# manylinux wheels ship their shared objects unstripped -- uvloop, tokenizers,
+# numpy, scipy and pillow all carry debug symbols nothing at runtime reads.
+# --strip-unneeded keeps the dynamic symbol table every import and dlopen
+# needs.
 #
 # numpy.libs and scipy.libs are EXCLUDED and must stay excluded. auditwheel
 # rewrites the vendored libraries it bundles there with patchelf, and GNU
@@ -71,10 +79,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends binutils \
 # discovering a corrupt object at pod-start. Importing is the whole test:
 # a mis-stripped shared object fails at load, not at call.
 RUN /app/.venv/bin/python -c "\
-import numpy, scipy.fftpack, imagehash, av, tokenizers, onnxruntime, \
-       ctranslate2, faster_whisper, pywhispercpp, uvloop, psycopg; \
-print('strip verified:', float(numpy.ones(3) @ numpy.ones(3)), \
-      ctranslate2.__version__, onnxruntime.__version__)"
+import numpy, scipy.fftpack, imagehash, pywhispercpp, uvloop, \
+       psycopg, PIL, rapidfuzz, xxhash; \
+print('strip verified:', float(numpy.ones(3) @ numpy.ones(3)))"
 
 # Project wheel, built OUTSIDE the venv deliberately. `uv sync
 # --no-editable` here would rewrite site-packages, and the runtime's

@@ -143,14 +143,16 @@ Impostarr will attribute actions to the identity the proxy passes through
 Transcription is a deployment choice, not a fixed dependency — pick the
 backend that fits the box this runs on via `workers.transcriber` in
 `impostarr.yml` (see the annotated comments in
-[examples/impostarr.yml](examples/impostarr.yml)). Every backend is always
-available in the image — none is ever a dead identifier that silently
-disables transcript-dependent plugins.
+[examples/impostarr.yml](examples/impostarr.yml)). `whisper-cpp`, `remote`
+and `none` work out of the box in the published image; `faster-whisper`
+needs one line of config first (below). Choosing a backend whose dependency
+is missing degrades to `none` with a log line — it never crashes startup,
+and transcript-dependent plugins abstain rather than erroring.
 
 | Backend | Hardware | Setup |
 |---|---|---|
-| `faster-whisper` (default) | CPU (any); NVIDIA GPU via CUDA | Bundled, no extra setup for CPU. For CUDA: install the [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) on the host, run the container with `--gpus all` (or the compose equivalent, `deploy.resources.reservations.devices` with driver `nvidia`), set `workers.whisper_device: cuda`. `ctranslate2`'s GPU wheels bundle the CUDA runtime libraries they need, so no separate CUDA base image is required. |
-| `whisper-cpp` | CPU (any) out of the box; Intel/AMD iGPU via Vulkan | Bundled CPU wheel (`pywhispercpp`, small, no compiler needed). Vulkan iGPU acceleration needs a source build of `pywhispercpp` against a Vulkan-enabled whisper.cpp — **not built by this image**; see [pywhispercpp](https://github.com/absadiki/pywhispercpp) and [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s Vulkan build docs if you want to build your own image with it. |
+| `whisper-cpp` (default) | CPU (any) out of the box; Intel/AMD iGPU via Vulkan | Bundled CPU wheel (`pywhispercpp`, small, no compiler needed). Vulkan iGPU acceleration needs a source build of `pywhispercpp` against a Vulkan-enabled whisper.cpp — **not built by this image**; see [pywhispercpp](https://github.com/absadiki/pywhispercpp) and [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s Vulkan build docs if you want to build your own image with it. |
+| `faster-whisper` | CPU (any); NVIDIA GPU via CUDA | **Not bundled** — it costs 322 MB (ctranslate2, PyAV, onnxruntime) and measured no better at picking the right episode. To use it, add `faster-whisper` to `extensions.sources` in `impostarr.yml`, or build your own image with `--extra whisper`. For CUDA: install the [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) on the host, run the container with `--gpus all` (or the compose equivalent, `deploy.resources.reservations.devices` with driver `nvidia`), set `workers.whisper_device: cuda`. `ctranslate2`'s GPU wheels bundle the CUDA runtime libraries they need, so no separate CUDA base image is required. |
 | `remote` | Whatever the remote server has | Set `workers.transcriber_options.base_url` to any OpenAI-compatible `/v1/audio/transcriptions` server (e.g. [speaches](https://github.com/speaches-ai/speaches), faster-whisper-server) running on a box that actually has a GPU. **Recommended when the Impostarr box itself has no usable GPU** — e.g. an Intel iGPU with no Vulkan build available. |
 | `none` | N/A | Disables transcription; transcript-dependent plugins (`whisper-subs`) abstain rather than erroring. |
 

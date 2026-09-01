@@ -197,8 +197,13 @@ workers:
   #     (e.g. Intel iGPU only) — see the commented example below.
   #   none - disables transcription; transcript-dependent plugins
   #     (whisper-subs) abstain.
-  transcriber: faster-whisper
+  transcriber: whisper-cpp
 
+  # faster-whisper is NOT bundled in the image: it costs 322 MB and
+  # measured no better at picking the right episode than whisper-cpp, which
+  # costs 14 MB. To use it anyway, add `faster-whisper` to
+  # `extensions.sources` above, or build an image with the `whisper` extra.
+  #
   # whisper_model: model-size name, shared by faster-whisper and
   # whisper-cpp. whisper_device: CPU/CUDA selector, faster-whisper only.
   whisper_model: small
