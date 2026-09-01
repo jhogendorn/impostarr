@@ -156,6 +156,17 @@ class WhisperCppTranscriber:
     `Model.transcribe()` is a plain blocking call that returns an already-
     materialized list of segments — so one `to_thread` call is enough to
     keep both the decode and the segment list off the event loop.
+
+    Also unlike faster-whisper, `transcribe()` does not report the language
+    it detected, so it is asked separately via `auto_detect_language()`.
+    That is not cosmetic: `whisper-subs` passes `transcript.language` to
+    `refsubs.get()` to choose which language's reference subtitles to
+    compare against, so an empty language silently degrades a Japanese-audio
+    episode to a language-agnostic refsub pick. Detection re-runs the
+    encoder over the first window only, which is cheap next to the decode,
+    and it is skipped when the operator pinned `options["language"]`. A
+    detection failure is not fatal — it degrades to the empty string, which
+    is exactly the old behaviour.
     """
 
     def __init__(
@@ -196,6 +207,10 @@ class WhisperCppTranscriber:
     def _transcribe_sync(self, wav_path: str) -> list[Any]:
         return self._model.transcribe(wav_path)
 
+    def _detect_language_sync(self, wav_path: str) -> str:
+        (language, _probability), _all_probabilities = self._model.auto_detect_language(wav_path)
+        return str(language)
+
     async def _ensure_model(self) -> None:
         if self._model is None:
             async with self._model_lock:
@@ -206,12 +221,19 @@ class WhisperCppTranscriber:
         await self._ensure_model()
         async with self._semaphore:
             segments = await asyncio.to_thread(self._transcribe_sync, str(wav_path))
+            language = self.options.get("language") or ""
+            if language in ("", "auto"):
+                try:
+                    language = await asyncio.to_thread(self._detect_language_sync, str(wav_path))
+                except Exception:
+                    logger.warning("whisper-cpp language detection failed", exc_info=True)
+                    language = ""
         # whisper.cpp segment timestamps (t0/t1) are in centiseconds.
         segs = [
             TranscriptSegment(start=s.t0 / 100.0, end=s.t1 / 100.0, text=s.text)
             for s in segments
         ]
-        return TranscriptResult(segments=segs, language=self.options.get("language", ""))
+        return TranscriptResult(segments=segs, language=language)
 
 
 class RemoteTranscriber:
