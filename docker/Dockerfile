@@ -134,11 +134,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && find /usr/share/man /usr/share/info -type f -delete \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*
 
-# `uv` binary is needed at boot: create_app() -> ensure_external_plugins()
-# shells out to `uv venv` / `uv pip install` to build the pinned external
-# identifier-plugin overlay under /config/plugins/venv.
-COPY --from=python-builder /usr/local/bin/uv /usr/local/bin/uv
-
 RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin impostarr
 
 WORKDIR /app
@@ -152,12 +147,27 @@ COPY --from=python-builder --chown=impostarr:impostarr /app/.venv /app/.venv
 # without needing a recursive chown afterwards. The wheel is bind-mounted,
 # not copied, so it never becomes a layer of its own.
 RUN --mount=type=bind,from=python-builder,source=/wheels,target=/wheels \
+    --mount=type=bind,from=python-builder,source=/usr/local/bin/uv,target=/usr/local/bin/uv \
     UV_NO_CACHE=1 gosu impostarr uv pip install --python /app/.venv --no-deps /wheels/*.whl
 
 # _resolve_web_dist() in main.py falls back to ./web/dist relative to cwd
 # when it isn't anchored two parents above main.py (which isn't the case
 # here: the wheel installs the package into site-packages, not src/).
 COPY --from=web --chown=impostarr:impostarr /web/dist ./web/dist
+# The ONLY reason `uv` ships in the runtime image. Everything else uses it
+# at BUILD time -- `uv sync`/`uv build` in the builder stage, and the wheel
+# install above, which bind-mounts it so it costs no layer. This copy exists
+# solely because create_app() -> ensure_external_plugins() shells out to
+# `uv venv` / `uv pip install` AT BOOT to build the pinned external
+# expert/judge/court overlay under /config/plugins/venv.
+#
+# It is a 49.7 MB static binary, 29.1 MB compressed -- the third-largest
+# layer in the image, and it never executes when `extensions.sources` is
+# empty (loader.py returns early). Deleting this one line removes it, and
+# `extensions:` stops working; the equivalent is then baking extensions
+# into a derived image instead of installing them at boot.
+COPY --from=python-builder /usr/local/bin/uv /usr/local/bin/uv
+
 COPY --chmod=755 docker/entrypoint.sh /entrypoint.sh
 
 ENV PATH="/app/.venv/bin:${PATH}" \
