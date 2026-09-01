@@ -52,7 +52,9 @@ class Thresholds(BaseModel):
 class ExtensionsConfig(BaseModel):
     # Pinned pip specs for external expert/judge/court packages, installed
     # at boot into a dedicated venv overlay (replaces the pre-court-engine
-    # `plugins.sources`). Supports git+https://...@tag#subdirectory=... specs.
+    # `plugins.sources`). Supports git+https://...@tag#subdirectory=... specs
+    # -- pip shells out to `git` for those, which the image installs for
+    # exactly this reason.
     sources: list[str] = Field(default_factory=list)
 
 

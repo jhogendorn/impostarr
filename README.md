@@ -308,6 +308,21 @@ my-plugin = "my_package.my_plugin:MyPlugin"
 Install it by adding a pinned pip spec to `extensions.sources` in
 `impostarr.yml` (e.g. `git+https://...@v1.0#subdirectory=my-plugin`) —
 Impostarr installs it into a dedicated venv overlay at container boot.
+
+Or build your own image on top of this one, if you would rather the image
+digest fully determine what runs and keep package resolution off the boot
+path:
+
+```dockerfile
+FROM ghcr.io/jhogendorn/impostarr
+# pip is driven from the base interpreter and targets the app venv, which
+# has no pip of its own.
+RUN /usr/local/bin/python3.12 -m pip --python /app/.venv/bin/python \
+    install --no-cache-dir my-package==1.0
+```
+
+Both work: discovery is over entry points on `sys.path`, and it does not
+care whether a distribution came from the overlay or the image.
 Then add it to a court document's `hears:` (the installed `default` court
 or your own — see
 [docs/specs/2026-08-19-court-design.md](docs/specs/2026-08-19-court-design.md))

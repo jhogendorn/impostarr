@@ -18,9 +18,22 @@ the loader.
 (`Settings.extensions.sources`) into a dedicated venv overlay (spec:
 "installed at container boot into a dedicated venv overlay persisted under
 `/config/plugins/venv`"), gated on a lock-hash of the sorted spec list so
-unchanged specs are a no-op on every boot after the first. `uv venv` creates
-the overlay if missing; `uv pip install --python <overlay>/bin/python`
-targets it explicitly rather than the app's own environment.
+unchanged specs are a no-op on every boot after the first.
+
+It drives **stdlib venv + pip**, not uv. uv is faster, but this runs once
+per spec change behind that lock hash, so its speed buys nothing -- and
+shipping it cost a 49.7 MB static binary (~29 MB compressed, the image's
+third-largest layer) purely so the app could resolve packages at boot.
+`ensurepip` is in the `python:3.12-slim` base whether we want it or not,
+so pip is already paid for.
+
+Two details matter. The overlay is created `--without-pip`: it only needs
+to *hold* packages, and a bundled pip would put ~12 MB of second copy on
+the /config PVC. And pip is invoked from the BASE interpreter
+(`sys.base_prefix`), not `sys.executable` -- the app runs out of a
+uv-created venv that has no pip in it. `pip --python <overlay>/bin/python`
+then targets the overlay explicitly rather than the app's own
+environment, so a plugin's dependencies can never shadow the app's.
 
 `activate_plugin_overlay` puts that overlay's site-packages on `sys.path`
 so entry points installed into it become discoverable. It is intentionally
@@ -58,7 +71,7 @@ logger = logging.getLogger(__name__)
 ENTRY_POINT_GROUP = "impostarr.experts"
 JUDGE_ENTRY_POINT_GROUP = "impostarr.judges"
 LOCK_FILENAME = "plugins.lock"
-UV_TIMEOUT_S = 300
+INSTALL_TIMEOUT_S = 300
 
 
 @dataclass
@@ -125,15 +138,25 @@ def load_judges() -> dict[str, JudgePlugin]:
     return judges
 
 
-def _run_uv(cmd: list[str]) -> bool:
-    """Run a `uv` subprocess; True on rc==0, False (logged) on nonzero rc or timeout."""
+def _base_python() -> str:
+    """Interpreter that has pip.
+
+    NOT `sys.executable`: the app runs from a uv-created venv, which has no
+    pip in it. `sys.base_prefix` is the interpreter that venv was built
+    from -- the base image's, where `ensurepip` put pip.
+    """
+    return str(Path(sys.base_prefix) / "bin" / "python3")
+
+
+def _run_install(cmd: list[str]) -> bool:
+    """Run an install subprocess; True on rc==0, False (logged) on nonzero rc or timeout."""
     try:
-        result = subprocess.run(cmd, check=False, timeout=UV_TIMEOUT_S)
+        result = subprocess.run(cmd, check=False, timeout=INSTALL_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        logger.error("uv command timed out after %ss: %s", UV_TIMEOUT_S, cmd)
+        logger.error("plugin install timed out after %ss: %s", INSTALL_TIMEOUT_S, cmd)
         return False
     if result.returncode != 0:
-        logger.error("uv command failed (rc=%s): %s", result.returncode, cmd)
+        logger.error("plugin install failed (rc=%s): %s", result.returncode, cmd)
         return False
     return True
 
@@ -156,11 +179,27 @@ def ensure_external_plugins(specs: list[str], state_dir: Path, venv_dir: Path) -
     if lock_path.exists() and lock_path.read_text().strip() == digest:
         return
 
+    base_python = _base_python()
     venv_python = venv_dir / "bin" / "python"
-    if not venv_python.exists() and not _run_uv(["uv", "venv", str(venv_dir)]):
+    if not venv_python.exists() and not _run_install(
+        [base_python, "-m", "venv", "--without-pip", str(venv_dir)]
+    ):
         return
 
-    if not _run_uv(["uv", "pip", "install", "--python", str(venv_python), *specs]):
+    # `--python` must precede the subcommand; pip rejects it after `install`.
+    if not _run_install(
+        [
+            base_python,
+            "-m",
+            "pip",
+            "--python",
+            str(venv_python),
+            "install",
+            "--disable-pip-version-check",
+            "--no-input",
+            *specs,
+        ]
+    ):
         return
 
     lock_path.parent.mkdir(parents=True, exist_ok=True)

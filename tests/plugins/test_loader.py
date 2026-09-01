@@ -167,7 +167,7 @@ def test_ensure_external_plugins_creates_venv_before_install_when_missing(tmp_pa
 
     def fake_run(cmd, **kwargs):
         calls.append((cmd, kwargs))
-        if cmd[:2] == ["uv", "venv"]:
+        if "venv" in cmd:
             _existing_venv(venv_dir)
         return FakeResult()
 
@@ -178,11 +178,16 @@ def test_ensure_external_plugins_creates_venv_before_install_when_missing(tmp_pa
     assert len(calls) == 2
     venv_cmd, venv_kwargs = calls[0]
     install_cmd, install_kwargs = calls[1]
-    assert venv_cmd == ["uv", "venv", str(venv_dir)]
+    # stdlib venv, and --without-pip: the overlay only has to hold packages,
+    # a bundled pip would be a second ~12 MB copy on the /config volume.
+    assert venv_cmd[1:] == ["-m", "venv", "--without-pip", str(venv_dir)]
     assert venv_kwargs["timeout"] == 300
-    assert install_cmd[:3] == ["uv", "pip", "install"]
+    # pip is driven from the base interpreter, since the app's own venv has
+    # none, and `--python` must precede the subcommand.
+    assert install_cmd[1:3] == ["-m", "pip"]
     assert install_cmd[3] == "--python"
     assert install_cmd[4] == str(venv_dir / "bin" / "python")
+    assert install_cmd[5] == "install"
     assert "pkg-a==1.0" in install_cmd
     assert install_kwargs["timeout"] == 300
 
@@ -208,8 +213,9 @@ def test_ensure_external_plugins_skips_venv_creation_when_present(tmp_path, monk
     loader.ensure_external_plugins(specs, tmp_path, venv_dir)
 
     assert len(calls) == 1
-    assert calls[0][:3] == ["uv", "pip", "install"]
+    assert calls[0][1:3] == ["-m", "pip"]
     assert calls[0][4] == str(venv_python)
+    assert calls[0][5] == "install"
     assert (tmp_path / "plugins.lock").read_text().strip() == _hash(specs)
 
 

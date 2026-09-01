@@ -28,6 +28,17 @@
 # the recommendation for a box whose GPU lives elsewhere. See README GPU
 # section.
 
+# ---- Stage 0: git, for the parts of it we actually need -------------------
+# Debian's `git` hard-depends on perl, because git-send-email, git-svn and
+# interactive-add are perl scripts. Installing it costs ~90 MB: git 43.8 MB
+# plus libperl5.36 28.2 and perl-modules-5.36 17.4. pip needs none of that
+# -- it clones over https, and clone/fetch/checkout are C builtins in the
+# single `git` binary, with `git-remote-http` as the transport helper. This
+# stage exists so the runtime can copy those two files instead, ~7 MB.
+FROM debian:bookworm-slim AS gitsrc
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/*
+
 # ---- Stage 1: web build ---------------------------------------------------
 FROM node:24-slim AS web
 
@@ -121,6 +132,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ---- Stage 3: runtime -------------------------------------------------------
 FROM python:3.12-slim-bookworm AS runtime
 
+# `uv` is deliberately NOT copied into this stage. It is a build-time tool
+# only -- `uv sync`/`uv build` in the builder, and the wheel install below,
+# which bind-mounts it so it costs no layer. The boot-time plugin overlay
+# uses stdlib venv + pip instead: pip comes free with the base image's
+# `ensurepip`, where uv would cost a 49.7 MB static binary (~29 MB
+# compressed) to be a faster resolver for a job that runs once per spec
+# change. See plugins/loader.py.
+#
 # Docs and the package cache are stripped in the same layer -- a later RUN
 # could not reclaim them, since layers only add. `! -name copyright` keeps
 # the Debian licence files, which a redistributed image should carry.
@@ -133,6 +152,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && find /usr/share/doc -type f ! -name copyright -delete \
     && find /usr/share/man /usr/share/info -type f -delete \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*
+
+# git for ensure_external_plugins: extensions.sources advertises
+# `git+https://...@tag#subdirectory=...` specs and pip shells out to git for
+# those, so without this the documented capability fails at runtime. Only
+# the C binaries come across -- see the gitsrc stage for why. The wildcard
+# avoids hardcoding the multiarch triplet, so this works on arm64 too.
+COPY --from=gitsrc /usr/lib/git-core/git /usr/lib/git-core/git
+COPY --from=gitsrc /usr/lib/git-core/git-remote-http /usr/lib/git-core/git-remote-http
+COPY --from=gitsrc /usr/share/git-core/templates /usr/share/git-core/templates
+COPY --from=gitsrc /usr/lib/*-linux-gnu/libcurl-gnutls.so.4.8.0 /usr/lib/
+RUN ln -s /usr/lib/git-core/git /usr/bin/git \
+ && ln -s git-remote-http /usr/lib/git-core/git-remote-https \
+ && ln -s libcurl-gnutls.so.4.8.0 /usr/lib/libcurl-gnutls.so.4 \
+ && ldconfig \
+ && git --version
 
 RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin impostarr
 
@@ -154,20 +188,6 @@ RUN --mount=type=bind,from=python-builder,source=/wheels,target=/wheels \
 # when it isn't anchored two parents above main.py (which isn't the case
 # here: the wheel installs the package into site-packages, not src/).
 COPY --from=web --chown=impostarr:impostarr /web/dist ./web/dist
-# The ONLY reason `uv` ships in the runtime image. Everything else uses it
-# at BUILD time -- `uv sync`/`uv build` in the builder stage, and the wheel
-# install above, which bind-mounts it so it costs no layer. This copy exists
-# solely because create_app() -> ensure_external_plugins() shells out to
-# `uv venv` / `uv pip install` AT BOOT to build the pinned external
-# expert/judge/court overlay under /config/plugins/venv.
-#
-# It is a 49.7 MB static binary, 29.1 MB compressed -- the third-largest
-# layer in the image, and it never executes when `extensions.sources` is
-# empty (loader.py returns early). Deleting this one line removes it, and
-# `extensions:` stops working; the equivalent is then baking extensions
-# into a derived image instead of installing them at boot.
-COPY --from=python-builder /usr/local/bin/uv /usr/local/bin/uv
-
 COPY --chmod=755 docker/entrypoint.sh /entrypoint.sh
 
 ENV PATH="/app/.venv/bin:${PATH}" \
