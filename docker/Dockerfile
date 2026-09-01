@@ -47,6 +47,35 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project --extra whisper --extra whispercpp --extra postgres
 
+# manylinux wheels ship their shared objects unstripped -- ctranslate2 alone
+# carries ~133 MB of debug symbols across two objects, and uvloop, tokenizers,
+# hf_xet and numpy add more. Nothing at runtime reads them: --strip-unneeded
+# keeps the dynamic symbol table every import and dlopen needs.
+#
+# numpy.libs and scipy.libs are EXCLUDED and must stay excluded. auditwheel
+# rewrites the vendored libraries it bundles there with patchelf, and GNU
+# strip mishandles the segment alignment that leaves behind, producing an
+# object that will not load at all:
+#   ImportError: libgfortran-...so.5.0.0: ELF load command address/offset
+#   not page-aligned
+# which takes numpy, and so everything, down with it.
+#
+# binutils lands in the builder stage only, which is discarded.
+RUN apt-get update && apt-get install -y --no-install-recommends binutils \
+ && find /app/.venv \( -name '*.so' -o -name '*.so.*' \) \
+      -not -path '*/numpy.libs/*' -not -path '*/scipy.libs/*' \
+      -exec strip --strip-unneeded {} + \
+ && rm -rf /var/lib/apt/lists/*
+
+# The strip filter above is empirical, so prove it here rather than
+# discovering a corrupt object at pod-start. Importing is the whole test:
+# a mis-stripped shared object fails at load, not at call.
+RUN /app/.venv/bin/python -c "\
+import numpy, scipy.fftpack, imagehash, av, tokenizers, onnxruntime, \
+       ctranslate2, faster_whisper, pywhispercpp, uvloop, psycopg; \
+print('strip verified:', float(numpy.ones(3) @ numpy.ones(3)), \
+      ctranslate2.__version__, onnxruntime.__version__)"
+
 # Project wheel, built OUTSIDE the venv deliberately. `uv sync
 # --no-editable` here would rewrite site-packages, and the runtime's
 # `COPY /app/.venv` is a single ~200 MB layer -- so every source-only edit
