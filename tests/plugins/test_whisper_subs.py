@@ -17,6 +17,7 @@ class StubRefSubs:
         self.calls: list[tuple[int, int]] = []
         self.ext_ids_calls: list[dict[str, Any]] = []
         self.language_calls: list[str | None] = []
+        self.title_calls: list[tuple[str | None, list[str] | None]] = []
 
     async def get(
         self,
@@ -24,10 +25,13 @@ class StubRefSubs:
         season: int,
         episode: int,
         language: str | None = None,
+        episode_title: str | None = None,
+        series_episode_titles: list[str] | None = None,
     ) -> Path | None:
         self.calls.append((season, episode))
         self.ext_ids_calls.append(series_ext_ids)
         self.language_calls.append(language)
+        self.title_calls.append((episode_title, series_episode_titles))
         return self.mapping.get((season, episode))
 
 
@@ -110,6 +114,29 @@ async def test_refsubs_get_called_with_title_in_series_ext_ids(tmp_path):
 
     assert refsubs.ext_ids_calls
     assert all(ext_ids == {"tvdb": 123456, "title": "Show"} for ext_ids in refsubs.ext_ids_calls)
+
+
+async def test_refsubs_get_called_with_episode_title_and_series_roster(tmp_path):
+    """Each fetch names the candidate episode's title and the full series
+    title roster so RefSubService can title-verify search results (wrong-
+    episode subtitle uploads bucketed under the requested numbers)."""
+    e1_path = tmp_path / "S01E01.srt"
+    write_srt(e1_path, ["a", "b", "c"])
+    refsubs = StubRefSubs({(1, 1): e1_path})
+    episodes = [
+        make_episode(1, 1, title="First Blood"),
+        make_episode(1, 2, title="Second Wind"),
+    ]
+    ctx = make_ctx(make_series(), episodes, refsubs)
+    claimed = make_claimed(season=1, episodes=[1])
+    assets = AssetBundle(transcript=make_transcript(["a", "b", "c"]))
+
+    plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=3))
+    await plugin.identify(claimed, assets, ctx)
+
+    titles = dict(zip([ep for _, ep in refsubs.calls], refsubs.title_calls, strict=True))
+    assert titles[1] == ("First Blood", ["First Blood", "Second Wind"])
+    assert titles[2] == ("Second Wind", ["First Blood", "Second Wind"])
 
 
 async def test_refsubs_get_called_with_transcript_language(tmp_path):

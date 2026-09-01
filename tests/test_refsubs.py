@@ -49,7 +49,7 @@ def write_srt(path: Path, text: str = "1\n00:00:00,000 --> 00:00:01,000\nhi\n") 
 async def test_manual_dir_takes_precedence_over_cache(tmp_path):
     cfg = make_cfg(tmp_path)
     manual_path = Path(cfg.manual_dir) / "123456" / "S01E02.srt"
-    cache_path = Path(cfg.cache_dir) / "123456" / "S01E02.srt"
+    cache_path = Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.srt"
     write_srt(manual_path, "manual content")
     write_srt(cache_path, "cache content")
 
@@ -64,7 +64,7 @@ async def test_manual_dir_takes_precedence_over_cache(tmp_path):
 @respx.mock
 async def test_cache_hit_skips_network(tmp_path):
     cfg = make_cfg(tmp_path)
-    cache_path = Path(cfg.cache_dir) / "123456" / "S01E02.en.srt"
+    cache_path = Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.en.srt"
     write_srt(cache_path, "cache content")
 
     service = await make_service(cfg)
@@ -127,7 +127,7 @@ async def test_api_success_path_caches_file_and_increments_quota(tmp_path):
     service = await make_service(cfg)
     result = await service.get({"tvdb": 123456}, season=1, episode=2)
 
-    expected_path = Path(cfg.cache_dir) / "123456" / "S01E02.en.srt"
+    expected_path = Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.en.srt"
     assert result == expected_path
     assert result.read_text() == "1\n00:00:00,000 --> 00:00:01,000\nhello\n"
 
@@ -210,7 +210,7 @@ async def test_search_5xx_returns_none_without_crash(tmp_path):
     result = await service.get({"tvdb": 123456}, season=1, episode=2)
 
     assert result is None
-    assert not (Path(cfg.cache_dir) / "123456" / "S01E02.en.srt").exists()
+    assert not (Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.en.srt").exists()
 
 
 @respx.mock
@@ -847,13 +847,13 @@ async def test_cache_path_is_language_scoped(tmp_path):
     service = await make_service(cfg)
     result = await service.get({"tvdb": 123456}, season=1, episode=2, language="ja")
 
-    assert result == Path(cfg.cache_dir) / "123456" / "S01E02.ja.srt"
+    assert result == Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.ja.srt"
 
 
 @respx.mock
 async def test_cache_hit_for_one_language_does_not_serve_another(tmp_path):
     cfg = make_cfg(tmp_path, languages=["en"])
-    en_cache = Path(cfg.cache_dir) / "123456" / "S01E02.en.srt"
+    en_cache = Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.en.srt"
     write_srt(en_cache, "english cache content")
     respx.post(f"{BASE_URL}/login").mock(return_value=httpx.Response(200, json={"token": "jwt"}))
     respx.get(f"{BASE_URL}/subtitles").mock(return_value=httpx.Response(200, json=_mock_search_hit()))
@@ -864,7 +864,7 @@ async def test_cache_hit_for_one_language_does_not_serve_another(tmp_path):
 
     # ja isn't cached -- must go to the API for ja, not silently return
     # the en cache entry.
-    assert result == Path(cfg.cache_dir) / "123456" / "S01E02.ja.srt"
+    assert result == Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.ja.srt"
     assert respx.calls.call_count > 0
 
 
@@ -935,3 +935,216 @@ async def test_quota_status_resets_on_stale_date(tmp_path):
     service = await make_service(cfg)
 
     assert service.quota_status() == {"used": 0, "limit": 20}
+
+
+# -- episode-title verification of search results -----------------------
+#
+# Shapes mirror a live /subtitles response for American Dad S05E16
+# (2026-09-02, docs/integrations.md): one bucket mixes uploads whose
+# release/file_name names the requested episode ("Delorean Story-An"),
+# uploads provably for a DIFFERENT episode ("Bully for Steve" -- scene
+# numbering filed under TVDB-style numbers), and untitled scene releases.
+# `feature_details` said "Delorean Story-An" on every one of them, which is
+# why selection must verify against release + file_name, never
+# feature_details.
+
+
+def _result(release: str, file_name: str, file_id: int, download_count: int) -> dict:
+    return {
+        "attributes": {
+            "download_count": download_count,
+            "language": "en",
+            "release": release,
+            "files": [{"file_id": file_id, "file_name": file_name}],
+        }
+    }
+
+
+_TITLE_KWARGS = {
+    "episode_title": "Delorean Story-An",
+    "series_episode_titles": ["Delorean Story-An", "Bully for Steve", "Pilot"],
+}
+
+
+def _mock_login() -> None:
+    respx.post(f"{BASE_URL}/login").mock(return_value=httpx.Response(200, json={"token": "jwt"}))
+
+
+@respx.mock
+async def test_search_prefers_title_verified_result_over_higher_downloads(tmp_path):
+    cfg = make_cfg(tmp_path)
+    _mock_login()
+    respx.get(f"{BASE_URL}/subtitles").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    _result("American Dad.S05E16.HDTV.XviD.LOL", "untitled", 31308, 31308),
+                    _result(
+                        "American Dad! (2005) - S05E16 - Delorean Story-An - [Amazon WEBDL]",
+                        "verified",
+                        1055,
+                        1055,
+                    ),
+                ]
+            },
+        )
+    )
+    download_route = respx.post(f"{BASE_URL}/download").mock(
+        return_value=httpx.Response(200, json={"link": "https://dl.opensubtitles.com/sub/1.srt"})
+    )
+    respx.get("https://dl.opensubtitles.com/sub/1.srt").mock(
+        return_value=httpx.Response(200, text="content")
+    )
+    service = await make_service(cfg)
+
+    result = await service.get(
+        {"tvdb": 123456, "imdb": "tt397306"}, season=5, episode=16, **_TITLE_KWARGS
+    )
+
+    assert result is not None
+    assert json.loads(download_route.calls[0].request.content) == {"file_id": 1055}
+
+
+@respx.mock
+async def test_search_rejects_wrong_episode_and_untitled_results(tmp_path):
+    """A bucket holding only provably-wrong and unverifiable uploads serves
+    nothing: no download is attempted, nothing is cached, and the quota
+    reservation is rolled back."""
+    cfg = make_cfg(tmp_path)
+    _mock_login()
+    respx.get(f"{BASE_URL}/subtitles").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    _result("American Dad S05E16 Bully for Steve.DVDRip", "x", 1, 548),
+                    _result("American Dad.S05E16.HDTV.XviD.LOL", "untitled", 2, 31308),
+                ]
+            },
+        )
+    )
+    download_route = respx.post(f"{BASE_URL}/download").mock(
+        return_value=httpx.Response(200, json={"link": "https://dl.opensubtitles.com/x.srt"})
+    )
+    service = await make_service(cfg)
+
+    result = await service.get(
+        {"tvdb": 123456, "imdb": "tt397306"}, season=5, episode=16, **_TITLE_KWARGS
+    )
+
+    assert result is None
+    assert len(download_route.calls) == 0
+    assert not (Path(cfg.cache_dir) / "v2" / "123456").exists()
+    assert service.quota_status() == {"used": 0, "limit": 20}
+
+
+@respx.mock
+async def test_search_verifies_against_file_name_for_pack_uploads(tmp_path):
+    """Season-pack uploads carry the episode identity in files[].file_name,
+    not in the release string (live example: American.Dad.S05.DVDRip-REWARD
+    whose file_name names Bully For Steve)."""
+    cfg = make_cfg(tmp_path)
+    _mock_login()
+    respx.get(f"{BASE_URL}/subtitles").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    _result(
+                        "American.Dad.S05.DVDRip.XviD-REWARD",
+                        "American.Dad.S05E16.Bully.For.Steve.DVDRip.XviD-REWARD.English",
+                        1,
+                        8683,
+                    ),
+                    _result(
+                        "American.Dad.S05.DVDRip.XviD-REWARD",
+                        "American.Dad.S05E16.Delorean.Story-An.DVDRip.XviD-REWARD.English",
+                        2,
+                        100,
+                    ),
+                ]
+            },
+        )
+    )
+    download_route = respx.post(f"{BASE_URL}/download").mock(
+        return_value=httpx.Response(200, json={"link": "https://dl.opensubtitles.com/sub/2.srt"})
+    )
+    respx.get("https://dl.opensubtitles.com/sub/2.srt").mock(
+        return_value=httpx.Response(200, text="content")
+    )
+    service = await make_service(cfg)
+
+    result = await service.get(
+        {"tvdb": 123456, "imdb": "tt397306"}, season=5, episode=16, **_TITLE_KWARGS
+    )
+
+    assert result is not None
+    assert json.loads(download_route.calls[0].request.content) == {"file_id": 2}
+
+
+@respx.mock
+async def test_no_episode_title_keeps_legacy_download_count_pick(tmp_path):
+    """Without an expected title (episode_title=None) verification is
+    impossible; selection falls back to best-by-download-count so
+    title-less episodes keep getting served."""
+    cfg = make_cfg(tmp_path)
+    _mock_login()
+    respx.get(f"{BASE_URL}/subtitles").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    _result("American Dad.S05E16.HDTV.XviD.LOL", "untitled", 7, 31308),
+                    _result("American Dad S05E16 something", "x", 8, 100),
+                ]
+            },
+        )
+    )
+    download_route = respx.post(f"{BASE_URL}/download").mock(
+        return_value=httpx.Response(200, json={"link": "https://dl.opensubtitles.com/sub/7.srt"})
+    )
+    respx.get("https://dl.opensubtitles.com/sub/7.srt").mock(
+        return_value=httpx.Response(200, text="content")
+    )
+    service = await make_service(cfg)
+
+    result = await service.get({"tvdb": 123456, "imdb": "tt397306"}, season=5, episode=16)
+
+    assert result is not None
+    assert json.loads(download_route.calls[0].request.content) == {"file_id": 7}
+
+
+@respx.mock
+async def test_legacy_v1_cache_file_is_ignored(tmp_path):
+    """Files cached before title verification (the v1 generation, directly
+    under <cache>/<tvdb>/) are an unverified -- and in production, provably
+    poisoned -- generation: their presence must not satisfy a lookup."""
+    cfg = make_cfg(tmp_path)
+    write_srt(Path(cfg.cache_dir) / "123456" / "S05E16.en.srt", "poisoned v1 content")
+    _mock_login()
+    respx.get(f"{BASE_URL}/subtitles").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    _result("American Dad! - S05E16 - Delorean Story-An", "ok", 9, 10),
+                ]
+            },
+        )
+    )
+    download_route = respx.post(f"{BASE_URL}/download").mock(
+        return_value=httpx.Response(200, json={"link": "https://dl.opensubtitles.com/sub/9.srt"})
+    )
+    respx.get("https://dl.opensubtitles.com/sub/9.srt").mock(
+        return_value=httpx.Response(200, text="fresh verified content")
+    )
+    service = await make_service(cfg)
+
+    result = await service.get(
+        {"tvdb": 123456, "imdb": "tt397306"}, season=5, episode=16, **_TITLE_KWARGS
+    )
+
+    assert result == Path(cfg.cache_dir) / "v2" / "123456" / "S05E16.en.srt"
+    assert result.read_text() == "fresh verified content"
+    assert len(download_route.calls) == 1
