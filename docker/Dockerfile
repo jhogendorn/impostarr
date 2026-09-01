@@ -33,9 +33,9 @@ RUN npm run build
 FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS python-builder
 
 # Install into a project-local venv rather than uv's default (which would
-# be relative to the source tree layout); --no-editable makes the venv
-# self-contained (project installed as a real package) so it survives being
-# copied into the runtime stage without src/ needing to be a sibling.
+# be relative to the source tree layout). This venv holds DEPENDENCIES ONLY
+# -- the project itself is installed in the runtime stage, from a wheel, so
+# that a source edit cannot invalidate the ~200 MB dependency layer.
 ENV UV_PROJECT_ENVIRONMENT=/app/.venv
 
 WORKDIR /app
@@ -47,11 +47,15 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project --extra whisper --extra whispercpp --extra postgres
 
-# Project layer: install the project itself as a real (non-editable)
-# package now that src/ is present.
+# Project wheel, built OUTSIDE the venv deliberately. `uv sync
+# --no-editable` here would rewrite site-packages, and the runtime's
+# `COPY /app/.venv` is a single ~200 MB layer -- so every source-only edit
+# re-pushed 200 MB of unchanged dependencies. Building a wheel keeps that
+# layer byte-identical across source changes; the runtime stage installs
+# the wheel as its own ~1 MB layer.
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-editable --extra whisper --extra whispercpp --extra postgres
+    uv build --wheel --out-dir /wheels
 
 # ---- Stage 3: runtime -------------------------------------------------------
 FROM python:3.12-slim-bookworm AS runtime
@@ -72,14 +76,27 @@ COPY --from=python-builder /usr/local/bin/uv /usr/local/bin/uv
 RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin impostarr
 
 WORKDIR /app
-COPY --from=python-builder /app/.venv /app/.venv
-COPY src ./src
+# Every COPY sets ownership inline. A trailing `chown -R impostarr:impostarr
+# /app` would rewrite the mode of every file under /app and so duplicate the
+# whole venv into a second ~200 MB layer -- which is exactly what it did.
+COPY --from=python-builder --chown=impostarr:impostarr /app/.venv /app/.venv
+
+# Install the project into the venv as its own small layer. Runs as
+# `impostarr` via gosu so the files it writes match the --chown above
+# without needing a recursive chown afterwards. The wheel is bind-mounted,
+# not copied, so it never becomes a layer of its own.
+RUN --mount=type=bind,from=python-builder,source=/wheels,target=/wheels \
+    UV_NO_CACHE=1 gosu impostarr uv pip install --python /app/.venv --no-deps /wheels/*.whl
+
+# Not on sys.path -- the wheel installs the package into site-packages, so
+# this copy is not how the app loads its code. Kept as the reference copy of
+# what the image shipped, which is worth having next to a dev-synced tree.
+COPY --chown=impostarr:impostarr src ./src
 # _resolve_web_dist() in main.py falls back to ./web/dist relative to cwd
 # when it isn't anchored two parents above main.py (which isn't the case
-# here: --no-editable installs the package into site-packages, not src/).
-COPY --from=web /web/dist ./web/dist
-COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh && chown -R impostarr:impostarr /app
+# here: the wheel installs the package into site-packages, not src/).
+COPY --from=web --chown=impostarr:impostarr /web/dist ./web/dist
+COPY --chmod=755 docker/entrypoint.sh /entrypoint.sh
 
 ENV PATH="/app/.venv/bin:${PATH}" \
     IMPOSTARR_CONFIG=/config/impostarr.yml \
