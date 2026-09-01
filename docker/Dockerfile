@@ -53,7 +53,8 @@ WORKDIR /app
 # The cache mount persists uv's wheel cache across builds (BuildKit-only).
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-install-project --extra whispercpp --extra postgres
+    uv sync --frozen --no-dev --no-install-project --compile-bytecode \
+        --extra whispercpp --extra postgres
 
 # manylinux wheels ship their shared objects unstripped -- uvloop, tokenizers,
 # numpy, scipy and pillow all carry debug symbols nothing at runtime reads.

@@ -10,3 +10,9 @@ web/dist
 
 docs
 tests
+
+# Never COPYed, and demo/ alone is 77 MB of synthetic media that would be
+# uploaded to the builder on every build.
+demo
+.github
+.worktrees
