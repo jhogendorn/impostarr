@@ -119,10 +119,17 @@ class SeriesAtlas(BaseModel):
         # len(union of hypotheses values) - 1; 0 = all systems agree on
         # what this pair means. Same source="declared" contract.
     def alignment(self) -> float: ...
-        # fraction of spine rows all of whose numbers are unambiguous:
-        # for every AtlasNumber on the row, lookup(numbering) == {this
-        # row's episode_id}. Computed entirely in episode-id space —
-        # no raw cross-source number comparison anywhere.
+        # fraction of spine rows that are cross-source unambiguous: for
+        # every AtlasNumber on the row, take its bare (season, episode)
+        # pair as a declared-source number and expand it via
+        # hypotheses(); the row is aligned iff every such expansion's
+        # union is exactly {this row's episode_id}. This is what a
+        # contextless number costs on this series: on an aligned show
+        # every pair the row is known by means only that row; on an
+        # American Dad-style offset, tvdb's (5,16) also addresses a
+        # different row via the tvmaze column, so the row is misaligned.
+        # Computed entirely via hypothesis sets in episode-id space — no
+        # raw cross-source number comparison anywhere.
 ```
 
 ## Service
