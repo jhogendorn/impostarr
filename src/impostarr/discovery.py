@@ -49,8 +49,9 @@ def longest_prefix_map(
     """
     best: tuple[PurePath, PurePath] | None = None
     for frm, to in mappings:
-        is_match = query == frm or query.is_relative_to(frm)
-        if is_match and (best is None or len(frm.parts) > len(best[0].parts)):
+        # is_relative_to covers the equal-paths case too (a path is
+        # always relative to itself).
+        if query.is_relative_to(frm) and (best is None or len(frm.parts) > len(best[0].parts)):
             best = (frm, to)
     if best is None:
         return None
