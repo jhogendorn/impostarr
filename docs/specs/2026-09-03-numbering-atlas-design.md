@@ -53,9 +53,9 @@ Verified live 2026-09-03 (`docs/integrations.md` § Numbering databases):
    (Sonarr's `airDateUtc`, nullable) so the join has a date to work with
    — the field is not currently modeled. Fetched:
    `GET /lookup/shows?thetvdb=<id>` (fallback `?imdb=`), then
-   `GET /shows/<id>/episodes`. Joined to the spine on **normalized title,
-   then air date** (title match wins; date breaks title ties; an episode
-   matching neither is a recorded gap, never a guess). Free, no auth;
+   `GET /shows/<id>/episodes`. Joined to the spine by the one-to-one
+   title-then-date passes under "Join rules" below — an episode matching
+   neither pass is a recorded gap, never a guess. Free, no auth;
    requests go through one client with modest pacing; failures degrade to
    a Sonarr-only atlas with `degraded=True`, never an error to callers.
 
@@ -125,7 +125,9 @@ class SeriesAtlas(BaseModel):
 ```python
 class NumberingAtlasService:
     def __init__(self, http: httpx.AsyncClient) -> None: ...
-    async def get(self, series: dict, episodes: list[dict]) -> SeriesAtlas: ...
+    async def get(
+        self, instance_name: str, series: dict, episodes: list[dict]
+    ) -> SeriesAtlas: ...
 ```
 
 - Inputs are the already-fetched Sonarr series/episodes dicts (the same
