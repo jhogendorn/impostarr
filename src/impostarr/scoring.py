@@ -26,6 +26,11 @@ outright) because `route()` itself needs `_kind_of_key`'s Literal shape for
 helpers; the canonical *grouping* key itself (what used to be this module's
 private `_key_for`) now lives publicly as `impostarr.candidates.
 candidate_key()`, shared by the adapter and every pooling judge.
+`_key_repr()` has a second consumer beyond the adapter:
+`evaluate.scorecard` reuses it both for the per-expert top-pick tie-break
+(the exact same "deterministic, ascending key-repr order" reason
+`dag/adapter.py` uses it) and to format a candidate key for verbose text
+output.
 """
 
 from __future__ import annotations

@@ -186,3 +186,53 @@ scores.
 - Expectation sources beyond `ResolvableSource` (e.g. `tvmaze:`),
   resolved through the numbering atlas.
 - Parallel job execution if provider rate limits stop being the ceiling.
+
+## Shipped deviations
+
+- Job claiming uses `jobs.claim_for_api(session, job, worker_id,
+  from_statuses={"pending"})` rather than `jobs.claim_next` — claiming the
+  exact row `run_file` just created/requeued by id, not "the oldest
+  pending job in the table," so one stray pending job elsewhere can't
+  cascade a claim mismatch into every later file of a batch run; the
+  implementation plan was amended to this before Task 4 shipped.
+- `scorecard.aggregate`'s per-expert top-1 accuracy is keyed by
+  `node_path`, with `plugin` carried alongside for display, not keyed by
+  plugin name alone — two nodes running the same expert with different
+  `config:` are distinct engines and must not be conflated into one
+  accuracy figure.
+- A `matched` verdict with no ruling tree can still score PASS, via
+  `claimed_ids` alone (`scorecard.score_file`'s ruling-independent
+  PASS/FAIL rule) — unreachable through the evaluate CLI, since the court
+  always produces a ruling, but reachable for a direct caller of
+  `run_file`/`score_file` whose verdict came from a non-court source.
+- `runner.RunOutcome` carries `claimed_ids` threaded straight from claim
+  resolution (`claims.resolve_file`), not derived from the ruling tree:
+  `scorecard.py` never trusts a ruling's plugin-authored
+  `evidence["claimed"]` flags to grade PASS/FAIL, since any expert can
+  attach that key to any candidate.
+- Preflight's LLM-key check hardcodes the two in-repo LLM-backed experts
+  (`subs-llm`, `transcript-llm`) rather than generically introspecting the
+  registry, because `preflight`'s signature has no registry to look one up
+  from — guarded against silently going stale by
+  `tests/evaluate/test_cli.py`'s drift-guard tests, which pin the shared
+  default base URL and assert every registry expert with a `providers`
+  config field is in the hardcoded set.
+- Two known limitations, recorded rather than fixed in v1: the CLI never
+  configures the `impostarr` logger (`main.py`'s `create_app` does; the
+  evaluator does not), so INFO-level engine log lines (e.g. `DRY-RUN:
+  would ...`) go nowhere by default; and `assets_dir` redirection
+  (`load_eval_settings`) can't distinguish "left at the packaged default"
+  from "explicitly set to `/assets`" — an operator who explicitly
+  configures `assets_dir: /assets` still gets silently redirected to
+  `<state_dir>/assets`.
+- `resolve_file` takes the `ClaimCache` (which binds the client), not a
+  separate client parameter — a bare client alongside a cache went unused
+  at every real call site.
+- `make_deps` takes `sonarr_client` explicitly; the caller constructs the
+  client (main's lifespan and the CLI each need their own handle).
+- The path-court variant skips the data-only *wheel scan* by construction
+  — one YAML document is the entire package content; the secret check and
+  registry validation still run (see `dag/loader.py`).
+- The e2e smoke generates its own fixture clip rather than reusing
+  `tests/assets/` media: pytest conftest fixtures are directory-scoped and
+  invisible to a sibling test package.

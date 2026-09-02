@@ -406,6 +406,38 @@ async def test_expert_result_not_cached_when_config_differs(session_factory):
     assert CALL_LOG.count("variant") == 2  # different config -> different fingerprint -> re-run
 
 
+async def test_expert_report_marks_cache_hit_vs_fresh_execution(session_factory):
+    """`stats.cached` is the evaluate-harness scorecard's signal for
+    computed-this-run vs cache-served. An expert report always carries an
+    explicit bool (`False` on the fresh first run, `True` once
+    `_lookup_cache` serves it); `GatherJudge` here builds a fresh
+    `NodeReport` without setting `stats`, so its own report stays at
+    `NodeStats`' default (`None`) rather than claiming a cache status of
+    its own. (`fallback`/`tier`'s passthrough of an inherited `cached` is
+    not exercised by this test -- see the executor module docstring.)"""
+    from impostarr.dag.document import CourtDocument
+
+    job_id = make_job(session_factory)
+    doc = CourtDocument(
+        name="test",
+        root=_node(
+            "court[0]", "judge", "gather-two",
+            hears=[_node("court[0].hears[0]", "expert", "fake-expert", config={"tag": "markme"})],
+        ),
+    )
+    registry = _registry({"gather-two": GatherJudge()})
+    ctx = make_job_ctx(job_id)
+
+    report1 = await run_court(doc, registry, ctx, session_factory)
+    report2 = await run_court(doc, registry, ctx, session_factory)
+
+    assert CALL_LOG.count("markme") == 1  # identify() only ran once -- the run stats.cached=True claims
+    assert report1.children[0].stats.cached is False
+    assert report2.children[0].stats.cached is True
+    assert report1.stats.cached is None
+    assert report2.stats.cached is None
+
+
 async def test_abstain_result_not_cached(session_factory):
     from impostarr.dag.document import CourtDocument
 

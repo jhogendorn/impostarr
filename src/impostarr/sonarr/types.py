@@ -79,6 +79,7 @@ class Series(BaseModel):
     imdb_id: str | None = Field(default=None, alias="imdbId")
     tmdb_id: int | None = Field(default=None, alias="tmdbId")
     title_slug: str = Field(alias="titleSlug")
+    path: str | None = None
 
 
 class Episode(BaseModel):

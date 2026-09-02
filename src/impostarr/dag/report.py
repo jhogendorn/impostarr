@@ -53,6 +53,16 @@ class NodeStats(BaseModel):
     cost: float | None = None
     provider: str | None = None
     model: str | None = None
+    # Additive, executor-stamped: `True`/`False` on every expert-kind report
+    # (served from `_lookup_cache` or freshly `identify()`d, respectively --
+    # see `dag/executor.py`'s "Caching" docstring section). The executor
+    # itself never stamps a judge-kind report, so `cached` stays at the
+    # default `None` there -- unless the judge copies a child's (or a fused
+    # report's) whole `stats` through verbatim (`impostarr_judge_fallback`/
+    # `_tier`), in which case a judge's report can surface a `True`/`False`
+    # it inherited rather than one the executor assigned it. Existing
+    # consumers that don't read this field are unaffected either way.
+    cached: bool | None = None
 
 
 class NodeReport(BaseModel):

@@ -15,16 +15,16 @@ commit makes the batch all-or-nothing (crash-safe).
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import NamedTuple
 
 import xxhash
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from impostarr.config import PathMapping, SonarrInstance
+from impostarr.config import SonarrInstance
 from impostarr.models import File, Instance, Job
 from impostarr.sonarr import SonarrClient, SonarrError
 from impostarr.sonarr.types import EpisodeFile
@@ -32,6 +32,31 @@ from impostarr.sonarr.types import EpisodeFile
 logger = logging.getLogger(__name__)
 
 HASH_CHUNK_SIZE = 8 * 1024 * 1024  # 8 MiB
+
+
+def longest_prefix_map(
+    query: PurePath, mappings: Sequence[tuple[PurePath, PurePath]]
+) -> PurePath | None:
+    """Translate `query` through the longest-prefix match among `(from, to)`
+    pairs; `None` if no `from` prefixes `query`. Ties (two mappings whose
+    `from` prefixes are equally long) are not disambiguated here -- callers
+    that need "ambiguous" as a hard error check for one before calling this.
+
+    Shared by `Discoverer._map_local_path`'s sonarr->local translation and
+    `evaluate.claims`'s local->sonarr reverse: both are "longest prefix
+    among configured mappings", just run in opposite directions over the
+    same `path_mappings`.
+    """
+    best: tuple[PurePath, PurePath] | None = None
+    for frm, to in mappings:
+        # is_relative_to covers the equal-paths case too (a path is
+        # always relative to itself).
+        if query.is_relative_to(frm) and (best is None or len(frm.parts) > len(best[0].parts)):
+            best = (frm, to)
+    if best is None:
+        return None
+    frm, to = best
+    return to / query.relative_to(frm)
 
 
 class DiscoveryResult(NamedTuple):
@@ -105,17 +130,11 @@ class Discoverer:
 
     def _map_local_path(self, sonarr_path: str) -> Path | None:
         """Longest sonarr-prefix match over `path_mappings`; None if unmapped."""
-        sonarr_posix = PurePosixPath(sonarr_path)
-        best: PathMapping | None = None
-        for mapping in self.instance_cfg.path_mappings:
-            prefix = PurePosixPath(mapping.sonarr)
-            is_match = sonarr_posix == prefix or sonarr_posix.is_relative_to(prefix)
-            if is_match and (best is None or len(prefix.parts) > len(PurePosixPath(best.sonarr).parts)):
-                best = mapping
-        if best is None:
-            return None
-        rel = sonarr_posix.relative_to(PurePosixPath(best.sonarr))
-        return Path(best.local) / rel
+        mappings = [
+            (PurePosixPath(m.sonarr), Path(m.local)) for m in self.instance_cfg.path_mappings
+        ]
+        result = longest_prefix_map(PurePosixPath(sonarr_path), mappings)
+        return None if result is None else Path(result)
 
     def _watch_dirs_allowed(self, local_path: Path) -> bool:
         if not self.instance_cfg.watch_dirs:

@@ -58,6 +58,26 @@ claimed-key rule against it, unconditionally -- exactly mirroring
 `_run_plugin_stage`'s shape, and necessary because those derivations are
 node-report concerns, not something worth caching separately.
 
+`stats.cached` on the returned report is the evaluate harness's scorecard
+signal for "computed this run" vs "cache-served", and is deliberately
+additive (`NodeStats.cached` defaults to `None`, nothing else in this
+module reads it back, so existing report consumers -- adapter,
+`api/routes`, the UI -- are unaffected). This module only ever stamps it
+on expert-kind reports, from `_run_expert`: a `bool` means an expert
+evaluation was attempted this run (`True` on a `_lookup_cache` hit,
+`False` for a fresh `identify()` call or either early-return error path --
+unknown expert, invalid config -- since neither of those reaches the
+cache lookup either); `None` means there is no cache status to report at
+all -- every judge-kind report (this module never stamps `cached` on one)
+and every `skipped` report from the sweep below. A judge's own report can
+still end up carrying a `True`/`False` it inherited rather than one this
+module assigned: `impostarr_judge_fallback` and `_tier` copy a winning
+child's (or, for tier, the fused report's) whole `stats` through verbatim
+as their own, matching the "Timing" section's rule below that a judge's
+self-set stats survive except `duration_s` -- that inherited value is
+never misleading, since it faithfully reports what actually produced the
+judge's answer.
+
 **Persistence.** Unlike `_run_plugin_stage` (which skips the INSERT on a
 cache hit), this module writes one append-only `plugin_results` row for
 EVERY node evaluation, cache hit or not: `node_path`/`parent_path`/
@@ -69,6 +89,12 @@ commit, close) and no session is ever held while a plugin executes or while
 concurrent children evaluate -- the repo-wide "every function commits its
 own session" convention (see `jobs.py`), applied here so concurrent child
 evaluation is safe without sharing a session across `asyncio` tasks.
+`report.stats.cached` (see above) is deliberately not one of the columns
+`_persist()` writes: it's a property of *this run* (did this call reuse a
+row or write one), not of the row itself -- the row's own existence at a
+given `input_fingerprint` already *is* the cache, so a `cached` column on
+it would just restate "was there an earlier row with this fingerprint,"
+redundantly and per-row rather than per-run.
 Row-shape design call: expert rows keep the pre-court shape exactly
 (`candidates` = raw `Candidate` dumps, `normalized` = the parallel
 `NormalizedCandidate` dumps) because that raw shape is what a cache hit
@@ -196,7 +222,7 @@ from ..plugins.base import (
 from ..plugins.judge import ChildHandle, JudgePlugin
 from .document import CourtDocument, CourtNode
 from .loader import Registry
-from .report import CandidateScore, NodeReport
+from .report import CandidateScore, NodeReport, NodeStats
 
 logger = logging.getLogger(__name__)
 
@@ -420,7 +446,7 @@ class _Executor:
         if loaded is None:
             report = NodeReport(
                 node_path="", plugin=node.plugin, kind="expert", status="error",
-                reason=f"unknown expert {node.plugin!r}",
+                reason=f"unknown expert {node.plugin!r}", stats=NodeStats(cached=False),
             )
             return report, {
                 "plugin_version": "unknown", "input_fingerprint": node_config_fp,
@@ -437,6 +463,7 @@ class _Executor:
             report = NodeReport(
                 node_path="", plugin=node.plugin, kind="expert", status="error",
                 reason=f"invalid config for expert {node.plugin!r}: {exc}",
+                stats=NodeStats(cached=False),
             )
             return report, {
                 "plugin_version": loaded.plugin.version, "input_fingerprint": node_config_fp,
@@ -444,9 +471,10 @@ class _Executor:
             }
 
         fp = self._expert_fingerprint(plugin.name, plugin.version, node_config_fp)
-        cached = self._lookup_cache(plugin.name, fp)
-        if cached is not None:
-            result = cached
+        cached_result = self._lookup_cache(plugin.name, fp)
+        served_from_cache = cached_result is not None
+        if cached_result is not None:
+            result = cached_result
         else:
             try:
                 result = await plugin.identify(
@@ -460,6 +488,7 @@ class _Executor:
         report = NodeReport(
             node_path="", plugin=plugin.name, kind="expert", status=result.status,
             candidates=candidates, reason=result.reason,
+            stats=NodeStats(cached=served_from_cache),
         )
         return report, {
             "plugin_version": plugin.version, "input_fingerprint": fp,

@@ -47,6 +47,11 @@ from the current pooling, and a **backtest harness over stored verdicts**.
 Run this only once there is post-fix verdict volume — backtesting against
 verdicts produced by the old broken engine is worthless.
 
+The backtest-harness deliverable shipped as the evaluate harness
+(`docs/specs/2026-09-03-evaluate-harness.md`), with backtesting realized
+as cache-cheap live reruns of the real engine against labeled media rather
+than replaying stored node reports.
+
 Concrete evidence to test against: job 14 (American Dad S05E07) scored
 `s_claimed` 0.600 under linear pooling with two plugins at 0.90 and one
 outlier at 0.00 — the case that motivated the current heuristics.

@@ -74,6 +74,14 @@ the plugin takes no config and `config:` is ignored, exactly as
 failure names the node's `node_path` and the plugin's field list, so the
 message doubles as the "which args can I use" answer.
 
+`load_court_from_path(path, registry)` is the same validation contract
+applied to a single YAML file instead of an installed entry point --
+skipping entry-point discovery (and therefore the data-only wheel scan)
+entirely, since a bare file has no package for stray Python to hide in. Both
+functions funnel into the same internal `_resolve_document` tail, so the
+checks and their order can't drift between the two entry points; see
+`load_court_from_path`'s own docstring for the data-only reconciliation.
+
 `Registry` is keyed by **entry-point name** in both `experts` and `judges`
 dicts -- that's the canonical name a court document's `judge:`/`expert:` key
 references. `load_judges()` (`plugins/loader.py`) already returns a
@@ -145,6 +153,7 @@ from importlib.metadata import Distribution
 from pathlib import Path
 from typing import Any
 
+import yaml
 from pydantic import BaseModel, ValidationError
 
 from ..plugins.judge import JudgePlugin
@@ -389,6 +398,68 @@ def load_court(
         )
 
     _, doc = matches[0]
+    return _resolve_document(doc, registry, expert_overrides)
+
+
+def load_court_from_path(
+    path: Path,
+    registry: Registry,
+    expert_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+) -> CourtDocument:
+    """The path-based counterpart to `load_court`: reads and validates a
+    single YAML file directly, instead of resolving an installed
+    `impostarr.courts` entry point (CLI `--court somefile.yml`; evaluate
+    harness Task 6).
+
+    Runs the exact same validation pipeline as entry-point loading, in the
+    same order -- document parse, secret check on the raw document,
+    expert-overrides merge, then registry/config-model validation of the
+    effective document -- via the shared `_resolve_document` tail; only how
+    the raw `CourtDocument` is obtained differs.
+
+    **Reconciling with "courts never execute."** Entry-point loading scans
+    the whole court *package* for stray Python (`_check_data_only`) because
+    a package can carry importable code alongside its `court.yml` pointer.
+    A path court has no package: `path` names one YAML file, and that file
+    is the only thing this function ever reads -- nothing else on disk is
+    opened, imported, or otherwise executed. The document IS the entire
+    package content, so the data-only property holds by construction rather
+    than by a scan; the same secret check and registry validation that
+    entry-point courts get still run on it (`_resolve_document`), which is
+    what actually keeps a path court honest.
+
+    A read failure, malformed YAML (`yaml.YAMLError`), or valid-YAML-but-
+    bad-grammar (`document.CourtDocumentError`, raised by
+    `parse_court_document`) all surface as `CourtLoaderError` naming
+    `path` -- callers only ever need to catch the one loader-error family,
+    same as `load_court`. `_discover_documents` (the entry-point path)
+    still lets a bare `CourtDocumentError` through unwrapped where it logs
+    and skips a distribution; that behaviour is untouched.
+    """
+    try:
+        text = path.read_text()
+    except OSError as exc:
+        raise CourtLoaderError(f"cannot read court document at {path}: {exc}") from exc
+    try:
+        doc = parse_court_document(text)
+    except (CourtDocumentError, yaml.YAMLError) as exc:
+        raise CourtLoaderError(f"{path}: {exc}") from exc
+    return _resolve_document(doc, registry, expert_overrides)
+
+
+def _resolve_document(
+    doc: CourtDocument,
+    registry: Registry,
+    expert_overrides: Mapping[str, Mapping[str, Any]] | None,
+) -> CourtDocument:
+    """The validation tail shared by `load_court` and `load_court_from_path`
+    once each has a raw `CourtDocument` in hand, in contract order: secret
+    check on the document's own (pre-overlay) config (see the module
+    docstring's "Secrets never live in court documents"), then the operator
+    overlay merge, then registry/config-model validation of the merged
+    tree (see "Config merge rule") -- validation errors describe the
+    *effective* config a node will actually run with, not the document's
+    bare one."""
     overrides = expert_overrides or {}
     _check_no_secrets(doc.root)
     merged_root = _apply_expert_overrides(doc.root, overrides)
