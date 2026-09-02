@@ -6,28 +6,13 @@ create_app()` — the latter would run settings/DB/plugin loading as an
 import-time side effect, which is exactly what tests construct their own
 `Settings` to avoid.
 
-Known PoC gap: plugins themselves are constructed by
-`plugins.loader.load_plugins` without any per-plugin dependency injection
-from this module — a plugin like `subs-llm` that wants its own HTTP client
-builds one internally rather than receiving one from here. That's
-independent of `RefSubService` below: refsubs is a shared service *this*
-module constructs and threads through `PipelineDeps.refsubs` (plugins read
-it off `ctx.refsubs`, e.g. `whisper-subs`), not something the loader
-injects into a plugin's constructor. Documented rather than "fixed" here —
-reworking the loader's construction protocol is out of scope for this
-task.
-
-**Court loading.** `settings.court` names the installed `impostarr.courts`
-entry point to convene; the registry of already-loaded experts/judges is
-built first (`load_plugins`/`load_judges` + `build_registry`), then
-`dag.loader.load_court(settings.court, registry, expert_overrides=
-settings.experts)` resolves and validates it, applying the operator's
-per-expert overlay (`settings.experts`, e.g. an LLM provider's `base_url`)
-onto the court's expert nodes per the "Config merge rule" (see
-`dag/loader.py`). An unresolvable court (unknown name, a plugin reference
-the registry can't satisfy, a bad `config:`) is a fail-fast startup error —
-`create_app` re-raises `CourtLoaderError` as `RuntimeError` with the
-original message, rather than starting a process that would fail every job.
+The engine composition (DB, plugin registry, loaded court, transcriber,
+refsub service — instance-agnostic and reused across every Sonarr
+instance) lives in `bootstrap.build_engine`, shared with the evaluate CLI;
+see that module's docstring for the plugin-injection gap and court-loading
+contract. This module builds on top of `EngineParts` with app-surface
+concerns only: logging, per-instance `SonarrClient`/`Discoverer`/
+`PipelineDeps`, the FastAPI app, the worker pool, and the lifespan.
 """
 
 from __future__ import annotations
@@ -38,7 +23,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
@@ -46,19 +30,10 @@ from impostarr.api.auth import AuthMiddleware
 from impostarr.api.events import EventBus
 from impostarr.api.logbuffer import RingBufferHandler
 from impostarr.api.routes import router
+from impostarr.bootstrap import build_engine
 from impostarr.config import Settings, SonarrInstance, load_settings
-from impostarr.dag.loader import CourtLoaderError, build_registry, load_court
-from impostarr.db import init_db, make_session_factory
 from impostarr.discovery import Discoverer
 from impostarr.pipeline import PipelineDeps
-from impostarr.plugins.loader import (
-    activate_plugin_overlay,
-    ensure_external_plugins,
-    load_judges,
-    load_plugins,
-)
-from impostarr.plugins.transcribers import load_transcriber
-from impostarr.refsubs import RefSubService
 from impostarr.sonarr import SonarrClient
 from impostarr.worker import WorkerPool
 
@@ -115,9 +90,6 @@ def _resolve_web_dist() -> Path:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings if settings is not None else load_settings()
 
-    engine = init_db(settings)
-    session_factory = make_session_factory(engine)
-
     # Log viewer (Task: dry-run + log viewer feedback batch): captures the
     # last 1000 records from every impostarr.* module logger for the
     # /api/v1/logs endpoint. The "impostarr" logger has no explicit level by
@@ -129,38 +101,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     impostarr_logger.setLevel(logging.INFO)
     impostarr_logger.addHandler(log_buffer)
 
-    plugin_venv_dir = settings.state_dir / "plugins" / "venv"
-    ensure_external_plugins(settings.extensions.sources, settings.state_dir, plugin_venv_dir)
-    activate_plugin_overlay(plugin_venv_dir)
-    loaded_plugins = load_plugins()
-    loaded_judges = load_judges()
-    registry = build_registry(loaded_plugins, loaded_judges)
-    try:
-        court_doc = load_court(settings.court, registry, expert_overrides=settings.experts)
-    except CourtLoaderError as exc:
-        raise RuntimeError(f"failed to load court {settings.court!r}: {exc}") from exc
-
-    transcriber = load_transcriber(settings)
+    parts = build_engine(settings, install_extensions=True)
+    session_factory = parts.session_factory
+    refsubs_http_client = parts.refsubs_http_client
+    refsub_service = parts.refsub_service
     event_bus = EventBus()
-
-    # RefSubService is instance-agnostic (no per-Sonarr-instance state), so
-    # one shared instance + one shared httpx.AsyncClient serves every
-    # instance's PipelineDeps below. cache_dir defaults to a subdirectory
-    # under state_dir when unset in config, so the service actually caches
-    # (and can therefore serve requests) out of the box rather than staying
-    # permanently disabled (RefSubService.get() logs+returns None with no
-    # cache_dir at all — see its docstring); manual_dir staying unset is a
-    # legitimate "no manual overrides configured" state and is left as-is.
-    refsubs_cfg = settings.refsubs
-    if refsubs_cfg.cache_dir is None:
-        refsubs_cfg = refsubs_cfg.model_copy(
-            update={"cache_dir": str(settings.state_dir / "refsubs_cache")}
-        )
-    # follow_redirects: OpenSubtitles 301s a /subtitles search whose params
-    # aren't in canonical (alphabetical) order -- an un-followed redirect
-    # surfaces as a JSONDecodeError on the empty 301 body.
-    refsubs_http_client = httpx.AsyncClient(follow_redirects=True)
-    refsub_service = RefSubService(refsubs_cfg, refsubs_http_client)
 
     instances: dict[str, InstanceRuntime] = {}
     deps_per_instance: dict[str, PipelineDeps] = {}
@@ -168,16 +113,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client = SonarrClient(instance_cfg.url, instance_cfg.api_key, dry_run=settings.dry_run)
         discoverer = Discoverer(instance_cfg, client, session_factory)
         instances[instance_cfg.name] = InstanceRuntime(client=client, cfg=instance_cfg, discoverer=discoverer)
-        deps_per_instance[instance_cfg.name] = PipelineDeps(
-            session_factory=session_factory,
-            sonarr_client=client,
-            settings=settings,
-            instance_cfg=instance_cfg,
-            court_doc=court_doc,
-            registry=registry,
-            transcriber=transcriber,
-            refsubs=refsub_service,
+        deps_per_instance[instance_cfg.name] = parts.make_deps(
+            instance_cfg,
             worker_id=f"pool-{instance_cfg.name}",
+            sonarr_client=client,
             event_bus=event_bus,
         )
 
