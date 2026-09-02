@@ -101,6 +101,9 @@ class RunOutcome:
     before the job is even created) and is production truth, never
     derived from the ruling -- see the module docstring's note on why."""
 
+    # verdict is a detached ORM instance read before its session closed:
+    # loaded column attributes survive, but touching an unloaded attribute
+    # or relationship would raise DetachedInstanceError.
     job_id: int
     status: str
     verdict: Verdict | None

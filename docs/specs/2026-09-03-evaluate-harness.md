@@ -225,3 +225,14 @@ scores.
   from "explicitly set to `/assets`" — an operator who explicitly
   configures `assets_dir: /assets` still gets silently redirected to
   `<state_dir>/assets`.
+- `resolve_file` takes the `ClaimCache` (which binds the client), not a
+  separate client parameter — a bare client alongside a cache went unused
+  at every real call site.
+- `make_deps` takes `sonarr_client` explicitly; the caller constructs the
+  client (main's lifespan and the CLI each need their own handle).
+- The path-court variant skips the data-only *wheel scan* by construction
+  — one YAML document is the entire package content; the secret check and
+  registry validation still run (see `dag/loader.py`).
+- The e2e smoke generates its own fixture clip rather than reusing
+  `tests/assets/` media: pytest conftest fixtures are directory-scoped and
+  invisible to a sibling test package.
