@@ -201,8 +201,9 @@ caching section in the same edit (CLAUDE.md convention).
 
 `load_court_from_path(path: Path, registry, expert_overrides) ->
 CourtDocument`: reads the YAML at `path` and runs the exact validation
-pipeline entry-point loading runs — document parse, secret check, registry
-validation, expert-overrides merge. The data-only safety property holds by construction for the path
+pipeline entry-point loading runs, in its order — document parse, secret
+check on the raw document, expert-overrides merge, then registry/
+config-model validation of the effective document. The data-only safety property holds by construction for the path
 variant, and the docstring must say so: entry-point loading scans the
 court *package* because a package can carry importable code; a path
 court is one YAML document, nothing else is read or imported — "the
@@ -243,8 +244,9 @@ Pure functions over `RunOutcome`s + expectations:
   `degradations` is the (possibly empty) list of preflight-waived
   prerequisites, and `render`/`render_compare` surface it so a degraded
   run can never read as a clean one.
-- `render(...)` / `render_compare(last_n)` — plain-text tables; compare
-  reads the JSONL back.
+- `render(...)` / `render_compare(log_path, last_n)` — plain-text
+  tables; compare reads the JSONL at the path the CLI derives from the
+  config's `state_dir` (the `--compare --config` contract).
 
 - [ ] **Step 1:** Tests from fixture verdict+ruling dicts — including a
   degraded run carrying `degradations` through log and render (crib the
