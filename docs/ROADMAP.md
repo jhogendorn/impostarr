@@ -49,7 +49,15 @@ What consumes it:
 
 Unsettled: hypothesis weighting for ambiguity sets; whether atlas rows
 persist (they'd slot into the shared-database record below) or stay a
-runtime cache; TMDB/AniDB inclusion criteria.
+runtime cache; TMDB/AniDB inclusion criteria. Deployment shape: built
+in-app behind the service seam (the standing "no infrastructure to
+assemble" constraint means an embedded atlas is needed regardless), but
+the seam is kept extraction-ready — a prowlarr-like standalone
+numbering-mapping service (a TheXEM successor) becomes worth it only on a
+real second consumer or shared-cache pressure from a rate-limited source
+(AniDB), and would ship id/slot *mappings* only, never provider metadata
+(TVDB licensing) — a constraint the atlas schema honors now so rows stay
+extractable.
 
 ## Shared identification database
 
