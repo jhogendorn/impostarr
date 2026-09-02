@@ -75,10 +75,15 @@ TMDB and AniDB are out of v1 (roadmap inclusion criteria stand).
   concern; the two sets overlap but are not equal.
 
 Also in this change: `EpisodeNumbering.season` becomes `int | None`,
-with a validator allowing `None` only for season-independent numberings
-(absolute, and TheXEM's scene-absolute channel below) — today's
-constructors all pass a season, so behavior is unchanged for existing
-sources. `label()` renders season-independent numbers as
+with a validator allowing `None` for season-independent numberings —
+absolute, TheXEM's scene-absolute channel below, and `declared` (a bare
+"episode 47" claim with no season, common in anime absolute numbering,
+is a real declared shape). Today's constructors all pass a season, so
+behavior is unchanged for existing sources. A seasonless declared number
+expands (`hypotheses()`) against season-independent columns only; a
+seasoned one against pair-shaped columns only — so every `AtlasNumber`
+has a valid declared representation and `alignment()` is total over
+rows. `label()` renders season-independent numbers as
 `E<episode> (<source>)` with no season part, so every valid value has a
 display form.
 
