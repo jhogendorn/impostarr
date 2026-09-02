@@ -65,7 +65,7 @@ maparr says where to look; it never learns what was found there.
   "title": "Delorean Story-An",
   "synopsis": "Stan and Steve build a DeLorean.",
   "air_date": "2009-04-19",
-  "production_code": "4AJN09",
+  "production_code": null,
   "runtime": 24,
   "aka": [
     {"season": 5, "episode": 16},
@@ -75,8 +75,7 @@ maparr says where to look; it never learns what was found there.
   "alt": {
     "tvdb":      {"id": 560991, "season": 5, "episode": 16, "absolute": 74, "url": "https://thetvdb.com/series/american-dad/episodes/560991"},
     "tvmaze":    {"id": 14200,  "season": 4, "episode": 16, "url": "https://www.tvmaze.com/episodes/14200/american-dad-4x16-delorean-story-an"},
-    "scene":     {"season": 4, "episode": 16},
-    "wikipedia": {"season": 5, "episode": 16, "url": "https://en.wikipedia.org/wiki/American_Dad!_season_5"},
+    "scene":     {"season": 4, "episode": 16, "unverified": false},
     "sonarr":    {"main": {"id": 699}}
   },
   "resources": {
@@ -108,7 +107,9 @@ Rules:
   from position (collation § 3).
 - `title`, `synopsis`, `air_date`, `production_code`, `runtime` are
   top-level values taken from the lane's source, falling back to any
-  source that has them.
+  source that has them, `null` when none does. No v1 source supplies a
+  production code (§ 6.1); the field is in the shape so consumers need
+  not change when Wikipedia or TMDB arrive (§ 11).
 - `aka` is the distinct numberings across every system in `alt`, in the
   order first seen: `{season, episode}` pairs and `{absolute}` values as
   separate elements. It is the collapse of the differing numberings and
@@ -117,9 +118,14 @@ Rules:
 - `alt` holds one entry per system whose listing joined to the item
   (§ 6.2): the system's own id where it has one, its `season`/`episode`
   and/or `absolute`, and a link where the system has a page. Sonarr
-  entries are keyed by instance name. A system that does not know the
-  item, or whose listing did not join to it, is absent, not `null`;
-  absence never means "the same number as the lane".
+  entries are keyed by instance name and carry the id only: Sonarr is a
+  handle, not a numbering, since its numbers are TVDB's and appear as the
+  `tvdb` entry. `scene` carries `unverified: true` when Sonarr flags the
+  TheXEM row as `unverifiedSceneNumbering` (collation A6); the numbers
+  are still recorded, the flag is provenance for the consumer to weigh. A
+  system that does not know the item, or whose listing did not join to
+  it, is absent, not `null`; absence never means "the same number as the
+  lane".
 - `resources` holds links to things about the item that are not
   numberings, grouped by kind then provider. `subtitles.<provider>` is a
   list of `{language, url}`. For a provider present in `alt` the link is
@@ -162,6 +168,7 @@ GET /api/v1/show/?query=<json>
 GET /api/v1/show/{id}/episode/
 GET /api/v1/show/{id}/episode/?query=<json>
 GET /api/v1/episode/{id}
+GET /api/v1/episode/?query=<json>
 ```
 
 - `query` is a JSON object, URL-encoded. It is a partial document: every
@@ -180,7 +187,10 @@ GET /api/v1/episode/{id}
   specials excluded; `?specials=true` includes them. A special is an item
   whose lane season is 0, or on TVmaze an item with no episode number.
 - Episode ids are global (§ 5), so `episode/{id}` needs no show in the
-  path. Seasons have no place in the URL structure.
+  path, and `episode/?query=` searches every show: it is how a Sonarr
+  episode id or a TVDB episode id resolves without first finding the
+  show. `show/{id}/episode/?query=` is the same query confined to one
+  show. Seasons have no place in the URL structure.
 - `health` answers 200 once the database is open and the last poll of
   every configured Sonarr instance succeeded, with the per-instance poll
   age in the body; it reads no listing and never builds a show.
@@ -324,22 +334,24 @@ Two id spaces meet in Impostarr, and the boundary between them is fixed:
   entry read from a maparr document, and maparr is the one place numbers
   are converted.
 
-Impostarr stores maparr ids and nothing else from maparr. It caches no
-maparr documents: maparr is local and answers in milliseconds, so Impostarr
-asks at the moment it needs an answer. Impostarr displays numbers in the
-lane of its own source Sonarr instance, `alt.sonarr.<instance>`, and
-treats every other numbering as maparr's business.
+Impostarr stores maparr ids, plus the external-id snapshot on corpus rows
+(row 10), and nothing else from maparr. It caches no maparr documents:
+maparr is local and answers in milliseconds, so Impostarr asks at the
+moment it needs an answer. Impostarr displays numbers in the lane its
+Sonarr instance displays, `alt.tvdb`, and treats every other numbering as
+maparr's business; `alt.sonarr.<instance>` is the handle it acts through
+(row 9), never a number.
 
 | # | moment | Impostarr code | call | Impostarr stores or does |
 |---|---|---|---|---|
 | 1 | discovery: a Sonarr history record or library walk yields a Sonarr episode file with Sonarr episode ids | `discovery.py` | none | `files.*` stay Sonarr's, as today. Discovery never waits on maparr |
 | 2 | series context for a job | `pipeline._get_series_context` | `show/?query={"alt":{"sonarr":{"<instance>":{"id":<series>}}}}`, then `show/{id}/episode/` | `SeriesContext.series` and `.episodes` are maparr documents; `SeriesContext.maparr` is the client handle experts resolve titles and numbers through (row 6). The in-process memo may stay as an optimisation with today's restart-only invalidation; it holds nothing Impostarr derived |
-| 3 | the claim | `pipeline._build_claimed_ident` | `episode/?query={"alt":{"sonarr":{"<instance>":{"id":<episode>}}}}` per id in `files.episode_ids` | `ClaimedIdent` is `{show, episode_ids}` in maparr ids and nothing else; display reads `alt.sonarr.<instance>`. An id maparr cannot resolve, or maparr unreachable, is a job error with the reason on the job: not a guess, not a discovery failure |
+| 3 | the claim | `pipeline._build_claimed_ident` | `episode/?query={"alt":{"sonarr":{"<instance>":{"id":<episode>}}}}` per id in `files.episode_ids` | `ClaimedIdent` is `{show, episode_ids}` in maparr ids and nothing else; display reads `alt.tvdb`. An id maparr cannot resolve, or maparr unreachable, is a job error with the reason on the job: not a guess, not a discovery failure |
 | 4 | candidate generation | `impostarr_expert_whisper_subs` | `show/{id}/episode/` (adjacent items around the claimed ids in aired order, by radius) | candidate maparr ids; the plugin stops computing distance over `episode_number` |
 | 5 | reference subtitles for a candidate | `refsubs.py` | `episode/{id}` → `resources.subtitles` | fetches each link with the provider client, title-verifies against the document's `title` and the show's other titles as today, caches by maparr id, language and content hash. Content agreement between candidates is the collation's § 6.3 design and unchanged here. `refsubs.get()` takes a maparr id; the tvdb-only refusal and the `SxxEyy` cache path go |
 | 6 | an expert names an episode | expert code, through `SeriesContext.maparr` | `episode/?query={"title":...}` or `{"alt":{"<system>":{...}}}` | `CandidateIdent` carries maparr ids only. An expert holding a title or a system-qualified number resolves it before emitting; `normalize.py` and the executor's normalize step go, and the claimed-key rule compares id sets exactly as now. A declared number with no system (an LLM's `S05E16`) is evidence, not a candidate: the expert may attach the `aka` hypothesis set to `evidence`, and never emits an id chosen from it |
-| 7 | a human submits a verdict | `api/routes.py` verdict endpoint, `InspectModal` | the UI lists `show/{id}/episode/` for the picker; a typed number resolves through `alt.sonarr.<instance>` | `HumanIdent` carries maparr ids. A typed number is in the lane the UI displays, so it resolves there, never through `aka` |
-| 8 | inspect panel, queue labels | `web/src` via `api/routes.py` | `episode/{id}` for title and Sonarr-lane number, at render time | nothing stored; labels are never copied into Impostarr rows |
+| 7 | a human submits a verdict | `api/routes.py` verdict endpoint, `InspectModal` | the UI lists `show/{id}/episode/` for the picker; a typed number resolves through `show/{id}/episode/?query={"alt":{"tvdb":{...}}}` | `HumanIdent` carries maparr ids. A typed number is in the lane the UI displays, so it resolves there, never through `aka` |
+| 8 | inspect panel, queue labels | `web/src` via `api/routes.py` | `episode/{id}` for `title` and the `alt.tvdb` number, at render time | nothing stored; labels are never copied into Impostarr rows |
 | 9 | remediation | `remediate.py` | `episode/{id}` → `alt.sonarr.<instance>.id`, for every target id | `replace` blocklists and searches the file's own Sonarr episode ids (row 1, no maparr call). `remap` translates each target maparr id on the verdict to its Sonarr episode id and imports to that set; a target with no `alt.sonarr.<instance>` entry is a logged refusal, not an import |
 | 10 | dupe detection corpus | `pipeline.py` and `api/routes.py` (`_write_phash_corpus_for_verdict`, the human path) | `episode/{id}` → `alt` | `PhashCorpusEntry` keys on maparr id and carries a snapshot of the item's `alt` external ids (`tvdb.id`, `tvmaze.id`), no numbers, so rows stay portable to another library (`docs/ROADMAP.md` § Shared identification database); `season`, `episodes` and `numbering_source` go |
 | 11 | evaluate harness expectations | `docs/specs/2026-09-03-evaluate-harness.md` | `episode/?query=` | `--expect tvdb:S05E16` becomes `{"alt":{"tvdb":{"season":5,"episode":16}}}`; `--expect maparr:26` is accepted directly; PASS/FAIL is a maparr-id-set comparison |
