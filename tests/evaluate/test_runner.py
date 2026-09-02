@@ -305,3 +305,83 @@ async def test_rerun_after_remediated_is_a_hard_error(
 
     with pytest.raises(InvalidTransition):
         await run_file(deps, resolved, media_file)
+
+
+async def test_pending_job_is_claimed_without_requeue(
+    tmp_path, settings, session_factory, media_file, monkeypatch
+):
+    """A job row already sitting in `pending` (a prior run killed between
+    `create_job`/`requeue` and the claim) must be claimed as-is, not
+    passed through `jobs.requeue` -- `pending -> pending` isn't a legal
+    `jobs.VALID_TRANSITIONS` entry and `requeue` would raise
+    `InvalidTransition` for it. Pins the pending-skip guard: without it,
+    this rerun would blow up instead of completing normally."""
+    deps = make_deps(tmp_path, settings, session_factory)
+    resolved = make_resolved()
+
+    monkeypatch.setattr(
+        runner_mod, "process_job", make_stub(outcome="matched", write_verdict=True)
+    )
+    first = await run_file(deps, resolved, media_file)
+
+    # Force the job back to pending, simulating a prior run that was
+    # killed between create_job/requeue and the claim.
+    with session_factory() as session:
+        job = session.get(Job, first.job_id)
+        job.status = "pending"
+        session.commit()
+
+    second = await run_file(deps, resolved, media_file)
+
+    assert second.job_id == first.job_id
+    assert second.status == "matched"
+
+
+async def test_stray_pending_job_for_unrelated_file_is_left_alone(
+    tmp_path, settings, session_factory, media_file, monkeypatch
+):
+    """A stray, older pending `Job` for an unrelated file (a leftover
+    from an interrupted run, or a bug) must not be claimed instead of
+    the real file's job -- `claim_for_api` targets the specific row by
+    id, unlike `claim_next`'s "claim the oldest pending job in the
+    table". Pins `claim_for_api` targeting: under the old `claim_next`
+    behavior this stray row, being older, would have been claimed
+    first."""
+    deps = make_deps(tmp_path, settings, session_factory)
+    resolved = make_resolved()
+
+    with session_factory() as session:
+        other_instance = Instance(name="other", url="http://x", history_watermark=0)
+        session.add(other_instance)
+        session.flush()
+        other_file = File(
+            instance_id=other_instance.id,
+            sonarr_path="/tv/Other/S01E01.mkv",
+            local_path="/tmp/other.mkv",
+            size=1,
+            content_hash="deadbeef",
+            series_id=99,
+            episode_ids=[999],
+            episode_file_id=999,
+            quality={},
+            languages=[],
+        )
+        session.add(other_file)
+        session.flush()
+        stray_job = Job(file_id=other_file.id, status="pending")
+        session.add(stray_job)
+        session.commit()
+        stray_job_id = stray_job.id
+
+    monkeypatch.setattr(
+        runner_mod, "process_job", make_stub(outcome="matched", write_verdict=True)
+    )
+
+    outcome = await run_file(deps, resolved, media_file)
+
+    assert outcome.status == "matched"
+    assert outcome.job_id != stray_job_id
+
+    with session_factory() as session:
+        stray = session.get(Job, stray_job_id)
+        assert stray.status == "pending"
