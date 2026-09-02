@@ -70,23 +70,27 @@ maparr says where to look; it never learns what was found there.
   "aka": [
     {"season": 5, "episode": 16},
     {"season": 4, "episode": 16},
+    {"season": 4, "episode": 9},
     {"absolute": 74}
   ],
   "alt": {
     "tvdb":      {"id": 560991, "season": 5, "episode": 16, "absolute": 74, "url": "https://thetvdb.com/series/american-dad/episodes/560991"},
     "tvmaze":    {"id": 14200,  "season": 4, "episode": 16, "url": "https://www.tvmaze.com/episodes/14200/american-dad-4x16-delorean-story-an"},
     "scene":     {"season": 4, "episode": 16, "unverified": false},
+    "addic7ed":  {"season": 4, "episode": 9, "url": "https://api.gestdown.info/subtitles/get/03252928-d96f-4daa-a37c-5f250a677022/4/9/English"},
     "sonarr":    {"main": {"id": 699}}
   },
   "resources": {
     "subtitles": {
       "addic7ed": [
+        {"language": "en", "url": "https://api.gestdown.info/subtitles/get/03252928-d96f-4daa-a37c-5f250a677022/4/9/English"},
         {"language": "en", "url": "https://api.gestdown.info/subtitles/get/03252928-d96f-4daa-a37c-5f250a677022/5/16/English"},
         {"language": "en", "url": "https://api.gestdown.info/subtitles/get/03252928-d96f-4daa-a37c-5f250a677022/4/16/English"}
       ],
       "opensubtitles": [
         {"language": "en", "url": "https://api.opensubtitles.com/api/v1/subtitles?parent_imdb_id=397306&season_number=5&episode_number=16&languages=en"},
-        {"language": "en", "url": "https://api.opensubtitles.com/api/v1/subtitles?parent_imdb_id=397306&season_number=4&episode_number=16&languages=en"}
+        {"language": "en", "url": "https://api.opensubtitles.com/api/v1/subtitles?parent_imdb_id=397306&season_number=4&episode_number=16&languages=en"},
+        {"language": "en", "url": "https://api.opensubtitles.com/api/v1/subtitles?parent_imdb_id=397306&season_number=4&episode_number=9&languages=en"}
       ]
     }
   }
@@ -128,13 +132,15 @@ Rules:
   lane".
 - `resources` holds links to things about the item that are not
   numberings, grouped by kind then provider. `subtitles.<provider>` is a
-  list of `{language, url}`. For a provider present in `alt` the link is
-  the item's own page. For a provider absent from `alt`, whether it files
-  uploads by declared number (OpenSubtitles) or has editorial pages maparr
-  could not title-join (addic7ed where gestdown returns title `N/A`, as
-  on American Dad, collation § 4), the links are one search per `aka`
-  pair, because that is where material for this item can sit. maparr says
-  where to look; what is found there is the consumer's problem.
+  list of `{language, url}`. For a provider present in `alt` the first
+  link is the item's own page. A provider that accepts uploads at
+  uploader-declared positions adds one search per `aka` pair after it,
+  because that is where stray material for this item can sit:
+  OpenSubtitles entirely, and addic7ed outside its editorial listing
+  (gestdown's per-episode endpoint answers a position its season listing
+  lacks with the strays filed there and title `N/A`; American Dad `5/16`
+  holds one such upload, verified live 2026-09-03). maparr says where to
+  look; what is found there is the consumer's problem.
 - There is no field for "which other items this one is confusable with".
   That is a query on `aka` (§ 4).
 
@@ -237,18 +243,24 @@ path would only restate `query`. The path id is maparr's own.
 |---|---|---|
 | Sonarr, each configured instance | show and episode ids per instance; series and per-episode tvdb ids, season/episode, absolute, TheXEM scene numbers with `unverifiedSceneNumbering`; title, synopsis, local `airDate`, runtime; series imdb and tmdb ids | polled like any arr companion; the `tvdb` and `scene` columns come from here, maparr never calls TVDB |
 | TVmaze | show id and link, per-episode id, aired-order season/number, airdate, name | `lookup/shows?thetvdb=`, `shows/{id}/episodes`; CC BY-SA, 20 calls per 10 s |
-| gestdown (addic7ed) | show id, per-episode season/episode and title where addic7ed has a title, subtitle page links | `shows/external/tvdb/{id}`, `subtitles/get/{show}/{S}/{E}/{lang}`; no auth, no quota |
+| gestdown (addic7ed) | show id and its season list; per-season editorial listing with title, season, number and every version per episode; subtitle page links | `shows/external/tvdb/{id}` for the show, `shows/{show}/{season}/{language}` per season for the listing (verified live 2026-09-03: American Dad 21 seasons, every listed episode titled, 21 calls per language per refresh); `subtitles/get/{show}/{S}/{E}/{lang}` is a resource link only, never a listing read; no auth, no quota |
 | OpenSubtitles | nothing read; the resource links are constructed from the show's imdb id and the item's `aka` pairs | |
 
 maparr has its own Sonarr client and models; nothing is shared with
 Impostarr's `sonarr/types.py`, whose `Episode` carries none of `airDate`,
 `runtime` or `unverifiedSceneNumbering`.
 
-How a show's whole gestdown listing is read is unverified: the collation
-measured only the per-episode `subtitles/get/{show}/{S}/{E}/{lang}`
-endpoint. Before v1 either a per-show or per-season listing endpoint is
-confirmed live, or the cost is one call per episode per refresh (401 for
-American Dad) and the § 6.3 interval is set against that.
+addic7ed's numbering is its own convention, not a copy of anyone's.
+Verified live 2026-09-03: its American Dad season 4 runs 22 episodes from
+TVDB's S05E01 through S06E09, so "Delorean Story-An" is addic7ed `4x9`
+against TVDB `S05E16`, TVmaze and scene `4x16`; its season 5 starts at
+TVDB's S06E11. It joins on title (pass 1): the listing spells `Delorean
+StoryAn` and `Bully for Steeve`, so the first joins under normalisation
+and the second does not, and that row simply lacks `addic7ed` in `alt`.
+gestdown has no air dates, so pass 2 never applies to it. The collation's
+§ 2 and § 4 observation that `5/16` answered with title `N/A` was the
+per-episode endpoint serving a stray upload at a position outside the
+editorial listing; it is not evidence about the listing.
 
 Later, on the same join rules: Wikipedia episode tables (production codes),
 TMDB (non-commercial terms, 6-month cache limit), AniDB (registration,
@@ -430,9 +442,12 @@ manual import, blocklist, search.
   Sonarr instances holding one show (pass 0, one id per episode); a
   same-day two-parter (`Emissary (1)` / `Emissary, Part I`); a two-parter
   listed as one episode by one system and two by another; title
-  collisions; date collisions; a TVmaze extra that gets no id; a gestdown
-  listing with title `N/A` throughout, absent from `alt` and present in
-  `resources` once per `aka` pair.
+  collisions; date collisions; a TVmaze extra that gets no id; the
+  recorded American Dad gestdown seasons 4 to 6 (a fourth season
+  boundary, `Delorean StoryAn` joining under normalisation, `Bully for
+  Steeve` not joining and leaving its row without `addic7ed`); a stray
+  upload at a position outside the listing appearing in `resources` and
+  never in `alt`.
 - Query semantics: nested equality, array-any on `aka` for both element
   shapes, normalised `title`, AND across terms, empty array on no match,
   empty query as a listing.
