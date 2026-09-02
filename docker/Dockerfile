@@ -10,7 +10,7 @@
 # the `whisper` extra.
 #
 # faster-whisper costs 322 MB of a 614 MB venv on its own -- ctranslate2,
-# PyAV (a second copy of ffmpeg, next to the apt one below), onnxruntime
+# PyAV (a second copy of ffmpeg, next to the one copied in below), onnxruntime
 # and tokenizers -- while whispercpp costs 14 MB for the same job. Measured
 # on six real episodes from one season, scored with whisper-subs' own
 # _match_ratio against their embedded subtitles: both backends picked the
@@ -62,6 +62,57 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
  && cp -r /usr/share/git-core/templates /out/usr/share/git-core/ \
  && ln -s /usr/lib/git-core/git /out/usr/bin/git \
  && ln -s git-remote-http /out/usr/lib/git-core/git-remote-https
+
+# ---- Stage 0b: ffmpeg, as the closure of what its two binaries load -------
+# `apt-get install ffmpeg` costs ~445 MB in the runtime. Measured on the
+# result: the shared-library closure of ffmpeg + ffprobe -- every file the
+# loader resolves for them, transitively -- is 213 files, 40 MB. The rest
+# is dependencies apt must install but the binaries never load: 150 MB of
+# Mesa DRI drivers + LLVM + z3 exist only because libavdevice links SDL2,
+# SDL2 links libGL, and Mesa dlopens its drivers when something opens a GL
+# context, which decoding to a file never does. Docs, locales, fonts and
+# dpkg metadata make up most of the remainder.
+#
+# This stage is FROM the runtime's own python image so "already in the
+# base" means the same bytes on both sides; those files are subtracted so
+# libc, libstdc++ and friends are not copied over themselves. What ldd
+# cannot see is anything loaded by dlopen at run time: Mesa and VA-API
+# drivers, frei0r/LADSPA filter plugins, fontconfig data for subtitle
+# burn-in. None is on this code's path (assets/extract.py: probe, audio
+# decode, subtitle stream extract, frame decode), and the runtime proves
+# that path below rather than trusting this comment.
+#
+# Package versions and security fixes still come from Debian: a base
+# rebuild re-runs the install here exactly as it did in the runtime.
+FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS ffmpegsrc
+RUN <<'EOF'
+set -eu
+find /usr -xdev \( -type f -o -type l \) | sort > /tmp/base-files
+apt-get update
+apt-get install -y --no-install-recommends ffmpeg
+# ldd is transitive. Paths are normalised to /usr/lib so nothing lands on
+# the runtime's /lib -> /usr/lib symlink, and every symlink chain
+# (libfoo.so.1 -> libfoo.so.1.2.3) is followed so both ends come across.
+{
+  for b in /usr/bin/ffmpeg /usr/bin/ffprobe; do
+    echo "$b"
+    ldd "$b" | awk '/=>/ {print $3}'
+  done
+} | while read -r p; do
+  p=$(printf '%s' "$p" | sed 's#^/lib/#/usr/lib/#')
+  while [ -L "$p" ]; do
+    echo "$p"
+    t=$(readlink "$p")
+    case "$t" in /*) p="$t" ;; *) p="$(dirname "$p")/$t" ;; esac
+    p=$(printf '%s' "$p" | sed 's#^/lib/#/usr/lib/#')
+  done
+  echo "$p"
+done | sort -u > /tmp/closure
+comm -23 /tmp/closure /tmp/base-files > /tmp/copy-list
+mkdir /out
+tar -cf - -T /tmp/copy-list 2>/dev/null | tar -xf - -C /out
+echo "ffmpeg closure: $(wc -l < /tmp/closure) paths, $(wc -l < /tmp/copy-list) not in base, $(du -sh /out | cut -f1)"
+EOF
 
 # ---- Stage 1: web build ---------------------------------------------------
 FROM node:${NODE_VERSION}-slim AS web
@@ -200,15 +251,24 @@ FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS runtime
 # apt so its own dependencies are declared rather than hand-copied. No
 # `curl` binary: the HEALTHCHECK probes with the interpreter's urllib. No
 # `gosu`: entrypoint.sh drops privileges with util-linux's setpriv, which
-# the base image already carries.
+# the base image already carries. No `ffmpeg`: it arrives from the
+# ffmpegsrc stage below as the closure of what its binaries load.
+#
+# mkvtoolnix and tesseract-ocr are commented out, not deleted. Nothing
+# invokes them today -- the only external binaries the code runs are
+# ffmpeg and ffprobe (assets/extract.py) -- and they were here for the
+# PGS/VobSub OCR path the PoC cut (the subs-llm expert abstains on image
+# subs). When OCR lands it will want pytesseract and OpenCV, whose own apt
+# dependencies bring most of this weight back, so that work belongs in a
+# separate worker image rather than here. Until then these two lines cost
+# ~65 MB uncompressed for nothing.
 #
 # Docs and the package cache are stripped in the same layer -- a later RUN
 # could not reclaim them, since layers only add. `! -name copyright` keeps
 # the Debian licence files, which a redistributed image should carry.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ffmpeg \
-      mkvtoolnix \
-      tesseract-ocr \
+      # mkvtoolnix \
+      # tesseract-ocr \
       libcurl3-gnutls \
     && find /usr/share/doc -type f ! -name copyright -delete \
     && find /usr/share/man /usr/share/info -type f -delete \
@@ -225,6 +285,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=gitsrc /out/ /
 RUN ldd /usr/lib/git-core/git /usr/lib/git-core/git-remote-http | { ! grep 'not found'; } \
  && git --version
+
+# ffmpeg + ffprobe and their library closure -- see the ffmpegsrc stage.
+# The check below runs the four operations assets/extract.py performs,
+# with its argument lists, on a file synthesised from lavfi sources, so a
+# library the closure missed fails the build here rather than the first
+# job. ldconfig first: the copied libraries are not in the loader cache.
+COPY --from=ffmpegsrc /out/ /
+RUN <<'EOF'
+set -eu
+ldconfig
+ldd /usr/bin/ffmpeg /usr/bin/ffprobe | { ! grep 'not found'; }
+cd /tmp
+printf '1\n00:00:00,000 --> 00:00:01,000\nclosure check\n' > t.srt
+ffmpeg -v error -y -f lavfi -i testsrc=size=96x64:rate=5 \
+    -f lavfi -i sine=frequency=440:sample_rate=48000 -i t.srt -t 1 \
+    -c:v libx264 -preset ultrafast -c:a aac -c:s srt t.mkv
+ffprobe -v quiet -print_format json -show_format -show_streams t.mkv | grep -c '"codec_name"' | grep -qx 3
+ffmpeg -v error -y -ss 0 -t 1 -i t.mkv -vn -ac 1 -ar 16000 t.wav
+ffmpeg -v error -y -i t.mkv -map 0:s:0 -c:s srt o.srt
+ffmpeg -v error -y -ss 0.2 -i t.mkv -frames:v 1 \
+    -vf scale=w=480:h=-2:force_original_aspect_ratio=decrease -q:v 3 t.jpg
+grep -q 'closure check' o.srt
+rm -f t.srt t.mkv t.wav o.srt t.jpg
+echo "ffmpeg closure verified: $(ffmpeg -version | head -1)"
+EOF
 
 RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin impostarr
 
