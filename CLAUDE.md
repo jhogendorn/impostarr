@@ -249,6 +249,39 @@ strings are specified; reuse the exact strings rather than rewriting them in
 a new voice each time, and never reference layout position in copy ("the
 button below") — it goes stale the moment anything moves.
 
+## Working on the Docker image
+
+`docker/Dockerfile` was measured layer by layer (`docs/docker-image.md`:
+the ideas, the numbers, and the alternatives rejected with numbers). Read
+that document before changing the image. The rules that a tidy-up most
+often reverses:
+
+- **Tests are not layers.** Checks against the image go in
+  `docker/structure-tests.yaml`, never in a `RUN`. CI runs them before the
+  push build.
+- **A layer's digest must depend on content only.** Every runtime `COPY`
+  lands directly under `/`; trees are assembled in their builder stage;
+  `WORKDIR` comes after the copies. BuildKit records a parent directory's
+  changed mtime, so copying into an existing directory gives a build-time
+  digest.
+- **`/venv` is dependencies only; the project is a `--target` install at
+  `/app/pkg`.** Never install into the venv in the runtime, never `uv sync`
+  the project. `/app/pkg` rather than `/app` because uvicorn puts its cwd
+  on `sys.path` and a dist-info reachable twice breaks the court loader.
+- **ffmpeg and git arrive as library closures from their own stages**, not
+  apt packages in the runtime. The closure is proven by a structure test
+  that runs `extract.py`'s four operations.
+- **No uv, gosu or curl in the runtime**, and `VOLUME`, `mkvtoolnix`,
+  `tesseract-ocr` stay commented out. Each has a reason in the Dockerfile
+  and a structure test asserting its absence.
+- **Every `RUN` opens with `echo "<area>: <intent>"`** and assembled trees
+  are named for their content, so dive's history reads.
+- Before claiming an image change is done: build, run the structure tests,
+  and if a copy into the runtime changed, prove layer stability (two
+  builds, only `/app` differs). Report sizes from `docker/layer-sizes.py`,
+  which gives gzip as a registry stores it, not the uncompressed
+  `docker images` column.
+
 ## Conventions
 
 - Module docstrings carry the design rationale ("why this shape, what it
@@ -267,7 +300,9 @@ button below") — it goes stale the moment anything moves.
   further decisions), `docs/integrations.md` (hard-won Sonarr/OpenSubtitles/provider
   behaviour — read before touching those clients), `docs/llm-identification.md`
   (measured results on what LLMs can identify, and why the prompts are shaped
-  the way they are), and `docs/ROADMAP.md` (unsettled direction; items graduate to the backlog
+  the way they are), `docs/docker-image.md` (why the image is shaped the way
+  it is: the ideas, the measurements, and the alternatives rejected with
+  numbers), and `docs/ROADMAP.md` (unsettled direction; items graduate to the backlog
   once their shape is agreed, and are deleted from the roadmap when they do).
   `docs/local-deployment.md` is gitignored operator notes.
 - **External-service behaviour is verified live, not from docs or mocks.**

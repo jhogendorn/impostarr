@@ -64,6 +64,21 @@ what remains here is genuinely unsettled.)
   calibration loop (verdict history already feeds per-plugin calibration) —
   the additional idea is an explicit rating affordance in the UI.
 - Character-recognition identifier (see plugin taxonomy above).
+- Worker image for OCR. `mkvtoolnix` and `tesseract-ocr` are commented out
+  of `docker/Dockerfile` because nothing invokes them, and the PGS/VobSub
+  OCR expert that would will want pytesseract and OpenCV, whose apt
+  dependencies bring back most of the ~65 MB the main image just shed. The
+  shape that keeps the main image lean is a second image for that expert,
+  claiming jobs through the same queue (`jobs.py`'s claim design already
+  allows remote workers). Unsettled: whether that is one generic
+  heavy-tools worker or one image per expert, and how a court routes to it.
+- ffmpeg below its Debian closure. The runtime carries 189 MB (85 MB gzip)
+  of ffmpeg libraries because Debian's build links every codec and filter;
+  the only lever left is a custom build with a pinned demuxer/decoder/
+  filter list (est. 10 to 20 MB). Rejected for now because every omission
+  is a silent probe failure on some user's file (`docs/docker-image.md`).
+  Would become reasonable with a corpus-derived list of formats actually
+  seen in the wild, plus a structure test per format. Not scheduled.
 - API keys for the admin REST surface. Today every request idents as an
   anonymous admin; authn exists as a concept only so authz can be added
   later. Raised and deferred at PoC time ("we may need to spec how users can
