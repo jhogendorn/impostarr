@@ -54,11 +54,36 @@ def test_build_engine_defaults_refsubs_cache_dir_under_state_dir(tmp_path):
     assert parts.refsubs_http_client.follow_redirects is True
 
 
-def test_build_engine_court_path_not_yet_implemented(tmp_path):
+_PATH_COURT_YML = """\
+name: path-court
+court:
+  - judge: logodds
+    config: {reject_outliers: true}
+    hears:
+      - expert: whisper-subs
+      - expert: subs-llm
+      - expert: transcript-llm
+"""
+
+
+def test_build_engine_court_path_wins_over_invalid_settings_court(tmp_path):
+    """`--court somefile.yml` must resolve regardless of what
+    `settings.court` names -- proven here with a `settings.court` that
+    doesn't correspond to any installed entry point at all."""
+    court_path = tmp_path / "court.yml"
+    court_path.write_text(_PATH_COURT_YML)
+    settings = Settings(state_dir=tmp_path, court="nonexistent-entry-point")
+
+    parts = build_engine(settings, install_extensions=False, court_path=court_path)
+
+    assert parts.court_doc.name == "path-court"
+
+
+def test_build_engine_court_path_error_wrapped_as_runtime_error(tmp_path):
     settings = Settings(state_dir=tmp_path)
 
-    with pytest.raises(NotImplementedError):
-        build_engine(settings, install_extensions=False, court_path=tmp_path / "court.yml")
+    with pytest.raises(RuntimeError, match="missing.yml"):
+        build_engine(settings, install_extensions=False, court_path=tmp_path / "missing.yml")
 
 
 def test_build_engine_install_extensions_false_skips_overlay_install(tmp_path, monkeypatch):

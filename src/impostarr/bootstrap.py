@@ -21,9 +21,15 @@ onto the court's expert nodes per the "Config merge rule" (see
 the registry can't satisfy, a bad `config:`) is a fail-fast startup error --
 `build_engine` re-raises `CourtLoaderError` as `RuntimeError` with the
 original message, rather than starting a process that would fail every job.
-`court_path` is reserved for a future path-based loader (evaluate harness
-Task 6, for CLI `--court somefile.yml` overrides); passing it today raises
-`NotImplementedError`.
+`court_path`, when given, wins over `settings.court` entirely: instead of
+resolving an installed entry point, `dag.loader.load_court_from_path
+(court_path, registry, expert_overrides=settings.experts)` reads and
+validates that one YAML file (CLI `--court somefile.yml`, evaluate harness
+Task 6) -- same registry validation, same operator overlay, same
+`CourtLoaderError`-to-`RuntimeError` wrapping, just naming the path instead
+of the court name in the wrapped message. `settings.court` is never even
+looked at in that case, so a path override works regardless of whether the
+configured entry-point name resolves to anything installed.
 
 **Extensions overlay.** `install_extensions` gates both
 `ensure_external_plugins` (pip-installs `settings.extensions.sources` into
@@ -65,7 +71,13 @@ from impostarr.api.events import EventBus
 from impostarr.assets.transcribe import Transcriber
 from impostarr.config import Settings, SonarrInstance
 from impostarr.dag.document import CourtDocument
-from impostarr.dag.loader import CourtLoaderError, Registry, build_registry, load_court
+from impostarr.dag.loader import (
+    CourtLoaderError,
+    Registry,
+    build_registry,
+    load_court,
+    load_court_from_path,
+)
 from impostarr.db import init_db, make_session_factory
 from impostarr.pipeline import PipelineDeps
 from impostarr.plugins.loader import (
@@ -155,11 +167,6 @@ def build_engine(
     call `engine.dispose()` today (see `EngineParts.engine`'s docstring
     for why the handle is still carried).
     """
-    if court_path is not None:
-        raise NotImplementedError(
-            "court_path (path-based court loading) is not implemented yet"
-        )
-
     engine = init_db(settings)
     session_factory = make_session_factory(engine)
 
@@ -172,9 +179,15 @@ def build_engine(
     loaded_judges = load_judges()
     registry = build_registry(loaded_plugins, loaded_judges)
     try:
-        court_doc = load_court(settings.court, registry, expert_overrides=settings.experts)
+        if court_path is not None:
+            court_doc = load_court_from_path(
+                court_path, registry, expert_overrides=settings.experts
+            )
+        else:
+            court_doc = load_court(settings.court, registry, expert_overrides=settings.experts)
     except CourtLoaderError as exc:
-        raise RuntimeError(f"failed to load court {settings.court!r}: {exc}") from exc
+        court_ref = court_path if court_path is not None else settings.court
+        raise RuntimeError(f"failed to load court {court_ref!r}: {exc}") from exc
 
     transcriber = load_transcriber(settings)
 
