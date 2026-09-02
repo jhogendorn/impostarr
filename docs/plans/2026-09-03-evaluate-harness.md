@@ -35,8 +35,14 @@ its own commit.
 court_path: Path | None = None) -> EngineParts`
 where `EngineParts` is a frozen dataclass:
 `engine, session_factory, registry, court_doc, transcriber, refsub_service,
-refsubs_http_client`. Behavior is a pure extraction of what `create_app`
-does today: `init_db` → `make_session_factory` → (extensions overlay iff
+refsubs_http_client`, plus a method
+`make_deps(instance_cfg, worker_id, event_bus=None) -> PipelineDeps`
+(constructs the per-instance deps exactly as `create_app`'s instance loop
+does today — the spec requires `PipelineDeps` wiring inside the shared
+composition root so the evaluator inherits future engine dependencies
+automatically; `main.py`'s loop and the evaluator both call this and
+never hand-build deps). Behavior is a pure extraction of what
+`create_app` does today: `init_db` → `make_session_factory` → (extensions overlay iff
 `install_extensions`) → `load_plugins`/`load_judges`/`build_registry` →
 court loading — `load_court_from_path(court_path, ...)` (Task 6) when
 `court_path` is given, else
@@ -73,7 +79,7 @@ docstrings rather than duplicating them.
 
 - `parse_expectation(text: str) -> Expectation` — accepts
   `source:SxxEyy` and multi-episode `source:SxxEyy-Ezz`; `Expectation` is a
-  frozen model holding `source: NumberingSource`, `season: int`,
+  frozen model holding `source: ResolvableSource`, `season: int`,
   `episodes: list[int]`. Rejects (ValueError, message naming the rule):
   bare `SxxEyy` (no source), `declared:` (never resolvable), unknown
   source strings (e.g. `tvmaze:` until the atlas — message says
@@ -196,9 +202,12 @@ caching section in the same edit (CLAUDE.md convention).
 `load_court_from_path(path: Path, registry, expert_overrides) ->
 CourtDocument`: reads the YAML at `path` and runs the exact validation
 pipeline entry-point loading runs — document parse, secret check, registry
-validation, expert-overrides merge. Data-only check applies to the
-document itself (there is no package directory to scan; state that in the
-docstring). Refactor the shared tail of `load_court` so both paths call
+validation, expert-overrides merge. The data-only safety property holds by construction for the path
+variant, and the docstring must say so: entry-point loading scans the
+court *package* because a package can carry importable code; a path
+court is one YAML document, nothing else is read or imported — "the
+document is the entire package content" is the reconciliation, and the
+same secret check and registry validation still run on it. Refactor the shared tail of `load_court` so both paths call
 one internal function — no duplicated checks.
 
 - [ ] **Step 1:** Tests: loads a valid YAML path; rejects a
@@ -229,12 +238,16 @@ Pure functions over `RunOutcome`s + expectations:
   `api/routes.py`'s ruling consumption).
 - `aggregate(scores) -> BatchScore`: outcome confusion matrix, per-expert
   top-1 accuracy, totals (duration/tokens/cost from node stats).
-- `append_run_log(path, label, git_describe, court_ref, scores)` — one
-  JSON line to `<state_dir>/runs.jsonl`.
+- `append_run_log(path, label, git_describe, court_ref, scores,
+  degradations)` — one JSON line to `<state_dir>/runs.jsonl`;
+  `degradations` is the (possibly empty) list of preflight-waived
+  prerequisites, and `render`/`render_compare` surface it so a degraded
+  run can never read as a clean one.
 - `render(...)` / `render_compare(last_n)` — plain-text tables; compare
   reads the JSONL back.
 
-- [ ] **Step 1:** Tests from fixture verdict+ruling dicts (crib the
+- [ ] **Step 1:** Tests from fixture verdict+ruling dicts — including a
+  degraded run carrying `degradations` through log and render (crib the
   shapes from `tests/test_adapter.py` fixtures and a stored
   `report_tree` example): pass, fail-wrong-episode, degraded/abstain
   counting, aggregation, JSONL round-trip + compare rendering. Run:
@@ -273,8 +286,9 @@ Pure functions over `RunOutcome`s + expectations:
   (Task 1/6), never by mutating `Settings`. `preflight` runs after the
   engine builds, as `preflight(settings, court_doc)`, so the key check
   covers the experts the *resolved* court actually wires (config court
-  or `--court`, whichever won). One `PipelineDeps` with
-  `worker_id="evaluate"` and no event bus, sequential over files,
+  or `--court`, whichever won). Deps come from
+  `EngineParts.make_deps(instance_cfg, worker_id="evaluate")` — the CLI
+  never hand-builds `PipelineDeps`. Sequential over files,
   per-file errors recorded and batch continues (spec's error-handling
   section), scorecard printed, batch runs appended to the log.
   `asyncio.run` at the `__main__` edge; everything under it testable.
@@ -316,8 +330,13 @@ one entry; a second invocation shows the expert `cached` flag set.
   `docs/BACKLOG.md` (item 3's "backtest harness" deliverable: note it
   shipped as the evaluate harness, link the spec)
 
-- [ ] **Step 1:** Write the docs; every claim in them checked against the
-  implemented behavior (run the commands you document).
+- [ ] **Step 1:** Write the docs; every claim in them checked against
+  the implemented behavior (run the commands you document). This
+  includes one manual live verification per the CLAUDE.md convention: a
+  single-file evaluate run against the operator's real Sonarr — the
+  claim-resolution endpoints (`all_series`/`episodes`/`episode_files`)
+  are already live-verified by production use, so this checks the
+  evaluator's use of them, not new Sonarr behavior.
 - [ ] **Step 2:** Full suite + ruff green. Commit
   `docs(evaluate): document the evaluate harness`.
 - [ ] **Step 3:** Merge `feat/evaluate-harness` to main with a
