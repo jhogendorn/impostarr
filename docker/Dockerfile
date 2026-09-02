@@ -244,13 +244,29 @@ FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS runtime
 # binary (~29 MB compressed) to be a faster resolver for a job that runs
 # once per spec change. See plugins/loader.py.
 #
-# libcurl3-gnutls is for git-remote-http (copied in below), which links
-# libcurl-gnutls.so.4 -- not libcurl4, the OpenSSL build. Installed through
-# apt so its own dependencies are declared rather than hand-copied. No
-# `curl` binary: the HEALTHCHECK probes with the interpreter's urllib. No
-# `gosu`: entrypoint.sh drops privileges with util-linux's setpriv, which
-# the base image already carries. No `ffmpeg`: it arrives from the
-# ffmpegsrc stage below as the closure of what its binaries load.
+# git for ensure_external_plugins: extensions.sources advertises
+# `git+https://...@tag#subdirectory=...` specs and pip shells out to git for
+# those, so without this the documented capability fails at runtime. Only
+# the C binaries come across -- see the gitsrc stage for why. Whether the
+# transport helper's libraries all resolve is a structure test, because
+# `git --version` never loads it.
+COPY --from=gitsrc /git/ /
+
+# ffmpeg + ffprobe and their library closure -- see the ffmpegsrc stage.
+# That the closure is complete is a structure test: the four operations
+# assets/extract.py performs, on a file synthesised from lavfi sources.
+COPY --from=ffmpegsrc /ffmpeg/ /
+
+# Both copies land before this RUN so it can finish the image's system
+# state in one layer: packages, the loader cache (the copied libraries are
+# not in it until ldconfig runs), and the app user.
+#
+# libcurl3-gnutls is for git-remote-http, which links libcurl-gnutls.so.4
+# -- not libcurl4, the OpenSSL build. Installed through apt so its own
+# dependencies are declared rather than hand-copied. No `curl` binary: the
+# HEALTHCHECK probes with the interpreter's urllib. No `gosu`:
+# entrypoint.sh drops privileges with util-linux's setpriv, which the base
+# image already carries. No `ffmpeg` package: the closure above is it.
 #
 # mkvtoolnix and tesseract-ocr are commented out, not deleted. Nothing
 # invokes them today -- the only external binaries the code runs are
@@ -264,32 +280,19 @@ FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS runtime
 # Docs and the package cache are stripped in the same layer -- a later RUN
 # could not reclaim them, since layers only add. `! -name copyright` keeps
 # the Debian licence files, which a redistributed image should carry.
-RUN echo "apt: runtime packages" \
+#
+# The impostarr user is uid 1000; entrypoint.sh remaps it when PUID/PGID
+# are set.
+RUN echo "system: apt packages, loader cache, impostarr user" \
  && apt-get update && apt-get install -y --no-install-recommends \
       # mkvtoolnix \
       # tesseract-ocr \
       libcurl3-gnutls \
     && find /usr/share/doc -type f ! -name copyright -delete \
     && find /usr/share/man /usr/share/info -type f -delete \
-    && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*
-
-# git for ensure_external_plugins: extensions.sources advertises
-# `git+https://...@tag#subdirectory=...` specs and pip shells out to git for
-# those, so without this the documented capability fails at runtime. Only
-# the C binaries come across -- see the gitsrc stage for why. Whether the
-# transport helper's libraries all resolve is a structure test, because
-# `git --version` never loads it.
-COPY --from=gitsrc /git/ /
-
-# ffmpeg + ffprobe and their library closure -- see the ffmpegsrc stage.
-# ldconfig because the copied libraries are not in the loader cache. That
-# the closure is complete is a structure test: the four operations
-# assets/extract.py performs, on a file synthesised from lavfi sources.
-COPY --from=ffmpegsrc /ffmpeg/ /
-RUN echo "ffmpeg: register the copied libraries with the loader" && ldconfig
-
-RUN echo "user: impostarr, uid 1000, remapped by entrypoint.sh when PUID/PGID are set" \
- && useradd --uid 1000 --create-home --shell /usr/sbin/nologin impostarr
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/* \
+    && ldconfig \
+    && useradd --uid 1000 --create-home --shell /usr/sbin/nologin impostarr
 
 # Every COPY sets ownership inline. A trailing `chown -R` would rewrite the
 # mode of every file it touched and so duplicate the whole venv into a
