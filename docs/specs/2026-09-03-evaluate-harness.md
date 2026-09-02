@@ -42,7 +42,7 @@ uv run python -m impostarr.evaluate /media/.../S05E18.mkv \
 # batch
 uv run python -m impostarr.evaluate --answers s05.yml --config eval.yml \
     [--court ...] [--label ...]
-uv run python -m impostarr.evaluate --compare [N]
+uv run python -m impostarr.evaluate --compare [N] --config eval.yml
 ```
 
 - `--config` is an impostarr YAML (Sonarr url/key, LLM keys, transcriber,
@@ -68,6 +68,9 @@ uv run python -m impostarr.evaluate --compare [N]
 
 ## Claim and expectation
 
+- **Instance**: v1 requires the config to define exactly one Sonarr
+  instance and errors otherwise — an instance selector is not worth its
+  surface until a second labeled library exists.
 - **Claim**: resolved by asking Sonarr which episode(s) the file is mapped
   to (series scan + episodefile match on path), exactly as production
   discovery would see it. Never supplied by flag. A file Sonarr does not
@@ -121,7 +124,11 @@ scores.
    contract rather than poking statuses directly. Then await
    `process_job`. Sequential in v1 (`pool_size`
    semantics don't apply; LLM provider rate limits are the real ceiling).
-3. **Scoring**: read the verdict + `ruling` tree from the scratch DB. Per
+3. **Scoring**: read the verdict + `ruling` tree from the scratch DB —
+   specifically the verdict row created by *this run's* processing of the
+   job (newest row for the job, and its `created_at` must postdate the
+   run start; reruns append verdicts, so "the verdict" is otherwise
+   ambiguous). Per
    file: outcome, s_claimed, s_alt, PASS/FAIL vs expectation, each
    expert's top pick (mapped to episode-ids) and whether it equals truth,
    abstain/error/derived counts. Batch: confusion matrix over outcomes,
@@ -130,7 +137,8 @@ scores.
 4. **Run log**: every batch run appends one JSON line (label, git
    describe, court name/path, per-file results, aggregates) to
    `<state_dir>/runs.jsonl`. `--compare [N]` renders the last N runs side
-   by side. The scorecard is the artifact; scrollback is not.
+   by side; it takes the same `--config` (that is where `state_dir`, and
+   therefore the log, lives). The scorecard is the artifact; scrollback is not.
 5. **Staleness visibility**: for each expert, the scorecard marks whether
    its result was computed this run or served from the executor's cache.
    `created_at` cannot carry this (cache reuse also writes rows), so the
