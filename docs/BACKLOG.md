@@ -205,3 +205,27 @@ One show at a time, each chosen to stress a specific failure class:
 5. Gradual `watch_dirs` widening, gated on throttles and the OpenSubtitles
    quota decision. Expect permission-skip counts in backfill responses to act
    as a drift detector.
+
+## 11. Docker image follow-ups
+
+The image pass of 2026-09-02/03 is documented in `docs/docker-image.md`;
+these are the two loose ends whose shape is settled. Anything that would
+reopen a decision there (a different ffmpeg, a shell-less base, OCR
+tooling) lives in `docs/ROADMAP.md` instead.
+
+- **Lock base image versions in CI.** `docker/Dockerfile` takes
+  `PYTHON_VERSION`, `DEBIAN_VERSION`, `NODE_VERSION`, `UV_VERSION` as
+  build-args, floating on the stable series by default. CI
+  (`.github/workflows/build.yml`) should pass locked values (e.g.
+  `PYTHON_VERSION=3.12.11`, `NODE_VERSION=24.7.0`, `UV_VERSION=0.8.4`;
+  verified to reach every stage) to both build steps, and something should
+  bump them deliberately. Digest pins would need whole-image-ref args
+  instead; not chosen.
+- **`/api/v1/healthz` reports the external tools.** `ffmpeg -version` and
+  `ffprobe -version` once at `create_app()`, result cached and included in
+  the healthz payload, non-2xx when either is missing. Today healthz is a
+  static `{"status": "ok"}` and a missing tool surfaces on the first job.
+  The image-level closure test already exists; this is the running app's
+  own readiness signal, and the reason the ffmpeg self-test did not go into
+  the container HEALTHCHECK (image properties are fixed at build; a
+  healthcheck repeats every 30 s).
