@@ -68,14 +68,19 @@ TMDB and AniDB are out of v1 (roadmap inclusion criteria stand).
 - `NumberingSource` += `"tvmaze"`. It is **not** added to
   `ResolvableSource` — that alias means "resolvable by `normalize.py`
   from Sonarr fields alone" (rename it `SonarrResolvableSource` in this
-  change to say so). Atlas-resolvable sources are the atlas's own
+  change to say so, keeping `ResolvableSource = SonarrResolvableSource`
+  as a deprecated compatibility alias: the name is part of the expert
+  plugin contract via `CandidateIdent.source`, and external plugins must
+  not break on import). Atlas-resolvable sources are the atlas's own
   concern; the two sets overlap but are not equal.
 
 Also in this change: `EpisodeNumbering.season` becomes `int | None`,
 with a validator allowing `None` only for season-independent numberings
 (absolute, and TheXEM's scene-absolute channel below) — today's
 constructors all pass a season, so behavior is unchanged for existing
-sources.
+sources. `label()` renders season-independent numbers as
+`E<episode> (<source>)` with no season part, so every valid value has a
+display form.
 
 New module `impostarr/atlas.py`:
 
