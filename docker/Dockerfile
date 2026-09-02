@@ -67,8 +67,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
 FROM node:${NODE_VERSION}-slim AS web
 
 WORKDIR /web
+# The cache mount keeps npm's download cache across builds, the same as
+# uv's below, so a lockfile change re-downloads only what changed.
 COPY web/package.json web/package-lock.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci
 COPY web/ ./
 RUN npm run build
 
