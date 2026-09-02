@@ -5,9 +5,10 @@
 Systematize the tune-deploy-rerun-read loop into: edit code or court in the
 working tree, run one command against labeled media, read a scorecard. The
 engine runs locally as a library — no deployed impostarr, no worker pool,
-no API server, no queue. The only external dependency is a live Sonarr
-(read-only GETs) because the engine's metadata source today is Sonarr's
-roster.
+no API server, no queue. The only external *metadata* dependency is a
+live Sonarr (read-only GETs), because the engine's metadata source today
+is Sonarr's roster; the engine's own service dependencies (LLM providers,
+OpenSubtitles) apply exactly as in production.
 
 Built knowing where we're going: the numbering atlas
 (`docs/ROADMAP.md`) will arrive as a `SeriesContext`-exposed service, and
@@ -149,8 +150,10 @@ scores.
   LLM key presence itself, and refuses to run with the missing
   prerequisite named — `--allow-degraded` overrides, and the scorecard
   and run log then record the degradation.
-- File not in Sonarr, unresolvable expectation, unloadable court: per-file
-  error recorded in the scorecard; batch continues.
+- Unloadable court (config or `--court`): startup failure — the court is
+  global, so no scorecard exists without one.
+- File not in Sonarr, unresolvable expectation: per-file error recorded in
+  the scorecard; batch continues.
 - The engine's own failure modes (expert error/abstain, extraction
   failure) are results, not harness errors — they appear in the scorecard
   as the engine reported them.
