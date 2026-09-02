@@ -14,12 +14,18 @@ two, matching the spec's "the job status as the outcome column" wording
 for the no-verdict case), `passed`, `s_claimed`/`s_alt` (copied verbatim
 from the verdict row, never recomputed), `experts` (one `ExpertScore` per
 `kind="expert"` node anywhere in the ruling tree), `abstain_count`/
-`error_count`/`derived_count`, and `duration_s`/`tokens_in`/`tokens_out`/
+`error_count`/`derived_count`, `duration_s`/`tokens_in`/`tokens_out`/
 `cost` (summed across every node's `stats` in the tree, `None` treated as
 zero) so `aggregate()` can total them by summing `FileScore`s alone,
-without re-walking any ruling tree itself. `BatchScore` carries `total`/
-`passed`, a `confusion` matrix, `expert_accuracy` (per-`node_path` top-1
-counts), and the same duration/token/cost totals summed across files.
+without re-walking any ruling tree itself, and `error` (`None` for every
+row `score_file` itself produces -- it always has a verdict or a terminal
+job status to report; set only by the CLI's per-file exception handler,
+which has no verdict at all to build a `FileScore` from, carrying the
+exception's full `str()` so the reason survives in the printed scorecard
+and the run log, not just the terser `outcome` column naming the
+exception type). `BatchScore` carries `total`/`passed`, a `confusion`
+matrix, `expert_accuracy` (per-`node_path` top-1 counts), and the same
+duration/token/cost totals summed across files.
 
 **PASS/FAIL rule.** PASS is defined only for a `matched` outcome: id-set
 equality between the file's *claim* (what Sonarr already says the file
@@ -165,6 +171,7 @@ class FileScore:
     tokens_out: int
     cost: float
     path: str | None = None
+    error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -369,6 +376,7 @@ def _file_score_json(score: FileScore) -> dict[str, Any]:
         "path": score.path,
         "outcome": score.outcome,
         "passed": score.passed,
+        "error": score.error,
         "s_claimed": score.s_claimed,
         "s_alt": score.s_alt,
         "abstain_count": score.abstain_count,
@@ -495,6 +503,8 @@ def render(
             f"{score.outcome:<12} {_fmt_score(score.s_claimed):>10} {_fmt_score(score.s_alt):>10}"
         )
         if verbose:
+            if score.error:
+                lines.append(f"    error: {score.error}")
             lines.append(
                 f"    abstain={score.abstain_count} error={score.error_count} "
                 f"derived={score.derived_count}"

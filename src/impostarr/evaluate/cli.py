@@ -52,32 +52,66 @@ LLM-backed expert would need its own entry here.
 **Orchestration.** `--court`'s path is threaded straight into
 `bootstrap.build_engine(settings, install_extensions=False, court_path=...)`
 -- never by mutating `Settings` -- so the override lives exactly where
-Task 6 put it. `install_extensions=False`: the evaluator scores the
-working tree, not an operator's installed extension venv (and
-`load_eval_settings` already refused a non-empty `extensions.sources`
-regardless). One `SonarrClient` is built from the single configured
-instance (`dry_run` per `settings.dry_run`, forced true above) and wrapped
-in one `claims.ClaimCache` shared across the whole run, exactly as
-`claims.py`'s module docstring describes; `EngineParts.make_deps` builds
-the one `PipelineDeps` every file in the run shares. Files run
-sequentially (`pool_size` semantics don't apply -- see the spec's
-"Mechanics" section): `claims.resolve_file` -> `cache.episodes` (reused
-for `answers.resolve_expectation`, per its own docstring on why
+Task 6 put it. `build_engine`'s `RuntimeError` (an unloadable court/config)
+is caught and re-raised as `SystemExit(f"evaluate: {exc}")` -- every other
+CLI failure is already a clean one-line message, and a `--court` typo
+shouldn't be the one path that dumps a raw traceback instead.
+`install_extensions=False`: the evaluator scores the working tree, not an
+operator's installed extension venv (and `load_eval_settings` already
+refused a non-empty `extensions.sources` regardless). One `SonarrClient`
+is built from the single configured instance (`dry_run` per
+`settings.dry_run`, forced true above) and wrapped in one
+`claims.ClaimCache` shared across the whole run, exactly as `claims.py`'s
+module docstring describes; `EngineParts.make_deps` builds the one
+`PipelineDeps` every file in the run shares. Files run sequentially
+(`pool_size` semantics don't apply -- see the spec's "Mechanics" section):
+`claims.resolve_file` -> `cache.episodes` (reused for
+`answers.resolve_expectation`, per its own docstring on why
 `normalize.py`'s roster-shaped dicts are needed) -> `runner.run_file` ->
-`scorecard.score_file`. A per-file `ClaimError`/`OSError`/`ValueError`
-(unresolvable claim, unreadable file, unresolvable expectation) is caught,
-printed, and recorded as a `FileScore` stub (`job_id=-1`, `outcome` named
-after the exception type, `passed=False`) rather than aborting the batch
--- see the spec's "Error handling" section. That per-file tolerance is
-specifically for resolving an already-well-formed expectation against the
-actual Sonarr roster (`answers.resolve_expectation`) -- a malformed
-expectation *tuple* (`--expect`'s syntax, or a bad row in the answers
-YAML) fails `answers.parse_expectation`/`answers.load_answers` before the
-per-file loop even starts, and is a `SystemExit` like any other unusable
-input, not a per-file skip. An unloadable court/config is a startup
-failure by the same logic: `build_engine`'s `RuntimeError` and
-`load_eval_settings`'s `SystemExit` are both allowed to propagate
-uncaught, since there is no scorecard to build without a loaded engine.
+`scorecard.score_file`.
+
+**Per-file error handling.** Two separate `try`/`except`s, not one,
+around each file -- deliberately, so a genuine engine bug can't hide
+behind the same handling as an ordinary per-file skip. The resolution
+step (`claims.resolve_file`/`cache.episodes`/`answers.resolve_expectation`)
+catches `claims.ClaimError` (unresolvable claim), `ValueError`
+(unresolvable expectation against the real roster -- see below for the
+distinction from a malformed expectation *tuple*), and `httpx.HTTPError`
+(a Sonarr request failing mid-batch). `runner.run_file` gets its own
+handler catching only `httpx.HTTPError` and `OSError` (the latter for
+`hash_file()` on an unreadable local path -- `run_file`'s own docstring
+notes it doesn't catch that itself) -- a bare `ValueError` is NOT caught
+there, because `process_job`'s internal pydantic validation failures are
+also `ValueError`s, and folding those into the same bucket as claim/
+expectation resolution failures would misattribute a real engine defect
+as an ordinary, silently-skipped file. Either handler prints
+`evaluate: ERROR <path>: <exc>` to stderr and records a `FileScore` stub
+(`job_id=-1`, `outcome` named after the exception type, `error` carrying
+`str(exc)` in full, `passed=False`) rather than aborting the batch -- see
+the spec's "Error handling" section and `scorecard.py`'s field-set
+docstring for why the row still carries the full message, not just the
+exception's type name. That per-file tolerance is specifically for
+resolving an already-well-formed expectation against the actual Sonarr
+roster -- a malformed expectation *tuple* (`--expect`'s syntax, or a bad
+row in the answers YAML) fails `answers.parse_expectation`/
+`answers.load_answers` before the per-file loop even starts, and is a
+`SystemExit` like any other unusable input, not a per-file skip.
+
+**Resource cleanup and partial-scorecard survival.** Two nested
+`try`/`finally`s, not one. The outer one starts right after
+`build_engine` succeeds -- before `preflight`'s possible `SystemExit` --
+and its `finally` always closes `parts.refsubs_http_client` (and
+`client`, once constructed; `client` starts `None` so the `finally` can
+tell whether there's anything to close) regardless of which exit path was
+taken, so a failed preflight or a bad answers file can never leak the
+refsubs HTTP connection pool. The inner one wraps just the per-file loop:
+its `finally` prints the scorecard and (for a batch run) appends the run
+log unconditionally, so if something DOES escape the two per-file
+handlers above (a real bug, not one of the anticipated per-file cases),
+whatever got scored before that point still reaches stdout and
+`runs.jsonl` instead of being silently discarded when the exception
+unwinds the loop -- only then does the original exception keep
+propagating past the `finally`.
 
 **Run log.** Per the spec ("every *batch* run appends..."), only
 `--answers` runs write to `<state_dir>/runs.jsonl` via
@@ -98,6 +132,8 @@ import subprocess
 import sys
 from importlib.metadata import entry_points
 from pathlib import Path
+
+import httpx
 
 from .. import bootstrap
 from ..config import Settings, load_settings
@@ -254,9 +290,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _git_describe() -> str:
+    # cwd anchored to this file's own directory, not the process's --
+    # `git describe` still walks up to find the repo root from there, but
+    # this way the result doesn't depend on where the CLI happened to be
+    # invoked from.
     try:
         result = subprocess.run(
             ["git", "describe", "--always", "--dirty"],
+            cwd=Path(__file__).resolve().parent,
             capture_output=True,
             text=True,
             timeout=5,
@@ -285,6 +326,7 @@ def _error_score(path: Path, exc: Exception) -> scorecard.FileScore:
         tokens_in=0,
         tokens_out=0,
         cost=0.0,
+        error=str(exc),
     )
 
 
@@ -297,67 +339,102 @@ async def main(argv: list[str] | None = None) -> int:
         print(scorecard.render_compare(log_path, args.compare))
         return 0
 
-    parts = bootstrap.build_engine(settings, install_extensions=False, court_path=args.court)
-    degradations = preflight(settings, parts.court_doc)
-    if degradations and not args.allow_degraded:
-        raise SystemExit(
-            "evaluate: preflight failed, missing: "
-            + ", ".join(degradations)
-            + " -- pass --allow-degraded to run anyway"
-        )
-
-    if args.answers is not None:
-        try:
-            entries = answers.load_answers(args.answers)
-        except ValueError as exc:
-            raise SystemExit(f"evaluate: {exc}") from exc
-    else:
-        try:
-            expectation = answers.parse_expectation(args.expect)
-        except ValueError as exc:
-            raise SystemExit(f"evaluate: {exc}") from exc
-        entries = [answers.AnswerEntry(path=args.file, expect=expectation)]
-
-    instance_cfg = settings.sonarr[0]
-    client = SonarrClient(instance_cfg.url, instance_cfg.api_key, dry_run=settings.dry_run)
-    cache = claims.ClaimCache(client)
-    deps = parts.make_deps(instance_cfg, worker_id="evaluate", sonarr_client=client)
-
-    scores: list[scorecard.FileScore] = []
     try:
-        for entry in entries:
+        parts = bootstrap.build_engine(settings, install_extensions=False, court_path=args.court)
+    except RuntimeError as exc:
+        # Every other CLI failure is a clean SystemExit message -- an
+        # unloadable court (a --court typo, a bad settings.court) gets the
+        # same treatment instead of a raw traceback.
+        raise SystemExit(f"evaluate: {exc}") from exc
+
+    # From here on, parts.refsubs_http_client (and, once constructed,
+    # client) must be torn down on every exit path -- including the
+    # preflight-failure SystemExit below, before either resource is even
+    # used for a single file. Hence the try/finally starts here, not at
+    # the first per-file operation.
+    client: SonarrClient | None = None
+    try:
+        degradations = preflight(settings, parts.court_doc)
+        if degradations and not args.allow_degraded:
+            raise SystemExit(
+                "evaluate: preflight failed, missing: "
+                + ", ".join(degradations)
+                + " -- pass --allow-degraded to run anyway"
+            )
+
+        if args.answers is not None:
             try:
-                resolved = await claims.resolve_file(cache, instance_cfg, entry.path)
-                episodes = await cache.episodes(resolved.series_id)
-                expected_ids = answers.resolve_expectation(
-                    entry.expect, [ep.model_dump() for ep in episodes]
+                entries = answers.load_answers(args.answers)
+            except ValueError as exc:
+                raise SystemExit(f"evaluate: {exc}") from exc
+        else:
+            try:
+                expectation = answers.parse_expectation(args.expect)
+            except ValueError as exc:
+                raise SystemExit(f"evaluate: {exc}") from exc
+            entries = [answers.AnswerEntry(path=args.file, expect=expectation)]
+
+        instance_cfg = settings.sonarr[0]
+        client = SonarrClient(instance_cfg.url, instance_cfg.api_key, dry_run=settings.dry_run)
+        cache = claims.ClaimCache(client)
+        deps = parts.make_deps(instance_cfg, worker_id="evaluate", sonarr_client=client)
+
+        court_ref = str(args.court) if args.court is not None else settings.court
+        git_describe = _git_describe()
+        scores: list[scorecard.FileScore] = []
+        # A second try/finally, scoped to just the per-file loop: whatever
+        # scores got computed before an uncaught exception (a real bug,
+        # not one of the per-file cases below) must still reach the
+        # printed scorecard and the run log rather than being silently
+        # discarded when that exception unwinds the loop.
+        try:
+            for entry in entries:
+                try:
+                    resolved = await claims.resolve_file(cache, instance_cfg, entry.path)
+                    episodes = await cache.episodes(resolved.series_id)
+                    expected_ids = answers.resolve_expectation(
+                        entry.expect, [ep.model_dump() for ep in episodes]
+                    )
+                except (claims.ClaimError, ValueError, httpx.HTTPError) as exc:
+                    print(f"evaluate: ERROR {entry.path}: {exc}", file=sys.stderr)
+                    scores.append(_error_score(entry.path, exc))
+                    continue
+
+                try:
+                    outcome = await runner.run_file(deps, resolved, entry.path)
+                except (httpx.HTTPError, OSError) as exc:
+                    # OSError: e.g. hash_file() on an unreadable local
+                    # path (run_file's own docstring -- it doesn't catch
+                    # this itself). A bare ValueError is deliberately NOT
+                    # caught here: process_job's internal pydantic
+                    # validation failures are also ValueErrors, and
+                    # lumping those in with claim/expectation resolution
+                    # failures would misattribute a real engine bug as an
+                    # ordinary per-file skip.
+                    print(f"evaluate: ERROR {entry.path}: {exc}", file=sys.stderr)
+                    scores.append(_error_score(entry.path, exc))
+                    continue
+
+                scores.append(scorecard.score_file(outcome, expected_ids, path=str(entry.path)))
+        finally:
+            print(
+                scorecard.render(
+                    args.label, git_describe, court_ref, scores, degradations,
+                    verbose=args.verbose,
                 )
-                outcome = await runner.run_file(deps, resolved, entry.path)
-            except (claims.ClaimError, OSError, ValueError) as exc:
-                print(f"evaluate: ERROR {entry.path}: {exc}", file=sys.stderr)
-                scores.append(_error_score(entry.path, exc))
-                continue
-            scores.append(scorecard.score_file(outcome, expected_ids, path=str(entry.path)))
+            )
+            if args.answers is not None:
+                scorecard.append_run_log(
+                    settings.state_dir / "runs.jsonl",
+                    args.label,
+                    git_describe,
+                    court_ref,
+                    scores,
+                    degradations,
+                )
     finally:
-        await client.close()
+        if client is not None:
+            await client.close()
         await parts.refsubs_http_client.aclose()
-
-    court_ref = str(args.court) if args.court is not None else settings.court
-    git_describe = _git_describe()
-    print(
-        scorecard.render(
-            args.label, git_describe, court_ref, scores, degradations, verbose=args.verbose
-        )
-    )
-
-    if args.answers is not None:
-        scorecard.append_run_log(
-            settings.state_dir / "runs.jsonl",
-            args.label,
-            git_describe,
-            court_ref,
-            scores,
-            degradations,
-        )
 
     return 0
