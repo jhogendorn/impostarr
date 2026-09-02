@@ -10,16 +10,20 @@ bare `Settings`, since `create_app` no longer does that assembly inline.
 
 from __future__ import annotations
 
+import dataclasses
+
 import httpx
 import pytest
 from sqlalchemy import Engine
 from sqlalchemy.orm import sessionmaker
 
 from impostarr.bootstrap import EngineParts, build_engine
-from impostarr.config import Settings
+from impostarr.config import Settings, SonarrInstance
 from impostarr.dag.document import CourtDocument
 from impostarr.dag.loader import Registry
+from impostarr.pipeline import PipelineDeps
 from impostarr.refsubs import RefSubService
+from impostarr.sonarr import SonarrClient
 
 
 def test_build_engine_loads_default_court_and_registry(tmp_path):
@@ -33,7 +37,10 @@ def test_build_engine_loads_default_court_and_registry(tmp_path):
     assert isinstance(parts.registry, Registry)
     assert isinstance(parts.court_doc, CourtDocument)
     assert parts.court_doc.name == "default"
-    assert set(parts.registry.experts) == {"whisper-subs", "subs-llm", "transcript-llm"}
+    # Superset, not equality: this asserts the in-repo experts are present
+    # and loaded, not that they're the *only* experts a given environment
+    # could have (an installed extension could legitimately add more).
+    assert set(parts.registry.experts) >= {"whisper-subs", "subs-llm", "transcript-llm"}
 
 
 def test_build_engine_defaults_refsubs_cache_dir_under_state_dir(tmp_path):
@@ -54,11 +61,37 @@ def test_build_engine_court_path_not_yet_implemented(tmp_path):
         build_engine(settings, install_extensions=False, court_path=tmp_path / "court.yml")
 
 
-def test_make_deps_builds_pipeline_deps_from_engine_parts(tmp_path):
-    from impostarr.config import SonarrInstance
-    from impostarr.pipeline import PipelineDeps
-    from impostarr.sonarr import SonarrClient
+def test_build_engine_install_extensions_false_skips_overlay_install(tmp_path, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "impostarr.bootstrap.ensure_external_plugins", lambda *a, **k: calls.append("ensure")
+    )
+    monkeypatch.setattr(
+        "impostarr.bootstrap.activate_plugin_overlay", lambda *a, **k: calls.append("activate")
+    )
+    settings = Settings(state_dir=tmp_path)
 
+    build_engine(settings, install_extensions=False)
+
+    assert calls == []
+
+
+def test_build_engine_install_extensions_true_installs_and_activates_overlay(tmp_path, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "impostarr.bootstrap.ensure_external_plugins", lambda *a, **k: calls.append("ensure")
+    )
+    monkeypatch.setattr(
+        "impostarr.bootstrap.activate_plugin_overlay", lambda *a, **k: calls.append("activate")
+    )
+    settings = Settings(state_dir=tmp_path)
+
+    build_engine(settings, install_extensions=True)
+
+    assert calls == ["ensure", "activate"]
+
+
+def test_make_deps_builds_pipeline_deps_from_engine_parts(tmp_path):
     settings = Settings(state_dir=tmp_path)
     parts = build_engine(settings, install_extensions=False)
     instance_cfg = SonarrInstance(
@@ -68,14 +101,32 @@ def test_make_deps_builds_pipeline_deps_from_engine_parts(tmp_path):
 
     deps = parts.make_deps(instance_cfg, worker_id="pool-main", sonarr_client=client)
 
-    assert isinstance(deps, PipelineDeps)
-    assert deps.session_factory is parts.session_factory
-    assert deps.sonarr_client is client
-    assert deps.settings is settings
-    assert deps.instance_cfg is instance_cfg
+    # Coverage assertion over PipelineDeps's actual field set, rather than
+    # a hand-mirrored list of asserts: every field is accounted for as
+    # either threaded through from EngineParts/make_deps's own arguments,
+    # or one of PipelineDeps's own intentional defaults (never passed by
+    # make_deps at all). A new PipelineDeps field missing from both buckets
+    # trips this instead of only surfacing as a runtime AttributeError.
+    threaded = {
+        "session_factory": parts.session_factory,
+        "sonarr_client": client,
+        "settings": settings,
+        "instance_cfg": instance_cfg,
+        "court_doc": parts.court_doc,
+        "registry": parts.registry,
+        "transcriber": parts.transcriber,
+        "refsubs": parts.refsub_service,
+        "worker_id": "pool-main",
+        "event_bus": None,
+    }
+    intentional_defaults = {"series_cache", "series_cache_lock"}
+    field_names = {f.name for f in dataclasses.fields(PipelineDeps)}
+    assert field_names == threaded.keys() | intentional_defaults
+
+    for name, expected in threaded.items():
+        assert getattr(deps, name) is expected, name
+
     assert deps.court_doc is parts.court_doc
     assert deps.registry is parts.registry
     assert deps.transcriber is parts.transcriber
     assert deps.refsubs is parts.refsub_service
-    assert deps.worker_id == "pool-main"
-    assert deps.event_bus is None

@@ -25,13 +25,22 @@ original message, rather than starting a process that would fail every job.
 Task 6, for CLI `--court somefile.yml` overrides); passing it today raises
 `NotImplementedError`.
 
-**Extensions overlay.** `install_extensions` gates
-`ensure_external_plugins`/`activate_plugin_overlay` (pip-installs
-`settings.extensions.sources` into a venv overlay under `state_dir` and
-activates it on `sys.path` before `load_plugins`/`load_judges` run) --
-`main.create_app` always wants this; a short-lived one-off process that
-only needs in-repo plugins can skip the venv-install round trip by passing
-`install_extensions=False`.
+**Extensions overlay.** `install_extensions` gates both
+`ensure_external_plugins` (pip-installs `settings.extensions.sources` into
+a venv overlay under `state_dir`) and `activate_plugin_overlay` (puts that
+overlay's site-packages on `sys.path`) before `load_plugins`/`load_judges`
+run -- `main.create_app` always wants this; a short-lived one-off process
+that only needs in-repo plugins can skip the venv-install round trip by
+passing `install_extensions=False`. Passing `False` skips
+`activate_plugin_overlay` too, even if a previous process already
+installed the overlay on disk: it stays off `sys.path`, so external
+experts/judges/courts are invisible to `load_plugins`/`load_judges` for
+this call. That is deliberate for the evaluate CLI, which calls
+`build_engine(..., install_extensions=False)` and separately refuses to
+even start when `settings.extensions.sources` is non-empty (see the
+evaluate harness plan) -- an evaluation run is meant to score the in-repo
+court's actual, reviewable behavior, not whatever an operator's external
+extensions happen to contribute.
 
 Known PoC gap (carried over from `main.py`): plugins themselves are
 constructed by `plugins.loader.load_plugins` without any per-plugin
@@ -76,7 +85,11 @@ class EngineParts:
 
     `settings` is carried alongside the rest so `make_deps` can build a
     complete `PipelineDeps` (which itself needs `settings`) without callers
-    threading it through separately.
+    threading it through separately. `engine` has no consumer in this task
+    (`session_factory` is what `make_deps`/`PipelineDeps` actually use) --
+    it's carried for the caller's own teardown (`engine.dispose()`) and for
+    the evaluate harness's later tasks, which read/write its scratch DB
+    directly rather than only through ORM sessions.
     """
 
     engine: Engine
@@ -122,6 +135,28 @@ def build_engine(
     install_extensions: bool,
     court_path: Path | None = None,
 ) -> EngineParts:
+    """Build the shared engine parts for one process from `settings`.
+
+    Side effects: `init_db(settings)` runs Alembic migrations up to head
+    (idempotent -- a no-op once the DB is already there, but it always
+    touches the DB file/connection to check). When `install_extensions` is
+    true, `activate_plugin_overlay` appends the overlay's site-packages dir
+    to the process-global `sys.path` -- guarded against re-appending the
+    exact same path twice, but never removed, so calling `build_engine`
+    more than once in the same process (e.g. tests, or a future
+    multi-engine host) with different `state_dir`/venv values accumulates
+    entries on `sys.path` with no corresponding teardown.
+
+    Ownership/teardown: `build_engine` opens `engine` and
+    `refsubs_http_client` but does not close either -- the caller owns
+    them for the lifetime of whatever it's building and must tear them
+    down itself. `main.create_app` is the reference consumer: its
+    `lifespan` closes `runtime.client` (the per-instance `SonarrClient`s,
+    built by the caller, not here -- see `EngineParts.make_deps`) and
+    calls `await refsubs_http_client.aclose()` on shutdown, but does not
+    call `engine.dispose()` today (see `EngineParts.engine`'s docstring
+    for why the handle is still carried).
+    """
     if court_path is not None:
         raise NotImplementedError(
             "court_path (path-based court loading) is not implemented yet"
