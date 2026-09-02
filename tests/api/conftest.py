@@ -14,5 +14,5 @@ def _skip_external_plugin_install(monkeypatch):
     `impostarr.bootstrap.ensure_external_plugins` specifically because
     that's where the call lives now, after the composition-root
     extraction — patching the old `impostarr.main.ensure_external_plugins`
-    location would silently no-op nothing and raise `AttributeError`."""
+    location would raise `AttributeError`."""
     monkeypatch.setattr("impostarr.bootstrap.ensure_external_plugins", lambda *a, **k: None)

@@ -87,9 +87,7 @@ class EngineParts:
     complete `PipelineDeps` (which itself needs `settings`) without callers
     threading it through separately. `engine` has no consumer in this task
     (`session_factory` is what `make_deps`/`PipelineDeps` actually use) --
-    it's carried for the caller's own teardown (`engine.dispose()`) and for
-    the evaluate harness's later tasks, which read/write its scratch DB
-    directly rather than only through ORM sessions.
+    it's carried for the caller's own teardown (`engine.dispose()`).
     """
 
     engine: Engine

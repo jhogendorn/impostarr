@@ -125,8 +125,3 @@ def test_make_deps_builds_pipeline_deps_from_engine_parts(tmp_path):
 
     for name, expected in threaded.items():
         assert getattr(deps, name) is expected, name
-
-    assert deps.court_doc is parts.court_doc
-    assert deps.registry is parts.registry
-    assert deps.transcriber is parts.transcriber
-    assert deps.refsubs is parts.refsub_service
