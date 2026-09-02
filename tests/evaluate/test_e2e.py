@@ -8,11 +8,16 @@ integration test: every other `tests/evaluate/*` module tests one layer in
 isolation (`answers`/`claims`/`runner`/`scorecard`/`cli` orchestration with
 `runner.run_file`/`bootstrap.build_engine` stubbed out); this one runs
 `process_job` for real, through the whole asset-extraction -> court ->
-routing -> verdict -> scorecard -> run-log pipeline.
+routing -> verdict -> scorecard -> run-log pipeline -- including the
+frame-sampling/dupe-detection stage, which a too-short fixture clip can
+silently skip rather than fail loudly (see `_make_fixture_video`'s
+docstring), so the test also pins a `frames`-type `Asset` row existing
+after run 1 rather than trusting the PASS outcome alone to prove that
+stage ran.
 
 Gated like `tests/assets/`'s ffmpeg-dependent tests (see
 `tests/assets/conftest.py`/`test_extract.py`): skipped at import time when
-ffmpeg/ffprobe aren't on PATH. Media is a tiny (2s) lavfi-generated clip,
+ffmpeg/ffprobe aren't on PATH. Media is a tiny (4s) lavfi-generated clip,
 built locally rather than reusing `tests/assets/conftest.py`'s
 session-scoped `test_video` fixture -- that fixture lives under
 `tests/assets/` and pytest only makes a directory's `conftest.py` fixtures
@@ -44,9 +49,12 @@ import httpx
 import pytest
 import respx
 import yaml
+from sqlalchemy import select
 
 from impostarr import bootstrap
+from impostarr.db import init_db, make_session_factory
 from impostarr.evaluate import cli
+from impostarr.models import Asset
 from impostarr.plugins.base import (
     AssetBundle,
     Candidate,
@@ -102,12 +110,24 @@ class FakeEvalExpert(IdentifierPlugin):
         )
 
 
-def _make_fixture_video(path: Path, duration_s: int = 2) -> None:
+def _make_fixture_video(path: Path, duration_s: int = 4) -> None:
     """A tiny lavfi-generated mkv (video + audio, no subtitle stream --
     `pipeline._stage_subs` handles a zero-subtitle-stream file cleanly, so
     there is nothing to gain here from `tests/assets/conftest.py`'s SRT
-    stream). Kept short: CLAUDE.md flags this as a slow-ish test, and the
-    asset-extraction stages under test don't care about content length."""
+    stream).
+
+    `duration_s=4` is a measured floor, not a stylistic round number: a
+    2s@10fps clip made `extract.sample_frames` request `FRAME_SAMPLE_N=16`
+    evenly-spaced timestamps that ran past the last frame ffmpeg actually
+    produced, raising `ExtractError`. `pipeline._stage_frames` swallows
+    that into `(None, None)` rather than failing the job -- so the job
+    still reaches `matched` with no visible error, while frame hashing,
+    `_check_duplicates`, and the phash-corpus write are all silently
+    skipped. 4s fixes it (a `frames`-type `Asset` row and `frame_hashes`
+    row both persist, and `_check_duplicates` actually runs -- see this
+    test's post-run-1 assertion) with no measurable ffmpeg-generation-time
+    cost over 2s.
+    """
     proc = subprocess.run(
         [
             "ffmpeg", "-y",
@@ -204,6 +224,7 @@ async def test_evaluate_e2e_single_file_pass_then_second_run_cached(
     lines = log_path.read_text().splitlines()
     assert len(lines) == 1
     entry = json.loads(lines[0])
+    assert entry["degradations"] == []  # NullTranscriber actually resolved -- no waived prereqs
     assert entry["batch"] == {
         "total": 1, "passed": 1,
         "confusion": {"PASS": {"matched": 1}, "FAIL": {}},
@@ -219,6 +240,16 @@ async def test_evaluate_e2e_single_file_pass_then_second_run_cached(
     assert expert_entry["correct"] is True
     assert expert_entry["cached"] is False
 
+    # Pin that the frame-sampling stage actually ran (not silently skipped
+    # per _make_fixture_video's docstring): a frames-type Asset row must
+    # exist in the scratch DB after run 1, independent of whatever the
+    # verdict/scorecard say.
+    settings = cli.load_eval_settings(config_path)
+    engine = init_db(settings)
+    with make_session_factory(engine)() as session:
+        frame_rows = session.execute(select(Asset).where(Asset.type == "frames")).scalars().all()
+    assert frame_rows, "expected at least one 'frames' Asset row after run 1"
+
     # Second run over the same file/config: the executor's plugin-result
     # cache (keyed by job_id + input_fingerprint, itself derived from the
     # unchanged asset fingerprints) is hit, so the expert node reports
@@ -226,11 +257,34 @@ async def test_evaluate_e2e_single_file_pass_then_second_run_cached(
     exit_code_2 = await cli.main(argv)
 
     assert exit_code_2 == 0
+    out_2 = capsys.readouterr().out
+    assert "PASS" in out_2
+
     lines_2 = log_path.read_text().splitlines()
     assert len(lines_2) == 2
     entry_2 = json.loads(lines_2[1])
+    assert entry_2["degradations"] == []
     [file_entry_2] = entry_2["files"]
     assert file_entry_2["outcome"] == "matched"
     assert file_entry_2["passed"] is True
     [expert_entry_2] = file_entry_2["experts"]
     assert expert_entry_2["cached"] is True
+
+    # Third run: the single-file form (`FILE --expect ...`) against the
+    # same real engine -- proves that path works end to end too, and that
+    # (per cli.py's docstring) it never appends to runs.jsonl, unlike the
+    # --answers form above.
+    argv_single = [
+        str(media_path), "--expect", "tvdb:S01E01",
+        "--config", str(config_path),
+        "--court", str(court_path),
+        "--allow-degraded",
+    ]
+    exit_code_3 = await cli.main(argv_single)
+
+    assert exit_code_3 == 0
+    out_3 = capsys.readouterr().out
+    assert "PASS" in out_3
+
+    lines_3 = log_path.read_text().splitlines()
+    assert len(lines_3) == 2  # single-file form leaves the run log untouched
