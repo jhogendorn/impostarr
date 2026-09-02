@@ -87,8 +87,8 @@ docstrings rather than duplicating them.
   schema; `AnswerEntry` = `path: Path` + `expect: Expectation`.
 
 - [ ] **Step 1:** Write tests: valid tvdb single + range; tmdb, scene
-  and absolute accepted (all `SonarrResolvableSource` members — see
-  spec);
+  and absolute accepted (all members of `impostarr.numbering`'s
+  `ResolvableSource` — today's name; the atlas spec renames it later);
   rejects bare/declared/unknown; resolution against a fixture roster
   (reuse the episode-dict shape from `tests/test_normalize.py`);
   answers YAML round-trip. Run: fails.
@@ -251,24 +251,29 @@ Pure functions over `RunOutcome`s + expectations:
 
 `cli.py`:
 
-- `load_eval_settings(config_path, court_override) -> Settings`: loads
+- `load_eval_settings(config_path) -> Settings`: loads
   via `config.load_settings` machinery from the given path; then forces
   `dry_run=True`, `approval_required=True`; refuses (SystemExit with
   named reason): `db.dsn` set, `extensions.sources` non-empty, zero or
   >1 `sonarr` instances; defaults `assets_dir` to
   `<state_dir>/assets` when the config leaves it at the packaged
   default.
-- `preflight(settings) -> list[str]`: missing-prerequisite names —
-  ffmpeg/ffprobe on PATH, configured transcriber importable
+- `preflight(settings, court_doc) -> list[str]`: missing-prerequisite
+  names — ffmpeg/ffprobe on PATH, configured transcriber importable
   (`plugins/transcribers.py` factory resolution without constructing a
-  model), LLM provider keys present for the experts the court wires.
+  model), LLM provider keys present for the experts `court_doc` wires.
   Non-empty + no `--allow-degraded` → SystemExit naming them; with the
   flag → recorded into the run log/scorecard as degradations.
 - argparse per the spec's CLI section (single-file `FILE --expect`,
   batch `--answers`, `--compare [N]`, `--config` required for all three
   forms, `--court`, `--label`, `--verbose`, `--allow-degraded`).
-  Orchestration: build engine via `bootstrap.build_engine(...,
-  install_extensions=False)`, one `PipelineDeps` with
+  Orchestration: `--court`'s path is held by the CLI and passed as
+  `bootstrap.build_engine(settings, install_extensions=False,
+  court_path=court_path)` — the override happens inside the builder
+  (Task 1/6), never by mutating `Settings`. `preflight` runs after the
+  engine builds, as `preflight(settings, court_doc)`, so the key check
+  covers the experts the *resolved* court actually wires (config court
+  or `--court`, whichever won). One `PipelineDeps` with
   `worker_id="evaluate"` and no event bus, sequential over files,
   per-file errors recorded and batch continues (spec's error-handling
   section), scorecard printed, batch runs appended to the log.
