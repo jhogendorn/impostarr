@@ -376,6 +376,142 @@ Teardown: `(cd demo && docker compose down -v)`. Every run starts by
 wiping `demo/volumes/` and rebuilding from scratch, so re-running is always
 safe.
 
+## Evaluate harness
+
+`python -m impostarr.evaluate` runs the real engine — extraction, experts,
+judges, routing — against media already on disk, entirely locally: no
+deployed Impostarr, no worker pool, no API server, no queue. It's the
+tune-deploy-rerun-read loop, systematized: edit a court document or plugin
+code in the working tree, run one command against files you already know
+the right answer for, read a scorecard. The only external dependency
+beyond whatever the experts you're running need (LLM providers,
+OpenSubtitles) is a live Sonarr, read-only — the engine's metadata source
+is Sonarr's roster today, so resolving what a file is actually claimed as
+goes through Sonarr exactly as production discovery does.
+
+```sh
+# single file
+uv run python -m impostarr.evaluate /media/tv/Show/S05E18.mkv \
+    --expect tvdb:S05E18 --config eval.yml
+
+# batch
+uv run python -m impostarr.evaluate --answers s05.yml --config eval.yml
+
+# compare recent runs
+uv run python -m impostarr.evaluate --compare [N] --config eval.yml
+```
+
+`--config` is required for all three forms. All three also accept `--court
+path/to/court.yml` (score against a court document by path, without
+touching `src/impostarr_court_default/court.yml`), `--label "..."`
+(recorded with the run), `--verbose` (per-expert detail under each file's
+summary row), and `--allow-degraded` (see Preflight, below).
+
+### Eval config
+
+`--config` is an ordinary Impostarr YAML, loaded through the same
+`config.py` machinery production uses — but a few things about it are
+forced or refused on every evaluate run, since this is a measurement tool
+and not a second deployment:
+
+- `dry_run: true` and `approval_required: true` are forced regardless of
+  what the file says: dry-run keeps every Sonarr/media-library mutation
+  from happening, and approval-required keeps `scoring.route()` from ever
+  auto-remediating.
+- A config with `db.dsn` set is refused at startup — evaluation always
+  writes to the `state_dir` SQLite scratch DB, never a shared or
+  production database:
+  `evaluate: refusing to run with db.dsn set -- evaluation always uses the
+  state_dir SQLite scratch DB, never a shared/production database`.
+- A config with `extensions.sources` non-empty is refused at startup — v1
+  scores the working tree's own court and plugins only, never an
+  operator's installed extension venv:
+  `evaluate: refusing to run with extensions.sources set -- evaluate
+  scores the working tree's own court only (v1)`.
+- Anything but exactly one `sonarr` instance is refused at startup (an
+  instance selector isn't worth the surface until a second labeled
+  library exists): `evaluate: exactly one sonarr instance is required,
+  got N`.
+- `assets_dir` defaults to `<state_dir>/assets` whenever the config leaves
+  it at the packaged default (`/assets`, which doesn't exist outside the
+  container image); an explicit `assets_dir` is left alone.
+- **`path_mappings` must cover every media path you evaluate.** The
+  harness resolves a local file to what Sonarr claims it is by
+  translating the local path to its Sonarr-side path via the instance's
+  `path_mappings` (the same longest-prefix logic `discovery.py` uses, in
+  reverse) — there is no fallback for an uncovered path. `path_mappings`
+  defaults to an empty list, so this bites even when your local and
+  Sonarr paths are literally identical (e.g. running the harness directly
+  on the Sonarr host against `/tv`): you still need an explicit identity
+  mapping (`sonarr: /tv` / `local: /tv`), or every file fails with `path
+  mapping: no mapping covers local path ... (configured local roots: [])`.
+
+The scratch DB and `assets_dir` persist by design: a second run against
+the same file hits the engine's own fingerprint caches (asset extraction,
+plugin results), so only changed layers re-execute.
+
+### Answers file (batch)
+
+```yaml
+files:
+  - path: /media/tv/American Dad!/Season 05/....S05E18....mkv
+    expect: "tvdb:S05E18"
+  - path: ...
+    expect: "tvdb:S05E19"
+```
+
+One `files:` list of `{path, expect}` pairs. Paths are local filesystem
+paths, translated through `path_mappings` exactly as above; a path
+matching zero or multiple Sonarr episode files is a per-file error and
+the batch continues, not an abort. Sonarr connection details live in
+`--config` only — the answers file carries no endpoints or credentials,
+just truth.
+
+### Expectation tuples
+
+Both `--expect` and the answers file's `expect:` use the same syntax:
+`source:SxxEyy`, or `source:SxxEyy-Ezz` for a multi-episode range — e.g.
+`tvdb:S05E18` or `tvdb:S05E01-E02`. `source` is one of
+`impostarr.numbering.ResolvableSource`'s members today (`tvdb`, `tmdb`,
+`absolute`, `scene`), resolved against the Sonarr roster through the same
+`normalize.py` matchers a real expert candidate goes through.
+
+A bare `SxxEyy`, with no source, is rejected —
+`evaluate: 'S05E18' has no source: a bare SxxEyy is a claim, not a key
+(impostarr.numbering) -- use 'source:SxxEyy', e.g. 'tvdb:S05E18'` — because
+an episode numbering is a type, not just a number: season and episode
+never travel without the source that numbered them anywhere in this
+codebase, since different databases genuinely disagree show-by-show about
+what "S05E16" means for a given series (`impostarr.numbering`). `declared`
+(a self-reported number with no sound conversion) and any source the
+numbering atlas hasn't added yet (e.g. `tvmaze`) are rejected the same
+way, each with a message naming why.
+
+### Preflight
+
+The engine degrades gracefully by design — missing ffmpeg, no configured
+transcriber, an LLM expert with no configured key all just abstain or
+skip rather than crash, which is exactly what a resilient daemon wants and
+exactly what would corrupt a measurement: a degraded run scores a
+different engine than the one you're tuning. Before running any file, the
+harness checks ffmpeg/ffprobe on `PATH`, that the configured transcriber
+actually imports, and that every LLM-backed expert your court wires has a
+configured key — and refuses to run, naming what's missing:
+`evaluate: preflight failed, missing: ... -- pass --allow-degraded to run
+anyway`. With `--allow-degraded`, the run proceeds and the degradation is
+recorded in the scorecard and the run log, so a degraded run can never be
+mistaken for a clean one.
+
+### runs.jsonl and --compare
+
+Every batch (`--answers`) run appends one line of JSON — label, git
+describe, court reference, per-file results, aggregates, degradations —
+to `<state_dir>/runs.jsonl`. A single-file run prints its scorecard the
+same way but doesn't log, since a one-off spot check isn't the kind of run
+`--compare` is meant to trend against. `--compare [N]` (default 5) renders
+the last N logged runs side by side, reading `state_dir` from the same
+`--config` you'd use to run.
+
 ## Development
 
 - Tool versions via [mise](https://mise.jdx.dev/) (`mise.toml`: Python 3.12, Node 24).

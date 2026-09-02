@@ -23,6 +23,14 @@ Run the backend locally (Vite dev proxy expects port 8000):
 IMPOSTARR_CONFIG=/path/to/impostarr.yml uv run uvicorn --factory impostarr.main:app --port 8000
 ```
 
+Evaluate the engine against labeled media locally (README's "Evaluate
+harness" section):
+
+```sh
+uv run python -m impostarr.evaluate FILE --expect tvdb:SxxEyy --config eval.yml  # single file
+uv run python -m impostarr.evaluate --answers answers.yml --config eval.yml      # batch
+```
+
 Frontend (`web/`, React 19 + Vite + Tailwind 4 + vitest):
 
 ```sh
