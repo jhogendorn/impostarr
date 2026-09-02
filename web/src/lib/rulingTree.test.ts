@@ -13,7 +13,7 @@ import {
   sourceChip,
 } from './rulingTree'
 
-const EMPTY_STATS = { duration_s: null, tokens_in: null, tokens_out: null, cost: null, provider: null, model: null }
+const EMPTY_STATS = { duration_s: null, tokens_in: null, tokens_out: null, cost: null, provider: null, model: null, cached: null }
 
 function node(partial: Partial<NodeReportNode> & { node_path: string }): NodeReportNode {
   return {

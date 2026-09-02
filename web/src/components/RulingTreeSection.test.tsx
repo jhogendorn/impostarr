@@ -6,7 +6,7 @@ import { flattenReport } from '../lib/rulingTree'
 import RulingTreeSection from './RulingTreeSection'
 import { jobDetailFixture } from './testFixtures'
 
-const EMPTY_STATS = { duration_s: null, tokens_in: null, tokens_out: null, cost: null, provider: null, model: null }
+const EMPTY_STATS = { duration_s: null, tokens_in: null, tokens_out: null, cost: null, provider: null, model: null, cached: null }
 
 const okExpert: NodeReportNode = {
   node_path: 'root.ok-expert',
@@ -37,6 +37,7 @@ const okExpert: NodeReportNode = {
     cost: 0.0041,
     provider: 'openai',
     model: 'gpt-4o',
+    cached: null,
   },
 }
 

@@ -21,7 +21,7 @@ const okReportTree: NodeReportNode = {
   ],
   reason: null,
   children: [],
-  stats: { duration_s: null, tokens_in: null, tokens_out: null, cost: null, provider: null, model: null },
+  stats: { duration_s: null, tokens_in: null, tokens_out: null, cost: null, provider: null, model: null, cached: null },
 }
 
 const { getJobMock } = vi.hoisted(() => ({ getJobMock: vi.fn() }))
