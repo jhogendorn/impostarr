@@ -72,22 +72,23 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-# ---- Stage 2: python dependency build -------------------------------------
+# ---- Stage 2: python build ------------------------------------------------
 # uv comes from its own release image, not the uv:pythonX.Y-* bundle, so
 # this stage is built on the very same python image as the runtime (see
-# PYTHON_VERSION above). It lands at /usr/local/bin/uv, where the runtime's
-# wheel-install step bind-mounts it from.
+# PYTHON_VERSION above). uv never reaches the runtime.
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uvsrc
 FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS python-builder
 COPY --from=uvsrc /uv /usr/local/bin/uv
 
-# Install into a project-local venv rather than uv's default (which would
-# be relative to the source tree layout). This venv holds DEPENDENCIES ONLY
-# -- the project itself is installed in the runtime stage, from a wheel, so
-# that a source edit cannot invalidate the ~200 MB dependency layer.
-ENV UV_PROJECT_ENVIRONMENT=/app/.venv
+# Two trees come out of this stage, and the runtime copies each as its own
+# layer:
+#   /venv  DEPENDENCIES ONLY, ~200 MB, changes only when uv.lock does.
+#   /app   the project itself, ~1 MB, changes on every source edit.
+# Nothing after the dependency steps touches /venv, so a source edit leaves
+# the runtime's /venv layer byte-identical and re-pushes only /app.
+ENV UV_PROJECT_ENVIRONMENT=/venv
 
-WORKDIR /app
+WORKDIR /src
 
 # Dependency layer: only pyproject.toml/uv.lock invalidate this, so editing
 # src/ doesn't force re-resolving/re-downloading dependencies on rebuild.
@@ -112,7 +113,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 #
 # binutils lands in the builder stage only, which is discarded.
 RUN apt-get update && apt-get install -y --no-install-recommends binutils \
- && find /app/.venv \( -name '*.so' -o -name '*.so.*' \) \
+ && find /venv \( -name '*.so' -o -name '*.so.*' \) \
       -not -path '*/numpy.libs/*' -not -path '*/scipy.libs/*' \
       -exec strip --strip-unneeded {} + \
  && rm -rf /var/lib/apt/lists/*
@@ -131,8 +132,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends binutils \
 # so the failure mode is a loud ImportError, never silent phash-corpus
 # drift. If a future dependency does need one of these, delete it from the
 # list rather than working around the import error.
-RUN find /app/.venv -type d -name tests -prune -exec rm -rf {} + \
- && cd /app/.venv/lib/python3.*/site-packages/scipy \
+RUN find /venv -type d -name tests -prune -exec rm -rf {} + \
+ && cd /venv/lib/python3.*/site-packages/scipy \
  && rm -rf stats sparse optimize spatial io signal interpolate ndimage \
        integrate cluster odr constants datasets misc
 
@@ -141,7 +142,7 @@ RUN find /app/.venv -type d -name tests -prune -exec rm -rf {} + \
 # catches a mis-stripped shared object (those fail at load, not at call);
 # computing a phash catches an over-eager prune, and pins the exact value
 # the stored phash corpus is built from.
-RUN /app/.venv/bin/python -c "\
+RUN /venv/bin/python -c "\
 import numpy, scipy.fftpack, imagehash, pywhispercpp, uvloop, \
        psycopg, PIL, rapidfuzz, xxhash; \
 from PIL import Image; \
@@ -149,31 +150,54 @@ h = str(imagehash.phash(Image.fromarray(numpy.arange(64*64, dtype=numpy.uint8).r
 assert h == 'aa00000000000000', 'phash changed: ' + h; \
 print('strip + prune verified; phash', h)"
 
-# Project wheel, built OUTSIDE the venv deliberately. `uv sync
-# --no-editable` here would rewrite site-packages, and the runtime's
-# `COPY /app/.venv` is a single ~200 MB layer -- so every source-only edit
-# re-pushed 200 MB of unchanged dependencies. Building a wheel keeps that
-# layer byte-identical across source changes; the runtime stage installs
-# the wheel as its own ~1 MB layer.
+# The project is installed to /app/pkg with --target: a flat tree of the
+# packages plus their dist-info (so entry points resolve through
+# importlib.metadata) that is separate from /venv rather than a rewrite of
+# its site-packages. The .pth file is all the venv knows about it, and it
+# is written BEFORE src is copied so it lives in the stable dependency
+# layer. The import check runs from / so cwd cannot supply the package.
+#
+# /app/pkg, not /app: uvicorn puts its cwd (/app, the runtime WORKDIR) on
+# sys.path, and a dist-info reachable twice makes the court loader refuse
+# the "multiple distributions" ambiguity. One level down also puts main.py
+# at the repo's src/impostarr/main.py depth, so _resolve_web_dist() finds
+# /app/web/dist by its anchored path.
+RUN /venv/bin/python -c "\
+import pathlib, sysconfig; \
+pathlib.Path(sysconfig.get_path('purelib'), 'impostarr-app.pth').write_text('/app/pkg')"
+
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv build --wheel --out-dir /wheels
+    uv pip install --python /venv --no-deps --compile-bytecode --link-mode=copy \
+        --target /app/pkg . \
+ && cd / && /venv/bin/python -c "\
+import impostarr, importlib.metadata as m; \
+eps = m.entry_points(group='impostarr.experts'); \
+assert eps, 'no impostarr.experts entry points visible through the .pth'; \
+print('app layout verified;', len(eps), 'experts')"
+
+# The UI joins the same tree here rather than in the runtime, so /app
+# crosses to the runtime as ONE copy. _resolve_web_dist() in main.py
+# anchors at parents[2] of main.py, which for /app/pkg/impostarr/main.py is
+# /app -- the repo's own geometry, where src/impostarr/main.py sits two
+# below web/dist -- so this resolves without the cwd fallback.
+COPY --from=web /web/dist /app/web/dist
 
 # ---- Stage 3: runtime -------------------------------------------------------
 FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS runtime
 
-# `uv` is deliberately NOT copied into this stage. It is a build-time tool
-# only -- `uv sync`/`uv build` in the builder, and the wheel install below,
-# which bind-mounts it so it costs no layer. The boot-time plugin overlay
-# uses stdlib venv + pip instead: pip comes free with the base image's
-# `ensurepip`, where uv would cost a 49.7 MB static binary (~29 MB
-# compressed) to be a faster resolver for a job that runs once per spec
-# change. See plugins/loader.py.
+# `uv` is deliberately NOT in this stage. It is a build-time tool only. The
+# boot-time plugin overlay uses stdlib venv + pip instead: pip comes free
+# with the base image's `ensurepip`, where uv would cost a 49.7 MB static
+# binary (~29 MB compressed) to be a faster resolver for a job that runs
+# once per spec change. See plugins/loader.py.
 #
 # libcurl3-gnutls is for git-remote-http (copied in below), which links
 # libcurl-gnutls.so.4 -- not libcurl4, the OpenSSL build. Installed through
 # apt so its own dependencies are declared rather than hand-copied. No
-# `curl` binary: the HEALTHCHECK probes with the interpreter's urllib.
+# `curl` binary: the HEALTHCHECK probes with the interpreter's urllib. No
+# `gosu`: entrypoint.sh drops privileges with util-linux's setpriv, which
+# the base image already carries.
 #
 # Docs and the package cache are stripped in the same layer -- a later RUN
 # could not reclaim them, since layers only add. `! -name copyright` keeps
@@ -182,7 +206,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg \
       mkvtoolnix \
       tesseract-ocr \
-      gosu \
       libcurl3-gnutls \
     && find /usr/share/doc -type f ! -name copyright -delete \
     && find /usr/share/man /usr/share/info -type f -delete \
@@ -202,33 +225,35 @@ RUN ldd /usr/lib/git-core/git /usr/lib/git-core/git-remote-http | { ! grep 'not 
 
 RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin impostarr
 
-WORKDIR /app
-# Every COPY sets ownership inline. A trailing `chown -R impostarr:impostarr
-# /app` would rewrite the mode of every file under /app and so duplicate the
-# whole venv into a second ~200 MB layer -- which is exactly what it did.
-COPY --from=python-builder --chown=impostarr:impostarr /app/.venv /app/.venv
-
-# Install the project into the venv as its own small layer. Runs as
-# `impostarr` via gosu so the files it writes match the --chown above
-# without needing a recursive chown afterwards. The wheel is bind-mounted,
-# not copied, so it never becomes a layer of its own. --compile-bytecode
-# matches the dependency sync above: without it the project's own .pyc
-# files get written at first import, into every container's writable layer.
-RUN --mount=type=bind,from=python-builder,source=/wheels,target=/wheels \
-    --mount=type=bind,from=python-builder,source=/usr/local/bin/uv,target=/usr/local/bin/uv \
-    UV_NO_CACHE=1 gosu impostarr uv pip install --python /app/.venv --no-deps \
-        --compile-bytecode /wheels/*.whl
-
-# _resolve_web_dist() in main.py falls back to ./web/dist relative to cwd
-# when it isn't anchored two parents above main.py (which isn't the case
-# here: the wheel installs the package into site-packages, not src/).
-COPY --from=web --chown=impostarr:impostarr /web/dist ./web/dist
+# Every COPY sets ownership inline. A trailing `chown -R` would rewrite the
+# mode of every file it touched and so duplicate the whole venv into a
+# second ~200 MB layer -- which is exactly what it did.
+#
+# Two layers from the builder, most stable first: /venv changes only with
+# uv.lock; /app (the project under pkg/, the UI under web/dist) is ~1.5 MB
+# and changes with any source or UI edit. Nothing in the runtime writes
+# into either.
+#
+# Every destination sits directly under /, and WORKDIR comes after, so no
+# layer adds an entry to a directory another layer created. BuildKit
+# records a parent directory's changed mtime in the layer that changed it,
+# which makes such a layer's digest depend on build time, not content --
+# measured: an unchanged web/dist copied into a pre-existing /app got a new
+# digest on every rebuild.
+COPY --from=python-builder --chown=impostarr:impostarr /venv /venv
+COPY --from=python-builder --chown=impostarr:impostarr /app /app
 COPY --chmod=755 docker/entrypoint.sh /entrypoint.sh
 
-ENV PATH="/app/.venv/bin:${PATH}" \
+WORKDIR /app
+
+ENV PATH="/venv/bin:${PATH}" \
     IMPOSTARR_CONFIG=/config/impostarr.yml
 
-VOLUME ["/config", "/assets", "/models", "/media", "/trash"]
+# No VOLUME directive. For every declared path a `docker run` did not
+# mount, Docker creates an anonymous volume and orphans it on `docker rm`,
+# and it protects nothing that a `-v` mount does not. The mount points are
+# documented in docker/compose.yml and README.
+# VOLUME ["/config", "/assets", "/models", "/media", "/trash"]
 EXPOSE 8484
 
 # urlopen raises on any non-2xx or on connection refused, so a failed probe
@@ -237,6 +262,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8484/api/v1/healthz', timeout=4)"]
 
 # Stays root: entrypoint.sh always drops to `impostarr` (optionally
-# remapped to PUID/PGID first) via gosu before exec'ing the app — the app
-# itself never runs as root. See docker/entrypoint.sh and README.
+# remapped to PUID/PGID first) via setpriv before exec'ing the app — the
+# app itself never runs as root. See docker/entrypoint.sh and README.
 ENTRYPOINT ["/entrypoint.sh"]

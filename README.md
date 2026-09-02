@@ -31,7 +31,7 @@ The UI/API is then at `http://localhost:8484`. Health check:
 
 Impostarr follows the same PUID/PGID convention as Sonarr, Radarr, and the
 rest of the *arr ecosystem. The image starts as root and immediately drops
-privileges (`docker/entrypoint.sh`, via `gosu`) to a built-in `impostarr`
+privileges (`docker/entrypoint.sh`, via `setpriv`) to a built-in `impostarr`
 user, uid/gid 1000 by default — the app itself never runs as root. Set
 `PUID`/`PGID` in `compose.env` to your host user's uid/gid (`id -u`/`id
 -g`) and the container remaps `impostarr` to match before dropping
