@@ -153,6 +153,7 @@ from importlib.metadata import Distribution
 from pathlib import Path
 from typing import Any
 
+import yaml
 from pydantic import BaseModel, ValidationError
 
 from ..plugins.judge import JudgePlugin
@@ -426,12 +427,23 @@ def load_court_from_path(
     than by a scan; the same secret check and registry validation that
     entry-point courts get still run on it (`_resolve_document`), which is
     what actually keeps a path court honest.
+
+    A read failure, malformed YAML (`yaml.YAMLError`), or valid-YAML-but-
+    bad-grammar (`document.CourtDocumentError`, raised by
+    `parse_court_document`) all surface as `CourtLoaderError` naming
+    `path` -- callers only ever need to catch the one loader-error family,
+    same as `load_court`. `_discover_documents` (the entry-point path)
+    still lets a bare `CourtDocumentError` through unwrapped where it logs
+    and skips a distribution; that behaviour is untouched.
     """
     try:
         text = path.read_text()
     except OSError as exc:
         raise CourtLoaderError(f"cannot read court document at {path}: {exc}") from exc
-    doc = parse_court_document(text)
+    try:
+        doc = parse_court_document(text)
+    except (CourtDocumentError, yaml.YAMLError) as exc:
+        raise CourtLoaderError(f"{path}: {exc}") from exc
     return _resolve_document(doc, registry, expert_overrides)
 
 

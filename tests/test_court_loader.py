@@ -858,18 +858,23 @@ def test_load_court_from_path_happy_path_merges_overrides(tmp_path):
     assert node.config["provider"] == "court-provider"
 
 
-def test_load_court_from_path_rejects_secret_same_as_entry_point(tmp_path):
+def test_load_court_from_path_and_entry_point_secret_error_are_identical(tmp_path, monkeypatch):
+    """Strictly stronger than asserting individual substrings: both loaders
+    must raise the exact same error text for the exact same document,
+    proving `_resolve_document` is truly shared rather than a parallel
+    reimplementation that merely happens to mention the same words."""
+    dist_dir = tmp_path / "dist"
+    dist_path = _build_court_dist(dist_dir, court_yml=_SECRET_IN_DOCUMENT_COURT_YML)
+    _patch_distributions(monkeypatch, dist_path)
     path = tmp_path / "court.yml"
     path.write_text(_SECRET_IN_DOCUMENT_COURT_YML)
 
-    with pytest.raises(CourtLoaderError) as exc_info:
+    with pytest.raises(CourtLoaderError) as entry_point_exc:
+        load_court("default", _registry())
+    with pytest.raises(CourtLoaderError) as path_exc:
         load_court_from_path(path, _registry())
 
-    message = str(exc_info.value)
-    assert "api_key" in message
-    assert "secrets never live in court documents" in message
-    assert "impostarr.yml experts:" in message
-    assert "court[0].hears[0]" in message
+    assert str(entry_point_exc.value) == str(path_exc.value)
 
 
 def test_load_court_from_path_unknown_expert_fails_registry_validation(tmp_path):
@@ -909,3 +914,31 @@ def test_load_court_from_path_missing_file_wrapped_as_court_loader_error(tmp_pat
         load_court_from_path(path, _registry())
 
     assert "missing.yml" in str(exc_info.value)
+
+
+def test_load_court_from_path_malformed_yaml_wrapped_as_court_loader_error(tmp_path):
+    """A raw `yaml.YAMLError` (malformed YAML, not just bad court-document
+    grammar) must not escape `load_court_from_path` -- this is the most
+    likely real-world failure of a hand-edited `--court somefile.yml`."""
+    path = tmp_path / "court.yml"
+    path.write_text("name: default\ncourt: [\n")
+
+    with pytest.raises(CourtLoaderError) as exc_info:
+        load_court_from_path(path, _registry())
+
+    assert str(path) in str(exc_info.value)
+
+
+def test_load_court_from_path_bad_grammar_wrapped_as_court_loader_error(tmp_path):
+    """Valid YAML, invalid court-document grammar raises a bare
+    `CourtDocumentError` from `parse_court_document` -- which is the PARENT
+    of `CourtLoaderError`, not a subclass, so it would NOT be caught by a
+    bootstrap `except CourtLoaderError` unless `load_court_from_path`
+    wraps it itself."""
+    path = tmp_path / "court.yml"
+    path.write_text("name: default\ncourt: []\n")
+
+    with pytest.raises(CourtLoaderError) as exc_info:
+        load_court_from_path(path, _registry())
+
+    assert str(path) in str(exc_info.value)

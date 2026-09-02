@@ -186,8 +186,8 @@ def build_engine(
         else:
             court_doc = load_court(settings.court, registry, expert_overrides=settings.experts)
     except CourtLoaderError as exc:
-        court_ref = court_path if court_path is not None else settings.court
-        raise RuntimeError(f"failed to load court {court_ref!r}: {exc}") from exc
+        court_ref = str(court_path) if court_path is not None else repr(settings.court)
+        raise RuntimeError(f"failed to load court {court_ref}: {exc}") from exc
 
     transcriber = load_transcriber(settings)
 
