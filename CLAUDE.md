@@ -35,7 +35,19 @@ npm run build                           # tsc -b && vite build -> web/dist
 
 End-to-end and image checks: `bash demo/e2e.sh` (full throwaway Sonarr +
 Impostarr + synthetic library stack, `--down` for CI mode) and
-`bash docker/smoke.sh`. Both are slow and spin up Docker.
+`bash docker/smoke.sh`. Both are slow and spin up Docker. Tests against a
+built image (git transport, ffmpeg closure, strip/prune, app layout,
+privilege drop; seconds, CI runs them before pushing):
+
+```sh
+docker build -f docker/Dockerfile -t impostarr:latest .
+container-structure-test test --image impostarr:latest --config docker/structure-tests.yaml
+```
+
+Every empirical decision in the Dockerfile (a prune list, a copied
+closure) has a structure test that covers it; add one alongside any new
+such decision rather than a RUN check, which would add a layer and run
+only during a build.
 
 CI (`.github/workflows/build.yml`) runs ruff, pytest, vitest, `npm run build`,
 then builds/pushes the image. Keep all four green.
