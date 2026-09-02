@@ -34,10 +34,19 @@
 # plus libperl5.36 28.2 and perl-modules-5.36 17.4. pip needs none of that
 # -- it clones over https, and clone/fetch/checkout are C builtins in the
 # single `git` binary, with `git-remote-http` as the transport helper. This
-# stage exists so the runtime can copy those two files instead, ~7 MB.
+# stage assembles just those under /out, laid out exactly as they land in
+# the runtime (symlinks included -- COPY preserves them), so the runtime
+# brings them across in one COPY, ~7 MB. `git-remote-https` is how git
+# names the helper it dispatches an https:// URL to; Debian ships it as
+# this same symlink.
 FROM debian:bookworm-slim AS gitsrc
 RUN apt-get update && apt-get install -y --no-install-recommends git \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /out/usr/bin /out/usr/lib/git-core /out/usr/share/git-core \
+ && cp /usr/lib/git-core/git /usr/lib/git-core/git-remote-http /out/usr/lib/git-core/ \
+ && cp -r /usr/share/git-core/templates /out/usr/share/git-core/ \
+ && ln -s /usr/lib/git-core/git /out/usr/bin/git \
+ && ln -s git-remote-http /out/usr/lib/git-core/git-remote-https
 
 # ---- Stage 1: web build ---------------------------------------------------
 FROM node:24-slim AS web
@@ -140,6 +149,12 @@ FROM python:3.12-slim-bookworm AS runtime
 # compressed) to be a faster resolver for a job that runs once per spec
 # change. See plugins/loader.py.
 #
+# libcurl3-gnutls is for git-remote-http (copied in below), which links
+# libcurl-gnutls.so.4 -- NOT the OpenSSL libcurl4 that `curl` pulls in.
+# Installed through apt so its own dependencies are declared, rather than
+# hand-copying the .so and relying on `curl`'s transitive deps to happen to
+# cover them.
+#
 # Docs and the package cache are stripped in the same layer -- a later RUN
 # could not reclaim them, since layers only add. `! -name copyright` keeps
 # the Debian licence files, which a redistributed image should carry.
@@ -149,6 +164,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       tesseract-ocr \
       curl \
       gosu \
+      libcurl3-gnutls \
     && find /usr/share/doc -type f ! -name copyright -delete \
     && find /usr/share/man /usr/share/info -type f -delete \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*
@@ -156,16 +172,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # git for ensure_external_plugins: extensions.sources advertises
 # `git+https://...@tag#subdirectory=...` specs and pip shells out to git for
 # those, so without this the documented capability fails at runtime. Only
-# the C binaries come across -- see the gitsrc stage for why. The wildcard
-# avoids hardcoding the multiarch triplet, so this works on arm64 too.
-COPY --from=gitsrc /usr/lib/git-core/git /usr/lib/git-core/git
-COPY --from=gitsrc /usr/lib/git-core/git-remote-http /usr/lib/git-core/git-remote-http
-COPY --from=gitsrc /usr/share/git-core/templates /usr/share/git-core/templates
-COPY --from=gitsrc /usr/lib/*-linux-gnu/libcurl-gnutls.so.4.8.0 /usr/lib/
-RUN ln -s /usr/lib/git-core/git /usr/bin/git \
- && ln -s git-remote-http /usr/lib/git-core/git-remote-https \
- && ln -s libcurl-gnutls.so.4.8.0 /usr/lib/libcurl-gnutls.so.4 \
- && ldconfig \
+# the C binaries come across -- see the gitsrc stage for why.
+#
+# `ldd` proves every NEEDED entry of both binaries resolves against this
+# image's libraries. `git --version` alone does not: it never loads the
+# transport helper, and that is the one with the libcurl dependency.
+COPY --from=gitsrc /out/ /
+RUN ldd /usr/lib/git-core/git /usr/lib/git-core/git-remote-http | { ! grep 'not found'; } \
  && git --version
 
 RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin impostarr
@@ -179,10 +192,13 @@ COPY --from=python-builder --chown=impostarr:impostarr /app/.venv /app/.venv
 # Install the project into the venv as its own small layer. Runs as
 # `impostarr` via gosu so the files it writes match the --chown above
 # without needing a recursive chown afterwards. The wheel is bind-mounted,
-# not copied, so it never becomes a layer of its own.
+# not copied, so it never becomes a layer of its own. --compile-bytecode
+# matches the dependency sync above: without it the project's own .pyc
+# files get written at first import, into every container's writable layer.
 RUN --mount=type=bind,from=python-builder,source=/wheels,target=/wheels \
     --mount=type=bind,from=python-builder,source=/usr/local/bin/uv,target=/usr/local/bin/uv \
-    UV_NO_CACHE=1 gosu impostarr uv pip install --python /app/.venv --no-deps /wheels/*.whl
+    UV_NO_CACHE=1 gosu impostarr uv pip install --python /app/.venv --no-deps \
+        --compile-bytecode /wheels/*.whl
 
 # _resolve_web_dist() in main.py falls back to ./web/dist relative to cwd
 # when it isn't anchored two parents above main.py (which isn't the case
