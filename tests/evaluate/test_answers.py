@@ -8,6 +8,7 @@ module is `normalize.py`'s own test suite and already exercises every
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -25,20 +26,26 @@ from tests.test_normalize import ep
 def test_parse_tvdb_single_episode():
     exp = parse_expectation("tvdb:S05E18")
 
-    assert exp == Expectation(source="tvdb", season=5, episodes=[18])
+    assert exp == Expectation(source="tvdb", season=5, episodes=(18,))
 
 
 def test_parse_tvdb_range_is_multi_episode():
     exp = parse_expectation("tvdb:S05E01-E02")
 
-    assert exp == Expectation(source="tvdb", season=5, episodes=[1, 2])
+    assert exp == Expectation(source="tvdb", season=5, episodes=(1, 2))
 
 
 @pytest.mark.parametrize("source", ["tmdb", "scene", "absolute"])
 def test_parse_accepts_every_resolvable_source(source):
     exp = parse_expectation(f"{source}:S01E01")
 
-    assert exp == Expectation(source=source, season=1, episodes=[1])
+    assert exp == Expectation(source=source, season=1, episodes=(1,))
+
+
+def test_parse_is_case_insensitive_on_the_number_part_only():
+    exp = parse_expectation("tvdb:s05e18")
+
+    assert exp == Expectation(source="tvdb", season=5, episodes=(18,))
 
 
 def test_parse_rejects_bare_number_with_no_source():
@@ -59,6 +66,11 @@ def test_parse_rejects_unknown_source():
 def test_parse_rejects_malformed_tuple():
     with pytest.raises(ValueError):
         parse_expectation("tvdb:not-a-tuple")
+
+
+def test_parse_rejects_descending_range():
+    with pytest.raises(ValueError, match="descending range"):
+        parse_expectation("tvdb:S05E05-E02")
 
 
 def test_resolve_expectation_happy_path():
@@ -119,10 +131,33 @@ def test_load_answers_round_trip(tmp_path):
     assert entries == [
         AnswerEntry(
             path=Path("/media/tv/Show/S05E18.mkv"),
-            expect=Expectation(source="tvdb", season=5, episodes=[18]),
+            expect=Expectation(source="tvdb", season=5, episodes=(18,)),
         ),
         AnswerEntry(
             path=Path("/media/tv/Show/S05E19.mkv"),
-            expect=Expectation(source="tvdb", season=5, episodes=[19]),
+            expect=Expectation(source="tvdb", season=5, episodes=(19,)),
         ),
     ]
+
+
+def test_load_answers_rejects_wrong_top_level_shape(tmp_path):
+    answers_path = tmp_path / "answers.yml"
+    answers_path.write_text("not_files: []\n")
+
+    with pytest.raises(ValueError, match="top-level 'files:' list"):
+        load_answers(answers_path)
+
+
+def test_load_answers_bad_row_error_names_file_and_row(tmp_path):
+    answers_path = tmp_path / "answers.yml"
+    answers_path.write_text(
+        "files:\n"
+        "  - path: /media/tv/Show/S05E18.mkv\n"
+        '    expect: "tvdb:S05E18"\n'
+        "  - path: /media/tv/Show/S05E19.mkv\n"
+        # missing 'expect' key on the second row
+        "\n"
+    )
+
+    with pytest.raises(ValueError, match=re.escape(str(answers_path)) + r".*files\[1\]"):
+        load_answers(answers_path)

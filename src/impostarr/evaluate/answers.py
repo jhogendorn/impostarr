@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import get_args
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..normalize import InSeriesCandidate, normalize
 from ..numbering import ResolvableSource
@@ -42,19 +42,26 @@ from ..plugins.base import Candidate, CandidateIdent, ClaimedIdent, SeriesContex
 
 _RESOLVABLE_SOURCES = set(get_args(ResolvableSource))
 
-# The tuple part after "source:" -- "S05E18" or "S05E01-E02".
-_TUPLE_PATTERN = re.compile(r"^S(?P<season>\d+)E(?P<ep1>\d+)(?:-E(?P<ep2>\d+))?$")
+# The tuple part after "source:" -- "S05E18" or "S05E01-E02". Season/episode
+# digits and the S/E letters are case-insensitive (re.IGNORECASE); `source`
+# itself is matched separately, before this pattern, and stays case-sensitive
+# -- "TVDB:" is an unresolvable source, not a resolvable "tvdb" typo.
+_TUPLE_PATTERN = re.compile(
+    r"^S(?P<season>\d+)E(?P<ep1>\d+)(?:-E(?P<ep2>\d+))?$", re.IGNORECASE
+)
 
 
 class Expectation(BaseModel):
     """A parsed expectation tuple: numbers under one named source, not yet
-    resolved to Sonarr episode ids (`resolve_expectation` does that)."""
+    resolved to Sonarr episode ids (`resolve_expectation` does that).
+    `episodes` is a tuple (not a list) so a frozen model is actually
+    immutable end to end."""
 
     model_config = ConfigDict(frozen=True)
 
     source: ResolvableSource
     season: int
-    episodes: list[int]
+    episodes: tuple[int, ...] = Field(min_length=1)
 
 
 class AnswerEntry(BaseModel):
@@ -70,9 +77,16 @@ class AnswerEntry(BaseModel):
 def parse_expectation(text: str) -> Expectation:
     """Parse `source:SxxEyy` or `source:SxxEyy-Ezz` into an `Expectation`.
 
-    Raises `ValueError` naming the rule that was violated:
+    Raises `ValueError` naming the rule that was violated, checked in this
+    order:
     - no `:` at all -> bare `SxxEyy`, which is a claim with no source
       (`impostarr.numbering`'s invariant), not a resolvable key;
+    - the part after `:` doesn't match `SxxEyy`/`SxxEyy-Ezz` (case-insensitive
+      in the S/E letters and digits) -> malformed tuple. This runs *before*
+      `source` is inspected at all, so e.g. `tvmaze:garbage` reports the
+      malformed tuple, not an unresolvable source;
+    - a range with the end episode before the start (`S05E05-E02`) ->
+      descending range, never valid;
     - `source == "declared"` -> never resolvable (self-reported, no sound
       conversion);
     - any other `source` not in `ResolvableSource` -> unresolvable source
@@ -92,6 +106,15 @@ def parse_expectation(text: str) -> Expectation:
             "'source:SxxEyy' or 'source:SxxEyy-Ezz'"
         )
 
+    season = int(match.group("season"))
+    ep1 = int(match.group("ep1"))
+    ep2 = match.group("ep2")
+    if ep2 is not None and int(ep2) < ep1:
+        raise ValueError(
+            f"{text!r} is a descending range (E{ep2} before E{ep1}) -- "
+            "the end episode must not be before the start"
+        )
+
     if source == "declared":
         raise ValueError(
             "source 'declared' is never resolvable -- it marks a "
@@ -100,10 +123,7 @@ def parse_expectation(text: str) -> Expectation:
     if source not in _RESOLVABLE_SOURCES:
         raise ValueError(f"unresolvable source {source!r}")
 
-    season = int(match.group("season"))
-    ep1 = int(match.group("ep1"))
-    ep2 = match.group("ep2")
-    episodes = [ep1] if ep2 is None else list(range(ep1, int(ep2) + 1))
+    episodes = (ep1,) if ep2 is None else tuple(range(ep1, int(ep2) + 1))
 
     return Expectation(source=source, season=season, episodes=episodes)
 
@@ -119,9 +139,14 @@ def resolve_expectation(exp: Expectation, episodes: list[dict]) -> frozenset[int
     candidate = Candidate(confidence=1.0, ident=ident, evidence={})
     ctx = SeriesContext(series={}, episodes=episodes, refsubs=None)
     # `claimed` is unused by normalize() (kept for interface symmetry there);
-    # any well-formed ClaimedIdent satisfies the call.
+    # any well-formed ClaimedIdent satisfies the call. `source="tvdb"` here
+    # is a placeholder, not an assertion about exp.source -- ClaimedIdent's
+    # source is documented as "always tvdb in practice" (Sonarr's own
+    # numbering), so labeling it with exp.source would misrepresent it.
+    # `episode_ids=[-1]` is a deliberately out-of-range sentinel: no real
+    # Sonarr episode id is negative, and the field is unread by normalize().
     claimed = ClaimedIdent(
-        season=exp.season, episodes=exp.episodes, episode_ids=[-1], source=exp.source
+        season=exp.season, episodes=exp.episodes, episode_ids=[-1], source="tvdb"
     )
 
     result = normalize(candidate, ctx, claimed)
@@ -135,11 +160,21 @@ def resolve_expectation(exp: Expectation, episodes: list[dict]) -> frozenset[int
 
 def load_answers(path: Path) -> list[AnswerEntry]:
     """Load a batch answers YAML file (`files: [{path, expect}, ...]`,
-    spec's "Answers file" section)."""
-    data = yaml.safe_load(Path(path).read_text())
+    spec's "Answers file" section). A malformed row (missing `path`/`expect`,
+    a non-mapping row, an unparseable `expect`) raises `ValueError` naming
+    the answers-file path and the row's index, rather than a bare
+    `KeyError`/`TypeError` with no indication of which row or file."""
+    data = yaml.safe_load(path.read_text())
     if isinstance(data, dict) and isinstance(data.get("files"), list):
-        return [
-            AnswerEntry(path=Path(entry["path"]), expect=parse_expectation(entry["expect"]))
-            for entry in data["files"]
-        ]
+        entries = []
+        for i, entry in enumerate(data["files"]):
+            try:
+                entries.append(
+                    AnswerEntry(
+                        path=Path(entry["path"]), expect=parse_expectation(entry["expect"])
+                    )
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"{path}: files[{i}]: {exc}") from exc
+        return entries
     raise ValueError(f"{path}: expected a YAML mapping with a top-level 'files:' list")
