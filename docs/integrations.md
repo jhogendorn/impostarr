@@ -75,6 +75,38 @@ this file as the record so it isn't rediscovered painfully.
   content) and refuses to serve results naming a different roster episode
   or naming nothing — see `impostarr.refsubs`.
 
+## Numbering databases (surveyed live 2026-09-03)
+
+Candidate columns for a per-series numbering atlas (see `docs/ROADMAP.md`).
+Each was tested against the American Dad ground truth, where TVDB S05E16 is
+"Delorean Story-An" and scene 5x16 is "Bully for Steve" — one query reveals
+which order a database follows.
+
+- **TVmaze** (`api.tvmaze.com`, free, no auth): **aired/broadcast order** —
+  its S5E16 is "Bully for Steve", its season 5 is the 2009–10 broadcast
+  year (18 eps). This is the same order scene releases and the misnumbered
+  refsubs use, making it the disambiguation column for exactly the
+  confusion class we hit. Joins cleanly: `externals` carries
+  `thetvdb`/`imdb`/`tvrage`, episodes carry `airdate` + `name`.
+  `?embed=episodes` returns show + all episodes in one call. Also has
+  alternate episode orders (`/shows/{id}/alternatelists`: dvd_release,
+  verbatim_order, country_premiere...) — American Dad's are UK/AU
+  country-premiere lists.
+- **episodate** (`episodate.com/api`, free, no auth): also aired order (its
+  S5E16 is likewise "Bully for Steve") but with different season splits
+  than TVmaze (20 eps in its "season 5") and no external-id links.
+  Superseded by TVmaze; not worth a column.
+- **epguides / epguides-api**: not tested; epguides.com is aired-order
+  tables, the API wrappers are third-party and thinly maintained. The
+  canonical *scene* column is TheXEM, which Sonarr already surfaces per
+  episode (`scene_season_number`/`scene_episode_number`/
+  `scene_absolute_episode_number`).
+- **AniDB**: anime-only, absolute-numbering-first, registration + strict
+  rate limits. The authority anime scene releases actually follow, so an
+  eventual anime atlas column — but Sonarr's anime instances already map
+  absolute/scene via TheXEM, so it earns its integration cost only if the
+  Mushoku Tensei probe (backlog item 10.3) shows TheXEM gaps.
+
 ## Bazarr
 
 Investigated live (v1.5.6, the `arr` namespace's main instance, 2026-08-19)

@@ -9,6 +9,48 @@ needing another decision — it moves to `docs/BACKLOG.md` and is deleted from
 here. The test is "could a fresh contributor start this tomorrow without
 asking a question only the owner can answer?".
 
+## Numbering atlas
+
+A per-series service (shape: `RefSubService`, not an expert — experts
+identify a file from assets; this computes series-level reference data with
+no file involved) that cross-products every numbering system we can load
+and records where they disagree. One row per Sonarr episode-id, one column
+per system, joined on title + air date (the join keys stable across
+databases; how the S05 ground truth was established). Exposed via
+`SeriesContext`, cached like the series-context cache.
+
+Columns, cheapest first (provider behaviour verified live —
+`docs/integrations.md` § Numbering databases):
+
+1. Sonarr-native, zero new integrations: tvdb, scene (TheXEM), absolute.
+2. TVmaze: aired/broadcast order — the order scene releases and the
+   misnumbered refsubs actually follow. Free, no auth, external-id links.
+3. TMDB episode lists (one fetch); AniDB for anime if the Mushoku Tensei
+   probe shows TheXEM gaps.
+
+What consumes it:
+
+- **Disambiguation as a lookup.** A contextless or alleged number expands
+  to the set of episode-ids it could mean across systems — each hypothesis
+  then testable in id-space (the only legal comparison). Ambiguity-set
+  size per episode *measures* a show's numbering confusion.
+- **A sound, per-series revival of the declared-number cross-check.** On a
+  series whose columns align, an LLM's declared number disagreeing with
+  the ref is real signal; on a misaligned series it is expected noise. A
+  judge can use alignment as a prior — the calibrated replacement for the
+  deleted 0.8x penalty. With a TVmaze column, a declaration alleging
+  "aired" order becomes resolvable, not just recordable
+  (`EpisodeNumbering` would grow an `alleged` field beside
+  `source="declared"` — allegations stay out of `ResolvableSource`).
+- **Refsub re-filing.** A subtitle whose release names a scene/aired slot
+  gets re-filed under the episode-id that slot maps to, instead of
+  rejected — the wrong-bucket upload becomes the right episode's cache
+  entry.
+
+Unsettled: hypothesis weighting for ambiguity sets; whether atlas rows
+persist (they'd slot into the shared-database record below) or stay a
+runtime cache; TMDB/AniDB inclusion criteria.
+
 ## Shared identification database
 
 The endgame for the verification model: a community database keyed on
