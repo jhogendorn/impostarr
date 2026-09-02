@@ -1,0 +1,161 @@
+# Tests against the BUILT image, run with GoogleContainerTools'
+# container-structure-test:
+#
+#   container-structure-test test --image impostarr:latest --config docker/structure-tests.yaml
+#
+# (`brew install container-structure-test`; CI downloads the release binary.)
+# Each commandTest runs in a fresh container from the image, as the image's
+# default user (root here -- entrypoint.sh drops privileges at start).
+#
+# These used to be RUN steps in docker/Dockerfile. They live here because a
+# test is not part of the artifact: it should not add a layer, and it should
+# be runnable against an image that already exists (a pulled tag, a
+# candidate before push) rather than only during a build. The Dockerfile
+# comments name the test that covers each empirical decision.
+schemaVersion: 2.0.0
+
+metadataTest:
+  entrypoint: ["/entrypoint.sh"]
+  workdir: /app
+  exposedPorts: ["8484"]
+  envVars:
+    - key: PATH
+      value: "^/venv/bin:"
+      isRegex: true
+    - key: IMPOSTARR_CONFIG
+      value: /config/impostarr.yml
+
+fileExistenceTests:
+  - name: "entrypoint: root-owned and executable (it runs as root before dropping privileges)"
+    path: /entrypoint.sh
+    shouldExist: true
+    permissions: "-rwxr-xr-x"
+    uid: 0
+    gid: 0
+  - name: "venv interpreter"
+    path: /venv/bin/python
+    shouldExist: true
+  - name: "project installed under /app/pkg"
+    path: /app/pkg/impostarr/main.py
+    shouldExist: true
+  - name: "UI build at the path _resolve_web_dist() anchors to"
+    path: /app/web/dist/index.html
+    shouldExist: true
+  - name: "git-remote-https symlink, the helper git dispatches https:// to"
+    path: /usr/lib/git-core/git-remote-https
+    shouldExist: true
+  - name: "no uv: build-time tool only"
+    path: /usr/local/bin/uv
+    shouldExist: false
+  - name: "no gosu: setpriv from util-linux drops privileges"
+    path: /usr/sbin/gosu
+    shouldExist: false
+  - name: "no curl: the HEALTHCHECK probes with urllib"
+    path: /usr/bin/curl
+    shouldExist: false
+  - name: "no mkvtoolnix: nothing invokes it (see the Dockerfile apt comment)"
+    path: /usr/bin/mkvextract
+    shouldExist: false
+  - name: "no tesseract: nothing invokes it (see the Dockerfile apt comment)"
+    path: /usr/bin/tesseract
+    shouldExist: false
+
+commandTests:
+  - name: "git: every library of the transport helper resolves (git --version never loads it)"
+    command: sh
+    args: ["-c", "ldd /usr/lib/git-core/git /usr/lib/git-core/git-remote-http && git --version"]
+    excludedOutput: ["not found"]
+    expectedOutput: ["git version"]
+
+  - name: "git: no perl came along (Debian's git package hard-depends on it; gitsrc copies only the C binaries)"
+    # No `$` anywhere in this command: container-structure-test expands
+    # `$VAR`/`${VAR}`/`$2` itself, before the shell sees them.
+    command: sh
+    args:
+      - -c
+      - |
+        dpkg-query -W | grep perl | cut -f1 | tr '\n' ' '
+    expectedOutput: ["^perl-base $"]
+
+  - name: "ffmpeg: the four operations assets/extract.py performs, with its argument lists, on a synthesised file"
+    command: sh
+    args:
+      - -c
+      - |
+        set -eu
+        ldd /usr/bin/ffmpeg /usr/bin/ffprobe | { ! grep 'not found'; }
+        cd /tmp
+        printf '1\n00:00:00,000 --> 00:00:01,000\nclosure check\n' > t.srt
+        ffmpeg -v error -y -f lavfi -i testsrc=size=96x64:rate=5 \
+            -f lavfi -i sine=frequency=440:sample_rate=48000 -i t.srt -t 1 \
+            -c:v libx264 -preset ultrafast -c:a aac -c:s srt t.mkv
+        # probe: JSON with format + streams (extract.probe)
+        ffprobe -v quiet -print_format json -show_format -show_streams t.mkv | grep -c '"codec_name"' | grep -qx 3
+        # audio: 16 kHz mono wav slice (extract.extract_audio)
+        ffmpeg -v error -y -ss 0 -t 1 -i t.mkv -vn -ac 1 -ar 16000 t.wav
+        # subs: text stream to srt (extract.extract_embedded_subs)
+        ffmpeg -v error -y -i t.mkv -map 0:s:0 -c:s srt o.srt
+        grep -q 'closure check' o.srt
+        # frame: one jpeg through the scale filter (extract.sample_frames)
+        ffmpeg -v error -y -ss 0.2 -i t.mkv -frames:v 1 \
+            -vf scale=w=480:h=-2:force_original_aspect_ratio=decrease -q:v 3 t.jpg
+        echo "ffmpeg closure ok: $(ffmpeg -version | head -1)"
+    expectedOutput: ["ffmpeg closure ok: ffmpeg version"]
+
+  - name: "python deps: strip and prune left every import loadable, and the phash of a fixed gradient is unchanged"
+    # Importing catches a mis-stripped shared object (those fail at load,
+    # not at call). The phash pins the value the stored corpus is built
+    # from: the scipy prune cannot change it, only break it loudly.
+    command: /venv/bin/python
+    args:
+      - -c
+      - |
+        import numpy, scipy.fftpack, imagehash, pywhispercpp, uvloop, psycopg, PIL, rapidfuzz, xxhash
+        from PIL import Image
+        print("phash", imagehash.phash(Image.fromarray(numpy.arange(64*64, dtype=numpy.uint8).reshape(64, 64))))
+    expectedOutput: ["phash aa00000000000000"]
+
+  - name: "app layout: entry points resolve through the .pth from a cwd that cannot supply the package"
+    command: sh
+    args:
+      - -c
+      - |
+        cd / && /venv/bin/python -c "
+        import impostarr, importlib.metadata as m
+        for g in ('impostarr.experts', 'impostarr.judges', 'impostarr.courts', 'impostarr.transcribers'):
+            print(g, len(m.entry_points(group=g)))
+        "
+    expectedOutput:
+      - "impostarr.experts [1-9]"
+      - "impostarr.judges [1-9]"
+      - "impostarr.courts [1-9]"
+      - "impostarr.transcribers [1-9]"
+
+  - name: "app layout: with cwd=/app on sys.path (uvicorn does this) the distribution is found exactly once"
+    # A second copy made the court loader refuse 'default' as published by
+    # multiple distributions. That is why the project lives at /app/pkg.
+    command: sh
+    args:
+      - -c
+      - |
+        cd /app && /venv/bin/python -c "
+        import sys; sys.path.insert(0, '.')
+        import importlib.metadata as m
+        print('distributions', len(list(m.distributions(name='impostarr'))), end='')
+        "
+    expectedOutput: ["^distributions 1$"]
+
+  - name: "app bytecode: the project's .pyc files ship in the image, not written at first import"
+    command: sh
+    args: ["-c", "find /app/pkg/impostarr -name '*.pyc' | wc -l | tr -d ' \\n'"]
+    expectedOutput: ["^[1-9][0-9]*$"]
+
+  - name: "privilege drop: setpriv resolves the impostarr user and its groups"
+    command: setpriv
+    args: ["--reuid=impostarr", "--regid=impostarr", "--init-groups", "id"]
+    expectedOutput: ['uid=1000\(impostarr\) gid=1000\(impostarr\)']
+
+  - name: "healthcheck probe fails closed when nothing listens"
+    command: python
+    args: ["-c", "import urllib.request; urllib.request.urlopen('http://localhost:8484/api/v1/healthz', timeout=2)"]
+    exitCode: 1

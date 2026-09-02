@@ -49,24 +49,29 @@ ARG UV_VERSION=latest
 # plus libperl5.36 28.2 and perl-modules-5.36 17.4. pip needs none of that
 # -- it clones over https, and clone/fetch/checkout are C builtins in the
 # single `git` binary, with `git-remote-http` as the transport helper. This
-# stage assembles just those under /out, laid out exactly as they land in
+# stage assembles just those under /git, laid out exactly as they land in
 # the runtime (symlinks included -- COPY preserves them), so the runtime
 # brings them across in one COPY, ~7 MB. `git-remote-https` is how git
 # names the helper it dispatches an https:// URL to; Debian ships it as
 # this same symlink.
+#
+# Every RUN in this file opens with an echo of its intent: the image
+# history (dive, `docker history`) shows the first line of each step, and
+# the stage name of a COPY source does not survive into it.
 FROM debian:${DEBIAN_VERSION}-slim AS gitsrc
-RUN apt-get update && apt-get install -y --no-install-recommends git \
+RUN echo "git: clone-only binaries for pip's git+https specs" \
+ && apt-get update && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/* \
- && mkdir -p /out/usr/bin /out/usr/lib/git-core /out/usr/share/git-core \
- && cp /usr/lib/git-core/git /usr/lib/git-core/git-remote-http /out/usr/lib/git-core/ \
- && cp -r /usr/share/git-core/templates /out/usr/share/git-core/ \
- && ln -s /usr/lib/git-core/git /out/usr/bin/git \
- && ln -s git-remote-http /out/usr/lib/git-core/git-remote-https
+ && mkdir -p /git/usr/bin /git/usr/lib/git-core /git/usr/share/git-core \
+ && cp /usr/lib/git-core/git /usr/lib/git-core/git-remote-http /git/usr/lib/git-core/ \
+ && cp -r /usr/share/git-core/templates /git/usr/share/git-core/ \
+ && ln -s /usr/lib/git-core/git /git/usr/bin/git \
+ && ln -s git-remote-http /git/usr/lib/git-core/git-remote-https
 
 # ---- Stage 0b: ffmpeg, as the closure of what its two binaries load -------
 # `apt-get install ffmpeg` costs ~445 MB in the runtime. Measured on the
 # result: the shared-library closure of ffmpeg + ffprobe -- every file the
-# loader resolves for them, transitively -- is 213 files, 40 MB. The rest
+# loader resolves for them, transitively -- is 411 paths, 189 MB. The rest
 # is dependencies apt must install but the binaries never load: 150 MB of
 # Mesa DRI drivers + LLVM + z3 exist only because libavdevice links SDL2,
 # SDL2 links libGL, and Mesa dlopens its drivers when something opens a GL
@@ -79,13 +84,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
 # cannot see is anything loaded by dlopen at run time: Mesa and VA-API
 # drivers, frei0r/LADSPA filter plugins, fontconfig data for subtitle
 # burn-in. None is on this code's path (assets/extract.py: probe, audio
-# decode, subtitle stream extract, frame decode), and the runtime proves
-# that path below rather than trusting this comment.
+# decode, subtitle stream extract, frame decode), and
+# docker/structure-tests.yaml runs exactly those four operations against
+# the built image rather than trusting this comment.
 #
 # Package versions and security fixes still come from Debian: a base
 # rebuild re-runs the install here exactly as it did in the runtime.
 FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS ffmpegsrc
 RUN <<'EOF'
+echo "ffmpeg: ffmpeg + ffprobe and the libraries they load"
 set -eu
 find /usr -xdev \( -type f -o -type l \) | sort > /tmp/base-files
 apt-get update
@@ -109,9 +116,9 @@ apt-get install -y --no-install-recommends ffmpeg
   echo "$p"
 done | sort -u > /tmp/closure
 comm -23 /tmp/closure /tmp/base-files > /tmp/copy-list
-mkdir /out
-tar -cf - -T /tmp/copy-list 2>/dev/null | tar -xf - -C /out
-echo "ffmpeg closure: $(wc -l < /tmp/closure) paths, $(wc -l < /tmp/copy-list) not in base, $(du -sh /out | cut -f1)"
+mkdir /ffmpeg
+tar -cf - -T /tmp/copy-list 2>/dev/null | tar -xf - -C /ffmpeg
+echo "ffmpeg closure: $(wc -l < /tmp/closure) paths, $(wc -l < /tmp/copy-list) not in base, $(du -sh /ffmpeg | cut -f1)"
 EOF
 
 # ---- Stage 1: web build ---------------------------------------------------
@@ -122,9 +129,9 @@ WORKDIR /web
 # uv's below, so a lockfile change re-downloads only what changed.
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci
+    echo "web: npm ci" && npm ci
 COPY web/ ./
-RUN npm run build
+RUN echo "web: tsc + vite build" && npm run build
 
 # ---- Stage 2: python build ------------------------------------------------
 # uv comes from its own release image, not the uv:pythonX.Y-* bundle, so
@@ -149,7 +156,8 @@ WORKDIR /src
 # The cache mount persists uv's wheel cache across builds (BuildKit-only).
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-install-project --compile-bytecode \
+    echo "python: dependency venv from uv.lock" \
+ && uv sync --frozen --no-dev --no-install-project --compile-bytecode \
         --extra whispercpp --extra postgres
 
 # manylinux wheels ship their shared objects unstripped -- uvloop, tokenizers,
@@ -166,7 +174,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # which takes numpy, and so everything, down with it.
 #
 # binutils lands in the builder stage only, which is discarded.
-RUN apt-get update && apt-get install -y --no-install-recommends binutils \
+RUN echo "python: strip debug symbols from wheels' shared objects" \
+ && apt-get update && apt-get install -y --no-install-recommends binutils \
  && find /venv \( -name '*.so' -o -name '*.so.*' \) \
       -not -path '*/numpy.libs/*' -not -path '*/scipy.libs/*' \
       -exec strip --strip-unneeded {} + \
@@ -174,8 +183,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends binutils \
 
 # Python cannot be tree-shaken statically -- imports are dynamic, and this
 # codebase leans on that (entry points, the plugin loader) -- so this is the
-# safe approximation: delete subtrees nothing imports, then prove it below
-# by running the real code path.
+# safe approximation: delete subtrees nothing imports, then prove it by
+# running the real code path against the built image
+# (docker/structure-tests.yaml: every import loads, and the phash of a
+# fixed gradient still equals the value the stored corpus was built from).
 #
 # tests/: no library imports its own test suite at runtime. 50 dirs, 32 MB.
 #
@@ -186,49 +197,36 @@ RUN apt-get update && apt-get install -y --no-install-recommends binutils \
 # so the failure mode is a loud ImportError, never silent phash-corpus
 # drift. If a future dependency does need one of these, delete it from the
 # list rather than working around the import error.
-RUN find /venv -type d -name tests -prune -exec rm -rf {} + \
+RUN echo "python: prune test suites and unreachable scipy subpackages" \
+ && find /venv -type d -name tests -prune -exec rm -rf {} + \
  && cd /venv/lib/python3.*/site-packages/scipy \
  && rm -rf stats sparse optimize spatial io signal interpolate ndimage \
        integrate cluster odr constants datasets misc
-
-# The strip filter and the prune list above are both empirical, so prove
-# them here rather than discovering the breakage at pod-start. Importing
-# catches a mis-stripped shared object (those fail at load, not at call);
-# computing a phash catches an over-eager prune, and pins the exact value
-# the stored phash corpus is built from.
-RUN /venv/bin/python -c "\
-import numpy, scipy.fftpack, imagehash, pywhispercpp, uvloop, \
-       psycopg, PIL, rapidfuzz, xxhash; \
-from PIL import Image; \
-h = str(imagehash.phash(Image.fromarray(numpy.arange(64*64, dtype=numpy.uint8).reshape(64, 64)))); \
-assert h == 'aa00000000000000', 'phash changed: ' + h; \
-print('strip + prune verified; phash', h)"
 
 # The project is installed to /app/pkg with --target: a flat tree of the
 # packages plus their dist-info (so entry points resolve through
 # importlib.metadata) that is separate from /venv rather than a rewrite of
 # its site-packages. The .pth file is all the venv knows about it, and it
 # is written BEFORE src is copied so it lives in the stable dependency
-# layer. The import check runs from / so cwd cannot supply the package.
+# layer.
 #
 # /app/pkg, not /app: uvicorn puts its cwd (/app, the runtime WORKDIR) on
 # sys.path, and a dist-info reachable twice makes the court loader refuse
 # the "multiple distributions" ambiguity. One level down also puts main.py
 # at the repo's src/impostarr/main.py depth, so _resolve_web_dist() finds
-# /app/web/dist by its anchored path.
-RUN /venv/bin/python -c "\
+# /app/web/dist by its anchored path. docker/structure-tests.yaml checks
+# both: entry points resolve through the .pth, and with cwd=/app on
+# sys.path the distribution is still found exactly once.
+RUN echo "python: .pth so the venv finds /app/pkg" \
+ && /venv/bin/python -c "\
 import pathlib, sysconfig; \
 pathlib.Path(sysconfig.get_path('purelib'), 'impostarr-app.pth').write_text('/app/pkg')"
 
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /venv --no-deps --compile-bytecode --link-mode=copy \
-        --target /app/pkg . \
- && cd / && /venv/bin/python -c "\
-import impostarr, importlib.metadata as m; \
-eps = m.entry_points(group='impostarr.experts'); \
-assert eps, 'no impostarr.experts entry points visible through the .pth'; \
-print('app layout verified;', len(eps), 'experts')"
+    echo "python: install the project to /app/pkg" \
+ && uv pip install --python /venv --no-deps --compile-bytecode --link-mode=copy \
+        --target /app/pkg .
 
 # The UI joins the same tree here rather than in the runtime, so /app
 # crosses to the runtime as ONE copy. _resolve_web_dist() in main.py
@@ -266,7 +264,8 @@ FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS runtime
 # Docs and the package cache are stripped in the same layer -- a later RUN
 # could not reclaim them, since layers only add. `! -name copyright` keeps
 # the Debian licence files, which a redistributed image should carry.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN echo "apt: runtime packages" \
+ && apt-get update && apt-get install -y --no-install-recommends \
       # mkvtoolnix \
       # tesseract-ocr \
       libcurl3-gnutls \
@@ -277,41 +276,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # git for ensure_external_plugins: extensions.sources advertises
 # `git+https://...@tag#subdirectory=...` specs and pip shells out to git for
 # those, so without this the documented capability fails at runtime. Only
-# the C binaries come across -- see the gitsrc stage for why.
-#
-# `ldd` proves every NEEDED entry of both binaries resolves against this
-# image's libraries. `git --version` alone does not: it never loads the
-# transport helper, and that is the one with the libcurl dependency.
-COPY --from=gitsrc /out/ /
-RUN ldd /usr/lib/git-core/git /usr/lib/git-core/git-remote-http | { ! grep 'not found'; } \
- && git --version
+# the C binaries come across -- see the gitsrc stage for why. Whether the
+# transport helper's libraries all resolve is a structure test, because
+# `git --version` never loads it.
+COPY --from=gitsrc /git/ /
 
 # ffmpeg + ffprobe and their library closure -- see the ffmpegsrc stage.
-# The check below runs the four operations assets/extract.py performs,
-# with its argument lists, on a file synthesised from lavfi sources, so a
-# library the closure missed fails the build here rather than the first
-# job. ldconfig first: the copied libraries are not in the loader cache.
-COPY --from=ffmpegsrc /out/ /
-RUN <<'EOF'
-set -eu
-ldconfig
-ldd /usr/bin/ffmpeg /usr/bin/ffprobe | { ! grep 'not found'; }
-cd /tmp
-printf '1\n00:00:00,000 --> 00:00:01,000\nclosure check\n' > t.srt
-ffmpeg -v error -y -f lavfi -i testsrc=size=96x64:rate=5 \
-    -f lavfi -i sine=frequency=440:sample_rate=48000 -i t.srt -t 1 \
-    -c:v libx264 -preset ultrafast -c:a aac -c:s srt t.mkv
-ffprobe -v quiet -print_format json -show_format -show_streams t.mkv | grep -c '"codec_name"' | grep -qx 3
-ffmpeg -v error -y -ss 0 -t 1 -i t.mkv -vn -ac 1 -ar 16000 t.wav
-ffmpeg -v error -y -i t.mkv -map 0:s:0 -c:s srt o.srt
-ffmpeg -v error -y -ss 0.2 -i t.mkv -frames:v 1 \
-    -vf scale=w=480:h=-2:force_original_aspect_ratio=decrease -q:v 3 t.jpg
-grep -q 'closure check' o.srt
-rm -f t.srt t.mkv t.wav o.srt t.jpg
-echo "ffmpeg closure verified: $(ffmpeg -version | head -1)"
-EOF
+# ldconfig because the copied libraries are not in the loader cache. That
+# the closure is complete is a structure test: the four operations
+# assets/extract.py performs, on a file synthesised from lavfi sources.
+COPY --from=ffmpegsrc /ffmpeg/ /
+RUN echo "ffmpeg: register the copied libraries with the loader" && ldconfig
 
-RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin impostarr
+RUN echo "user: impostarr, uid 1000, remapped by entrypoint.sh when PUID/PGID are set" \
+ && useradd --uid 1000 --create-home --shell /usr/sbin/nologin impostarr
 
 # Every COPY sets ownership inline. A trailing `chown -R` would rewrite the
 # mode of every file it touched and so duplicate the whole venv into a
