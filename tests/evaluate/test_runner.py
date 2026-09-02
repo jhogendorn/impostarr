@@ -34,14 +34,17 @@ WORKER_ID = "evaluate"
 
 
 @pytest.fixture
-def session_factory(tmp_path):
-    settings = Settings(state_dir=tmp_path / "state")
+def settings(tmp_path) -> Settings:
+    return Settings(state_dir=tmp_path / "state", assets_dir=tmp_path / "assets")
+
+
+@pytest.fixture
+def session_factory(settings):
     engine = init_db(settings)
     return make_session_factory(engine)
 
 
-def make_deps(tmp_path, session_factory) -> PipelineDeps:
-    settings = Settings(state_dir=tmp_path / "state", assets_dir=tmp_path / "assets")
+def make_deps(tmp_path, settings, session_factory) -> PipelineDeps:
     instance_cfg = SonarrInstance(
         name="main",
         url="http://sonarr.test:8989",
@@ -64,15 +67,18 @@ def make_deps(tmp_path, session_factory) -> PipelineDeps:
     )
 
 
-def make_resolved(*, episode_file_id=1, series_id=10, episode_ids=(100,)) -> ResolvedFile:
+def make_resolved(
+    *, episode_file_id=1, series_id=10, episode_ids=(100,), path="/tv/Show/S01E01.mkv", size=12345,
+    quality=None, languages=None,
+) -> ResolvedFile:
     ep_file = EpisodeFile.model_validate(
         {
             "id": episode_file_id,
             "seriesId": series_id,
-            "path": "/tv/Show/S01E01.mkv",
-            "size": 12345,
-            "quality": {"quality": {"name": "WEBDL-1080p"}},
-            "languages": [{"name": "English"}],
+            "path": path,
+            "size": size,
+            "quality": quality if quality is not None else {"quality": {"name": "WEBDL-1080p"}},
+            "languages": languages if languages is not None else [{"name": "English"}],
         }
     )
     return ResolvedFile(
@@ -114,9 +120,9 @@ def make_stub(*, outcome: str, write_verdict: bool, ruling: dict | None = None):
 
 
 async def test_first_run_creates_file_and_job_and_returns_verdict(
-    tmp_path, session_factory, media_file, monkeypatch
+    tmp_path, settings, session_factory, media_file, monkeypatch
 ):
-    deps = make_deps(tmp_path, session_factory)
+    deps = make_deps(tmp_path, settings, session_factory)
     resolved = make_resolved()
     monkeypatch.setattr(
         runner_mod, "process_job", make_stub(outcome="matched", write_verdict=True)
@@ -155,9 +161,9 @@ async def test_first_run_creates_file_and_job_and_returns_verdict(
 
 
 async def test_second_run_reuses_job_and_returns_this_runs_verdict(
-    tmp_path, session_factory, media_file, monkeypatch
+    tmp_path, settings, session_factory, media_file, monkeypatch
 ):
-    deps = make_deps(tmp_path, session_factory)
+    deps = make_deps(tmp_path, settings, session_factory)
     resolved = make_resolved()
 
     monkeypatch.setattr(
@@ -194,9 +200,9 @@ async def test_second_run_reuses_job_and_returns_this_runs_verdict(
 
 
 async def test_error_release_with_no_verdict_yields_none(
-    tmp_path, session_factory, media_file, monkeypatch
+    tmp_path, settings, session_factory, media_file, monkeypatch
 ):
-    deps = make_deps(tmp_path, session_factory)
+    deps = make_deps(tmp_path, settings, session_factory)
     resolved = make_resolved()
     monkeypatch.setattr(
         runner_mod, "process_job", make_stub(outcome="error", write_verdict=False)
@@ -209,13 +215,86 @@ async def test_error_release_with_no_verdict_yields_none(
     assert outcome.ruling is None
 
 
+async def test_stale_verdict_not_returned_after_error_rerun(
+    tmp_path, settings, session_factory, media_file, monkeypatch
+):
+    """A naive "newest verdict for this job_id" query (no `run_start`
+    filter) would still return run 1's verdict here, since run 2 writes
+    none -- this is the case that actually exercises the `created_at`
+    filter (the reuse/rerun tests above always write a fresh, newer
+    verdict, so they'd pass even without it)."""
+    deps = make_deps(tmp_path, settings, session_factory)
+    resolved = make_resolved()
+
+    monkeypatch.setattr(
+        runner_mod, "process_job", make_stub(outcome="matched", write_verdict=True)
+    )
+    first = await run_file(deps, resolved, media_file)
+    assert first.verdict is not None
+
+    monkeypatch.setattr(
+        runner_mod, "process_job", make_stub(outcome="error", write_verdict=False)
+    )
+    second = await run_file(deps, resolved, media_file)
+
+    assert second.status == "error"
+    assert second.verdict is None
+    assert second.ruling is None
+
+    # Run 1's verdict is still sitting in the table (append-only) --
+    # it just must not be mistaken for run 2's.
+    with session_factory() as session:
+        stale = session.get(Verdict, first.verdict.id)
+        assert stale is not None
+        assert stale.outcome == "matched"
+
+
+async def test_second_run_with_changed_metadata_updates_file_row(
+    tmp_path, settings, session_factory, media_file, monkeypatch
+):
+    deps = make_deps(tmp_path, settings, session_factory)
+    resolved1 = make_resolved(episode_file_id=1, series_id=10, episode_ids=(100,))
+    monkeypatch.setattr(
+        runner_mod, "process_job", make_stub(outcome="matched", write_verdict=True)
+    )
+    await run_file(deps, resolved1, media_file)
+
+    # Same episode_file_id (the File row's unique key) but every other
+    # field changed -- this must update the existing row, not create a
+    # second one.
+    resolved2 = make_resolved(
+        episode_file_id=1,
+        series_id=20,
+        episode_ids=(200, 201),
+        path="/tv/Show/S02E02.mkv",
+        size=99999,
+        quality={"quality": {"name": "Bluray-1080p"}},
+        languages=[{"name": "French"}],
+    )
+    await run_file(deps, resolved2, media_file)
+
+    with session_factory() as session:
+        files = session.execute(select(File)).scalars().all()
+        assert len(files) == 1
+        file_row = files[0]
+        assert file_row.sonarr_path == "/tv/Show/S02E02.mkv"
+        assert file_row.size == 99999
+        assert file_row.series_id == 20
+        assert file_row.episode_ids == [200, 201]
+        assert file_row.quality == {"quality": {"name": "Bluray-1080p"}}
+        assert file_row.languages == [{"name": "French"}]
+
+
 async def test_rerun_after_remediated_is_a_hard_error(
-    tmp_path, session_factory, media_file, monkeypatch
+    tmp_path, settings, session_factory, media_file, monkeypatch
 ):
     """`jobs.VALID_TRANSITIONS` has no `remediated -> pending` entry, so
     `requeue` on a job a prior run remediated raises `InvalidTransition`
-    -- see the module docstring's "legal-transition subtlety"."""
-    deps = make_deps(tmp_path, session_factory)
+    -- see the module docstring's note on `jobs.requeue` (this path is
+    unreachable through the evaluate CLI, which forces
+    `approval_required=True`; it only bites a direct caller like this
+    test)."""
+    deps = make_deps(tmp_path, settings, session_factory)
     resolved = make_resolved()
 
     monkeypatch.setattr(
@@ -225,42 +304,4 @@ async def test_rerun_after_remediated_is_a_hard_error(
     assert first.status == "remediated"
 
     with pytest.raises(InvalidTransition):
-        await run_file(deps, resolved, media_file)
-
-
-async def test_unexpected_claim_is_a_hard_error(tmp_path, session_factory, media_file, monkeypatch):
-    """The evaluate harness must be the only writer to its scratch DB --
-    a stray pending job (simulating a bug or a foreign writer) makes
-    `claim_next` return something other than the job `run_file` just
-    created/requeued, which must fail loudly rather than silently
-    process the wrong job."""
-    deps = make_deps(tmp_path, session_factory)
-    resolved = make_resolved()
-
-    with session_factory() as session:
-        other_instance = Instance(name="other", url="http://x", history_watermark=0)
-        session.add(other_instance)
-        session.flush()
-        other_file = File(
-            instance_id=other_instance.id,
-            sonarr_path="/tv/Other/S01E01.mkv",
-            local_path="/tmp/other.mkv",
-            size=1,
-            content_hash="deadbeef",
-            series_id=99,
-            episode_ids=[999],
-            episode_file_id=999,
-            quality={},
-            languages=[],
-        )
-        session.add(other_file)
-        session.flush()
-        session.add(Job(file_id=other_file.id, status="pending"))
-        session.commit()
-
-    monkeypatch.setattr(
-        runner_mod, "process_job", make_stub(outcome="matched", write_verdict=True)
-    )
-
-    with pytest.raises(RuntimeError, match="evaluator expected to claim job"):
         await run_file(deps, resolved, media_file)

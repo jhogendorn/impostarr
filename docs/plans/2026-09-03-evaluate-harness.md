@@ -150,10 +150,19 @@ naming the stage. Cache `all_series`/per-series calls per evaluator run
   `models.File`; `content_hash` as discovery computes it, `local_path` =
   the given path).
 - One job row per file across runs (spec: cache is job-scoped): first run
-  `jobs.create_job`; later runs `jobs.requeue` from its terminal status.
-  Claim via `jobs.claim_next(session, worker_id)` and assert the claimed
-  id is the expected job (the evaluator is the only writer to this DB —
-  a mismatch is a hard error, not a retry loop).
+  `jobs.create_job`; later runs `jobs.requeue` from its terminal status
+  (skipped if the row is already `pending` -- a prior run was killed
+  between create and claim -- since `pending -> pending` isn't a legal
+  transition). Claim via `jobs.claim_for_api(session, job, worker_id,
+  from_statuses=frozenset({"pending"}))`, claiming that specific job row
+  by id rather than "the oldest pending job in the table". This plan
+  originally specified `jobs.claim_next(session, worker_id)` plus an
+  assert that the claimed id matched the expected job; implementation
+  review found that depends on the evaluator being the DB's only writer
+  and, worse, lets one stray pending job anywhere in the table fail
+  every later file in a batch run with the same mismatch error --
+  `claim_for_api` keeps the same fenced, rowcount-checked
+  `pending -> active` atomicity without either cost.
 - `await process_job(job_id, deps)`; read back the job's terminal status
   and the verdict row whose `created_at` postdates the run start (spec:
   "this run's verdict"); `RunOutcome` carries job id, status, verdict

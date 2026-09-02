@@ -14,36 +14,54 @@ per `run_file` call.
   a file whose Sonarr-side metadata changed reflects the new state).
   `content_hash` reuses `discovery.hash_file` -- the exact algorithm
   discovery uses, so evaluator-captured files hash identically to
-  production-discovered ones.
+  production-discovered ones. `hash_file` can raise `OSError` for an
+  unreadable `local_path`; `run_file` does not catch it itself -- the
+  CLI's per-file error handler (evaluate harness Task 8) is what's
+  expected to catch and record it, matching discovery's own per-file
+  tolerance.
 - Keeps exactly one `Job` row per file across repeated evaluator runs:
   the court executor's plugin-result cache is scoped by `job_id` (see
   `dag/executor.py`), so minting a fresh job every run would defeat the
   caching the harness's repeat-run workflow depends on. `jobs.create_job`
-  the first time a file is seen, `jobs.requeue` on every later run.
-  `requeue` only has a legal `-> pending` transition from
-  matched/quarantine/inconclusive/error (`jobs.VALID_TRANSITIONS`) -- a
-  job that a prior run walked all the way to `remediated` has no
-  `jobs.py` transition back to `pending`, so `requeue` raises
-  `InvalidTransition` for it. The harness does not work around this: a
-  file whose previous evaluator run remediated it cannot be re-run
-  in-place, and that surfaces as a plain, undisguised error rather than
-  a silent skip or a new job row that would break the cache-scoping
-  invariant above.
-- Claims the job (`jobs.claim_next`) and asserts the claimed id is the
-  job just created/requeued. This harness is the only writer to its
-  scratch DB and runs one file at a time to completion before starting
-  the next, so exactly one job is ever pending at claim time; a mismatch
-  means the harness's own invariants broke and is raised as a hard
-  `RuntimeError`, not retried.
+  the first time a file is seen; on a later run, `jobs.requeue` it from
+  its terminal status -- unless the existing row is already `pending`
+  (a prior run was killed between `create_job` and the claim below), in
+  which case requeue is skipped: `pending -> pending` isn't a legal
+  `jobs.VALID_TRANSITIONS` entry and `requeue` would raise
+  `InvalidTransition` for it, so the existing pending row is just
+  claimed as-is instead. `requeue` otherwise only has a legal
+  `-> pending` transition from matched/quarantine/inconclusive/error
+  (`jobs.VALID_TRANSITIONS`) -- a job that a prior run walked all the
+  way to `remediated` has no `jobs.py` transition back to `pending`, so
+  `requeue` raises `InvalidTransition` for it. The harness does not work
+  around this: a file whose previous run remediated it cannot be re-run
+  in-place. In practice this is unreachable through the evaluate CLI
+  (Task 8 forces `Settings.approval_required=True`, and
+  `scoring.route()` never returns the `remediate` outcome when
+  `flags.approval_required` is set, so a CLI-driven job can never reach
+  `remediated`) -- it only bites a direct caller of `run_file` (a test,
+  or a future non-CLI entry point) that leaves `approval_required` off.
+- Claims the job directly -- `jobs.claim_for_api(session, job,
+  worker_id, from_statuses=frozenset({"pending"}))` -- rather than
+  `jobs.claim_next`'s "claim the oldest pending job in the whole table".
+  `claim_for_api` claims the exact row `run_file` just
+  created/requeued, by id, under the same fenced, rowcount-checked
+  `pending -> active` UPDATE `claim_next` uses, but without either of
+  `claim_next`'s costs here: needing the evaluator to be the DB's only
+  writer, and (worse, for a batch run) one stray pending job anywhere in
+  the table poisoning every later file's claim.
 - Awaits `process_job` (which trusts the lease `run_file` just took --
   see its own docstring), then reads back the job's terminal status and
   the verdict row created after this call's start (`run_start`) -- a
   rerun's court evaluation appends a new verdict rather than replacing
   the old one, so "this run's verdict" means "the newest one, and it
-  must postdate when this call began". `verdict`/`ruling` are `None`
-  when `process_job` released the job to `error` with no verdict written
-  (a claim-build or extraction failure) -- a legitimate, scoreable
-  outcome per `process_job`'s own docstring, not a harness crash.
+  must postdate when this call began" (ties broken by id, in case two
+  verdicts land in the same instant). `verdict`/`ruling` are `None` when
+  `process_job` released the job to `error` with no verdict written (a
+  claim-build or extraction failure) -- a legitimate, scoreable outcome
+  per `process_job`'s own docstring, not a harness crash; an older
+  verdict from a previous run stays in the table, but `run_start`
+  filtering keeps it from being mistaken for this run's.
 """
 
 from __future__ import annotations
@@ -137,16 +155,18 @@ async def run_file(deps: PipelineDeps, resolved: ResolvedFile, local_path: Path)
 
     with deps.session_factory() as session:
         job = session.execute(select(Job).where(Job.file_id == file_id)).scalar_one_or_none()
-        job = jobs.create_job(session, file_id) if job is None else jobs.requeue(session, job)
+        if job is None:
+            job = jobs.create_job(session, file_id)
+        elif job.status != "pending":
+            # A row from a prior run. Already-pending means a prior run
+            # was killed between create_job and this claim -- leave it
+            # alone (pending -> pending isn't a legal jobs.py transition,
+            # so requeue would raise InvalidTransition for it). Anything
+            # else is one of requeue's legal terminal statuses.
+            job = jobs.requeue(session, job)
         job_id = job.id
 
-        claimed = jobs.claim_next(session, deps.worker_id)
-        claimed_id = claimed.id if claimed is not None else None
-        if claimed_id != job_id:
-            raise RuntimeError(
-                f"evaluator expected to claim job {job_id} but claimed {claimed_id!r} -- "
-                "the evaluate harness must be the only writer to its scratch DB"
-            )
+        jobs.claim_for_api(session, job, deps.worker_id, from_statuses=frozenset({"pending"}))
 
     await process_job(job_id, deps)
 
@@ -155,7 +175,7 @@ async def run_file(deps: PipelineDeps, resolved: ResolvedFile, local_path: Path)
         verdict = session.execute(
             select(Verdict)
             .where(Verdict.job_id == job_id, Verdict.created_at >= run_start)
-            .order_by(Verdict.created_at.desc())
+            .order_by(Verdict.created_at.desc(), Verdict.id.desc())
             .limit(1)
         ).scalar_one_or_none()
         ruling = verdict.ruling if verdict is not None else None
