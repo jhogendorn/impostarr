@@ -3,13 +3,20 @@
 Status: draft for review, 2026-09-03. Supersedes
 `docs/specs/2026-09-03-numbering-atlas-design.md` (the in-app atlas), § 5
 of `docs/specs/2026-09-03-episode-identity-collation.md`, and the parts of
-its § 6 that ask providers by number: § 6.2 (the `resources` links replace
-it), the `atlas.record()` step of § 6.3 (maparr has no write API, § 2), and
-the `(tvdb id, episode id, language)` index of § 6.5 (keyed by maparr id
-now). The rest of § 6 (source contract, title and content verification,
-certainty on the result, provider order) is reference-subtitle design and
-stands. The measurements in the collation's § 2 to § 4 are the evidence
-this design rests on and stay where they are.
+its § 6 that ask providers by number: the `search(series,
+number_in_own_system, language)` signature of § 6.1 (a source fetches the
+`resources` links maparr hands it), § 6.2 entirely, the `atlas.record()`
+step of § 6.3 (maparr has no write API, § 2), the `(tvdb id, episode id,
+language)` index of § 6.5 (keyed by maparr id now), and § 6.7's sentence
+that whisper-subs asks in tvdb tuples from the roster (it asks by maparr
+id, § 7 row 4). What stands in § 6 is the verification in § 6.3, the
+certainty and provenance on the result in § 6.4, the content-hash cache
+and manual drop-in precedence in § 6.5, and the provider order in § 6.6.
+The measurements in the collation's § 2 to § 4 are the evidence this
+design rests on and stay where they are, with one interpretation
+superseded: § 2 and § 4 read gestdown's `5/16` answer as addic7ed
+numbering equal to TVDB on that row; § 6.1 below records what the
+listing actually shows.
 
 ## 1. The problem
 
