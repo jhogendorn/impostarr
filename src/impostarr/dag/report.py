@@ -53,6 +53,13 @@ class NodeStats(BaseModel):
     cost: float | None = None
     provider: str | None = None
     model: str | None = None
+    # Additive, executor-stamped: `True`/`False` on every expert-kind report
+    # (served from `_lookup_cache` or freshly `identify()`d, respectively --
+    # see `dag/executor.py`'s "Caching" docstring section). Left at the
+    # default `None` for judge-kind reports, which have no cache status of
+    # their own to claim; existing consumers that don't read this field are
+    # unaffected.
+    cached: bool | None = None
 
 
 class NodeReport(BaseModel):

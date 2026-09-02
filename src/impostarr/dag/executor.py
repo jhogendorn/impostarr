@@ -58,6 +58,25 @@ claimed-key rule against it, unconditionally -- exactly mirroring
 `_run_plugin_stage`'s shape, and necessary because those derivations are
 node-report concerns, not something worth caching separately.
 
+Every expert-kind report leaves this module with an explicit
+`stats.cached` bool -- `True` when `_lookup_cache` served it, `False` for a
+fresh `identify()` call or for either early-return error path in
+`_run_expert` (unknown expert, invalid config), since neither of those
+ever reaches the cache lookup either. This is the evaluate harness's
+scorecard signal ("computed this run" vs "cache-served") and is
+deliberately additive: `NodeStats.cached` defaults to `None` and nothing
+else in this module reads it back, so existing report consumers (adapter,
+`api/routes`, the UI) are unaffected. Judge-kind reports never get
+`cached` stamped by this module -- it stays at `NodeStats`' default `None`
+unless the judge itself copies a child's whole `stats` through verbatim
+(`impostarr_judge_fallback`/`_tier` re-labelling the winning child's stats
+as their own), matching the "Timing" section's rule below that a judge's
+self-set stats survive except `duration_s`. An explicit `False` stamped on
+every judge report would contradict that rule and would actively mislead
+in exactly the fallback/tier case, where the judge's answer *is* its
+winning child's cache-served one -- so `None` ("no cache status of its own
+to report") is the correct default, not `False`.
+
 **Persistence.** Unlike `_run_plugin_stage` (which skips the INSERT on a
 cache hit), this module writes one append-only `plugin_results` row for
 EVERY node evaluation, cache hit or not: `node_path`/`parent_path`/
@@ -196,7 +215,7 @@ from ..plugins.base import (
 from ..plugins.judge import ChildHandle, JudgePlugin
 from .document import CourtDocument, CourtNode
 from .loader import Registry
-from .report import CandidateScore, NodeReport
+from .report import CandidateScore, NodeReport, NodeStats
 
 logger = logging.getLogger(__name__)
 
@@ -420,7 +439,7 @@ class _Executor:
         if loaded is None:
             report = NodeReport(
                 node_path="", plugin=node.plugin, kind="expert", status="error",
-                reason=f"unknown expert {node.plugin!r}",
+                reason=f"unknown expert {node.plugin!r}", stats=NodeStats(cached=False),
             )
             return report, {
                 "plugin_version": "unknown", "input_fingerprint": node_config_fp,
@@ -437,6 +456,7 @@ class _Executor:
             report = NodeReport(
                 node_path="", plugin=node.plugin, kind="expert", status="error",
                 reason=f"invalid config for expert {node.plugin!r}: {exc}",
+                stats=NodeStats(cached=False),
             )
             return report, {
                 "plugin_version": loaded.plugin.version, "input_fingerprint": node_config_fp,
@@ -444,9 +464,10 @@ class _Executor:
             }
 
         fp = self._expert_fingerprint(plugin.name, plugin.version, node_config_fp)
-        cached = self._lookup_cache(plugin.name, fp)
-        if cached is not None:
-            result = cached
+        cached_result = self._lookup_cache(plugin.name, fp)
+        served_from_cache = cached_result is not None
+        if cached_result is not None:
+            result = cached_result
         else:
             try:
                 result = await plugin.identify(
@@ -460,6 +481,7 @@ class _Executor:
         report = NodeReport(
             node_path="", plugin=plugin.name, kind="expert", status=result.status,
             candidates=candidates, reason=result.reason,
+            stats=NodeStats(cached=served_from_cache),
         )
         return report, {
             "plugin_version": plugin.version, "input_fingerprint": fp,
