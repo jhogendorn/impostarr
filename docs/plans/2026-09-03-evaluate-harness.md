@@ -31,14 +31,20 @@ its own commit.
   `RefSubService` construction, currently `create_app` lines ~118–165)
 - Test: `tests/test_bootstrap.py`
 
-`bootstrap.build_engine(settings, *, install_extensions: bool) -> EngineParts`
+`bootstrap.build_engine(settings, *, install_extensions: bool,
+court_path: Path | None = None) -> EngineParts`
 where `EngineParts` is a frozen dataclass:
 `engine, session_factory, registry, court_doc, transcriber, refsub_service,
 refsubs_http_client`. Behavior is a pure extraction of what `create_app`
 does today: `init_db` → `make_session_factory` → (extensions overlay iff
 `install_extensions`) → `load_plugins`/`load_judges`/`build_registry` →
+court loading — `load_court_from_path(court_path, ...)` (Task 6) when
+`court_path` is given, else
 `load_court(settings.court, registry, expert_overrides=settings.experts)`
-(CourtLoaderError wrapped in RuntimeError exactly as now) →
+— with CourtLoaderError wrapped in RuntimeError exactly as now (Task 1
+lands with the parameter accepted but only the entry-point branch;
+Task 6 fills the path branch and tests that `--court` wins over an
+invalid `settings.court`) →
 `load_transcriber` → refsubs cache-dir defaulting + `RefSubService` with a
 `follow_redirects=True` client. `main.py` calls it with
 `install_extensions=True` and keeps building instances/deps/app from the
@@ -80,8 +86,9 @@ docstrings rather than duplicating them.
 - `load_answers(path: Path) -> list[AnswerEntry]` — YAML per the spec
   schema; `AnswerEntry` = `path: Path` + `expect: Expectation`.
 
-- [ ] **Step 1:** Write tests: valid tvdb single + range; scene/absolute
-  accepted (they are `SonarrResolvableSource` members — see spec);
+- [ ] **Step 1:** Write tests: valid tvdb single + range; tmdb, scene
+  and absolute accepted (all `SonarrResolvableSource` members — see
+  spec);
   rejects bare/declared/unknown; resolution against a fixture roster
   (reuse the episode-dict shape from `tests/test_normalize.py`);
   answers YAML round-trip. Run: fails.
@@ -97,6 +104,11 @@ docstrings rather than duplicating them.
 `resolve_file(client: SonarrClient, instance_cfg: SonarrInstance,
 local_path: Path) -> ResolvedFile` where `ResolvedFile` carries the
 matched `EpisodeFile`, its `series_id`, and `episode_ids`.
+
+`Series.path` is not currently modeled (`sonarr/types.py`): add it as a
+nullable field (alias `path`) with fixture updates in this task —
+additive, no behavior change elsewhere; a series without a path cannot
+prefix-match and is skipped.
 
 Behavior: translate the local path to the Sonarr-side path by reversing
 `instance_cfg.path_mappings` (longest local-prefix match — the inverse of
@@ -139,14 +151,18 @@ naming the stage. Cache `all_series`/per-series calls per evaluator run
 - `await process_job(job_id, deps)`; read back the job's terminal status
   and the verdict row whose `created_at` postdates the run start (spec:
   "this run's verdict"); `RunOutcome` carries job id, status, verdict
-  row, and the ruling tree.
+  row, and the ruling tree — verdict and ruling are **nullable**:
+  `process_job` legitimately releases a job to `error` with no verdict
+  (claim-build or extraction failure), and that is a scoreable outcome,
+  not a harness crash.
 
 - [ ] **Step 1:** Tests against a real scratch SQLite (per-test tmp
   `Settings(state_dir=tmp_path)` + `init_db`, the `tests/test_pipeline.py`
   pattern) with `process_job` monkeypatched to a stub that writes a
   verdict + terminal status: first-run create, second-run requeue reuses
   the same job id, this-run verdict selection ignores a pre-existing
-  older verdict. Run: fails.
+  older verdict, and an error-release with no verdict yields a
+  `RunOutcome` with `verdict=None`. Run: fails.
 - [ ] **Step 2:** Implement. Run: passes.
 - [ ] **Step 3:** Commit `feat(evaluate): job lifecycle over the real state machine`.
 
@@ -187,7 +203,9 @@ one internal function — no duplicated checks.
 
 - [ ] **Step 1:** Tests: loads a valid YAML path; rejects a
   credential-shaped config key (same error as entry-point path); unknown
-  expert name fails registry validation. Run: fails.
+  expert name fails registry validation; `build_engine(court_path=...)`
+  uses the path court even when `settings.court` names a nonexistent
+  entry point. Run: fails.
 - [ ] **Step 2:** Implement via refactor. Run: `uv run pytest
   tests/test_court_loader.py -q`, then full suite. Green.
 - [ ] **Step 3:** Commit `feat(dag): load a court document from a YAML path`.
@@ -200,7 +218,9 @@ one internal function — no duplicated checks.
 
 Pure functions over `RunOutcome`s + expectations:
 
-- `score_file(outcome, expected_ids) -> FileScore`: PASS/FAIL (id-set
+- `score_file(outcome, expected_ids) -> FileScore`: a no-verdict
+  terminal `error` scores as FAIL with the job status as the outcome
+  column and empty expert rows. Otherwise: PASS/FAIL (id-set
   equality of verdict target vs expectation — a `matched` outcome
   passes iff the claim ids equal expected ids), outcome, s_claimed,
   s_alt, per-expert top pick + `== truth`, per-expert `cached` flag
