@@ -455,6 +455,16 @@ def _truncate_left(text: str, width: int) -> str:
     return "…" + text[-(width - 1):]
 
 
+def _truncate_right(text: str, width: int) -> str:
+    """Truncate `text` to `width` characters, keeping the LEFT end -- for
+    a comma-joined list (the DEGRADED column) the first-named item, not
+    the tail, is what a reader needs to see; a right-truncated ellipsis
+    keeps it intact instead of mangling it."""
+    if len(text) <= width:
+        return text
+    return text[: width - 1] + "…"
+
+
 def render(
     label: str | None,
     git_describe: str,
@@ -531,7 +541,7 @@ def render_compare(log_path: Path, last_n: int) -> str:
         batch = entry.get("batch", {})
         total = batch.get("total", 0)
         passed = batch.get("passed", 0)
-        degraded = _truncate_left(", ".join(entry.get("degradations") or []), 24)
+        degraded = _truncate_right(", ".join(entry.get("degradations") or []), 24)
         lines.append(
             f"{(entry.get('timestamp') or '')[:19]:<20} "
             f"{(entry.get('label') or '')[:24]:<24} "
