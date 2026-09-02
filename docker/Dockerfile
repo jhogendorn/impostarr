@@ -28,6 +28,21 @@
 # the recommendation for a box whose GPU lives elsewhere. See README GPU
 # section.
 
+# ---- Base image versions --------------------------------------------------
+# Defaults float on the stable series so a dev build tracks upstream; CI
+# passes --build-arg to lock each one (e.g. PYTHON_VERSION=3.12.11,
+# NODE_VERSION=24.7.0, UV_VERSION=0.8.4). Two of these tie stages to each
+# other, which is why they live here rather than inline in each FROM:
+#   PYTHON_VERSION -- python-builder and runtime are the SAME python image.
+#     The venv built in one is copied into the other, which is only sound
+#     when /usr/local/bin/python3.x is the same interpreter on both sides.
+#   DEBIAN_VERSION -- gitsrc and the python images share a release. The git
+#     binaries copied out of gitsrc link against that release's libraries.
+ARG PYTHON_VERSION=3.12
+ARG DEBIAN_VERSION=bookworm
+ARG NODE_VERSION=24
+ARG UV_VERSION=latest
+
 # ---- Stage 0: git, for the parts of it we actually need -------------------
 # Debian's `git` hard-depends on perl, because git-send-email, git-svn and
 # interactive-add are perl scripts. Installing it costs ~90 MB: git 43.8 MB
@@ -39,7 +54,7 @@
 # brings them across in one COPY, ~7 MB. `git-remote-https` is how git
 # names the helper it dispatches an https:// URL to; Debian ships it as
 # this same symlink.
-FROM debian:bookworm-slim AS gitsrc
+FROM debian:${DEBIAN_VERSION}-slim AS gitsrc
 RUN apt-get update && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /out/usr/bin /out/usr/lib/git-core /out/usr/share/git-core \
@@ -49,7 +64,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
  && ln -s git-remote-http /out/usr/lib/git-core/git-remote-https
 
 # ---- Stage 1: web build ---------------------------------------------------
-FROM node:24-slim AS web
+FROM node:${NODE_VERSION}-slim AS web
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
@@ -58,7 +73,13 @@ COPY web/ ./
 RUN npm run build
 
 # ---- Stage 2: python dependency build -------------------------------------
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS python-builder
+# uv comes from its own release image, not the uv:pythonX.Y-* bundle, so
+# this stage is built on the very same python image as the runtime (see
+# PYTHON_VERSION above). It lands at /usr/local/bin/uv, where the runtime's
+# wheel-install step bind-mounts it from.
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uvsrc
+FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS python-builder
+COPY --from=uvsrc /uv /usr/local/bin/uv
 
 # Install into a project-local venv rather than uv's default (which would
 # be relative to the source tree layout). This venv holds DEPENDENCIES ONLY
@@ -111,7 +132,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends binutils \
 # drift. If a future dependency does need one of these, delete it from the
 # list rather than working around the import error.
 RUN find /app/.venv -type d -name tests -prune -exec rm -rf {} + \
- && cd /app/.venv/lib/python3.12/site-packages/scipy \
+ && cd /app/.venv/lib/python3.*/site-packages/scipy \
  && rm -rf stats sparse optimize spatial io signal interpolate ndimage \
        integrate cluster odr constants datasets misc
 
@@ -139,7 +160,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv build --wheel --out-dir /wheels
 
 # ---- Stage 3: runtime -------------------------------------------------------
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS runtime
 
 # `uv` is deliberately NOT copied into this stage. It is a build-time tool
 # only -- `uv sync`/`uv build` in the builder, and the wheel install below,
@@ -150,10 +171,9 @@ FROM python:3.12-slim-bookworm AS runtime
 # change. See plugins/loader.py.
 #
 # libcurl3-gnutls is for git-remote-http (copied in below), which links
-# libcurl-gnutls.so.4 -- NOT the OpenSSL libcurl4 that `curl` pulls in.
-# Installed through apt so its own dependencies are declared, rather than
-# hand-copying the .so and relying on `curl`'s transitive deps to happen to
-# cover them.
+# libcurl-gnutls.so.4 -- not libcurl4, the OpenSSL build. Installed through
+# apt so its own dependencies are declared rather than hand-copied. No
+# `curl` binary: the HEALTHCHECK probes with the interpreter's urllib.
 #
 # Docs and the package cache are stripped in the same layer -- a later RUN
 # could not reclaim them, since layers only add. `! -name copyright` keeps
@@ -162,7 +182,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg \
       mkvtoolnix \
       tesseract-ocr \
-      curl \
       gosu \
       libcurl3-gnutls \
     && find /usr/share/doc -type f ! -name copyright -delete \
@@ -207,14 +226,15 @@ COPY --from=web --chown=impostarr:impostarr /web/dist ./web/dist
 COPY --chmod=755 docker/entrypoint.sh /entrypoint.sh
 
 ENV PATH="/app/.venv/bin:${PATH}" \
-    IMPOSTARR_CONFIG=/config/impostarr.yml \
-    UV_NO_CACHE=1
+    IMPOSTARR_CONFIG=/config/impostarr.yml
 
 VOLUME ["/config", "/assets", "/models", "/media", "/trash"]
 EXPOSE 8484
 
+# urlopen raises on any non-2xx or on connection refused, so a failed probe
+# is a non-zero exit with no shell involved.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS http://localhost:8484/api/v1/healthz || exit 1
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8484/api/v1/healthz', timeout=4)"]
 
 # Stays root: entrypoint.sh always drops to `impostarr` (optionally
 # remapped to PUID/PGID first) via gosu before exec'ing the app — the app
