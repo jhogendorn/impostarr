@@ -102,7 +102,7 @@ async def test_resolve_file_happy_path(tmp_path):
     episode = make_episode(555, 9001)
     client = FakeSonarrClient([series], {42: [ep_file]}, {42: [episode]})
 
-    result = await resolve_file(client, cfg, local_path)
+    result = await resolve_file(ClaimCache(client), cfg, local_path)
 
     assert result.series_id == 42
     assert result.episode_file.id == 9001
@@ -127,7 +127,7 @@ async def test_resolve_file_applies_longest_local_prefix_mapping(tmp_path):
     episode = make_episode(555, 9001)
     client = FakeSonarrClient([series], {42: [ep_file]}, {42: [episode]})
 
-    result = await resolve_file(client, cfg, local_path)
+    result = await resolve_file(ClaimCache(client), cfg, local_path)
 
     assert result.episode_file.path == sonarr_path
 
@@ -137,7 +137,7 @@ async def test_resolve_file_unmapped_local_path_raises_path_mapping_stage(tmp_pa
     client = FakeSonarrClient([], {}, {})
 
     with pytest.raises(ClaimError, match=r"^path mapping: no mapping covers"):
-        await resolve_file(client, cfg, tmp_path / "tv" / "Show" / "ep.mkv")
+        await resolve_file(ClaimCache(client), cfg, tmp_path / "tv" / "Show" / "ep.mkv")
 
 
 async def test_resolve_file_ambiguous_path_mapping_raises_path_mapping_stage(tmp_path):
@@ -155,7 +155,7 @@ async def test_resolve_file_ambiguous_path_mapping_raises_path_mapping_stage(tmp
     client = FakeSonarrClient([], {}, {})
 
     with pytest.raises(ClaimError, match=r"^path mapping: ambiguous"):
-        await resolve_file(client, cfg, local_path)
+        await resolve_file(ClaimCache(client), cfg, local_path)
 
 
 async def test_resolve_file_unknown_file_raises_episodefile_stage(tmp_path):
@@ -168,7 +168,7 @@ async def test_resolve_file_unknown_file_raises_episodefile_stage(tmp_path):
     client = FakeSonarrClient([series], {42: [ep_file]}, {42: []})
 
     with pytest.raises(ClaimError, match=r"^episodefile: no episode file matches"):
-        await resolve_file(client, cfg, local_path)
+        await resolve_file(ClaimCache(client), cfg, local_path)
 
 
 async def test_resolve_file_multiple_episodefile_matches_raises_episodefile_stage(tmp_path):
@@ -182,7 +182,7 @@ async def test_resolve_file_multiple_episodefile_matches_raises_episodefile_stag
     client = FakeSonarrClient([series], {42: [ep_file_a, ep_file_b]}, {42: []})
 
     with pytest.raises(ClaimError, match=r"^episodefile: ambiguous"):
-        await resolve_file(client, cfg, local_path)
+        await resolve_file(ClaimCache(client), cfg, local_path)
 
 
 async def test_resolve_file_no_series_match_raises_series_stage(tmp_path):
@@ -193,7 +193,7 @@ async def test_resolve_file_no_series_match_raises_series_stage(tmp_path):
     client = FakeSonarrClient([series], {}, {})
 
     with pytest.raises(ClaimError, match=r"^series: no series path prefixes"):
-        await resolve_file(client, cfg, local_path)
+        await resolve_file(ClaimCache(client), cfg, local_path)
 
 
 async def test_resolve_file_ambiguous_series_prefix_raises_series_stage(tmp_path):
@@ -205,7 +205,7 @@ async def test_resolve_file_ambiguous_series_prefix_raises_series_stage(tmp_path
     client = FakeSonarrClient([series_a, series_b], {}, {})
 
     with pytest.raises(ClaimError, match=r"^series: ambiguous"):
-        await resolve_file(client, cfg, local_path)
+        await resolve_file(ClaimCache(client), cfg, local_path)
 
 
 async def test_resolve_file_series_prefix_picks_longest_when_nested(tmp_path):
@@ -221,7 +221,7 @@ async def test_resolve_file_series_prefix_picks_longest_when_nested(tmp_path):
     episode = make_episode(555, 9001)
     client = FakeSonarrClient([outer, inner], {2: [ep_file]}, {2: [episode]})
 
-    result = await resolve_file(client, cfg, local_path)
+    result = await resolve_file(ClaimCache(client), cfg, local_path)
 
     assert result.series_id == 2
 
@@ -237,7 +237,7 @@ async def test_resolve_file_series_without_path_is_skipped(tmp_path):
     episode = make_episode(555, 9001)
     client = FakeSonarrClient([unpathed, series], {42: [ep_file]}, {42: [episode]})
 
-    result = await resolve_file(client, cfg, local_path)
+    result = await resolve_file(ClaimCache(client), cfg, local_path)
 
     assert result.series_id == 42
 
@@ -253,7 +253,7 @@ async def test_resolve_file_no_episode_links_raises_episodes_stage(tmp_path):
     client = FakeSonarrClient([series], {42: [ep_file]}, {42: []})
 
     with pytest.raises(ClaimError, match=r"^episodes: no episode links"):
-        await resolve_file(client, cfg, local_path)
+        await resolve_file(ClaimCache(client), cfg, local_path)
 
 
 async def test_resolve_file_excludes_episodes_without_has_file(tmp_path):
@@ -269,7 +269,7 @@ async def test_resolve_file_excludes_episodes_without_has_file(tmp_path):
     episode_b = make_episode(556, 9001, episodeNumber=2, hasFile=False)
     client = FakeSonarrClient([series], {42: [ep_file]}, {42: [episode_a, episode_b]})
 
-    result = await resolve_file(client, cfg, local_path)
+    result = await resolve_file(ClaimCache(client), cfg, local_path)
 
     assert result.episode_ids == frozenset({555})
 
@@ -289,8 +289,8 @@ async def test_claim_cache_reuses_reads_across_calls_in_same_series(tmp_path):
     )
 
     cache = ClaimCache(client)
-    result_a = await resolve_file(client, cfg, tmp_path / "tv" / "Show" / "ep1.mkv", cache=cache)
-    result_b = await resolve_file(client, cfg, tmp_path / "tv" / "Show" / "ep2.mkv", cache=cache)
+    result_a = await resolve_file(cache, cfg, tmp_path / "tv" / "Show" / "ep1.mkv")
+    result_b = await resolve_file(cache, cfg, tmp_path / "tv" / "Show" / "ep2.mkv")
 
     assert result_a.episode_ids == frozenset({555})
     assert result_b.episode_ids == frozenset({556})

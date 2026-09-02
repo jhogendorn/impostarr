@@ -26,8 +26,12 @@ or ambiguous result:
 `ClaimCache` memoizes one `SonarrClient`'s `all_series()`/`episode_files()`/
 `episodes()` reads across `resolve_file` calls within one evaluator run:
 Sonarr's roster is read-only for the life of a run, so re-fetching it once
-per answers-file row would be pure waste. Pass one explicitly across a
-batch; omitted, `resolve_file` builds a fresh (uncached) one per call.
+per answers-file row would be pure waste. `resolve_file` takes a `cache`
+as its only Sonarr handle -- there is no separate `client` parameter,
+since the cache already carries the client it wraps (a bare `client`
+parameter alongside `cache` would go unused whenever a cache is passed,
+which is every real call site). A one-off caller with no batch to
+amortize across just wraps its client in a throwaway `ClaimCache(client)`.
 """
 
 from __future__ import annotations
@@ -156,16 +160,12 @@ def _find_episode_file(files: list[EpisodeFile], sonarr_path: PurePosixPath) -> 
 
 
 async def resolve_file(
-    client: SonarrClient,
+    cache: ClaimCache,
     instance_cfg: SonarrInstance,
     local_path: Path,
-    cache: ClaimCache | None = None,
 ) -> ResolvedFile:
     """Resolve `local_path` to what `instance_cfg`'s Sonarr believes it
     is. See the module docstring for the stage-by-stage contract."""
-    if cache is None:
-        cache = ClaimCache(client)
-
     sonarr_path = _translate_local_path(instance_cfg, local_path)
 
     all_series = await cache.all_series()
