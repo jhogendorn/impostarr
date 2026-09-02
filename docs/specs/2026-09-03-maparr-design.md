@@ -81,11 +81,11 @@ maparr says where to look; it never learns what was found there.
     {"absolute": 74}
   ],
   "alt": {
-    "tvdb":      {"id": 560991, "season": 5, "episode": 16, "absolute": 74, "url": "https://thetvdb.com/series/american-dad/episodes/560991"},
-    "tvmaze":    {"id": 14200,  "season": 4, "episode": 16, "url": "https://www.tvmaze.com/episodes/14200/american-dad-4x16-delorean-story-an"},
-    "scene":     {"season": 4, "episode": 16, "unverified": false},
-    "addic7ed":  {"season": 4, "episode": 9, "url": "https://api.gestdown.info/subtitles/get/03252928-d96f-4daa-a37c-5f250a677022/4/9/English"},
-    "sonarr":    {"main": {"id": 699}}
+    "tvdb":      {"id": 560991, "season": 5, "episode": 16, "absolute": 74, "join": "spine", "url": "https://thetvdb.com/series/american-dad/episodes/560991"},
+    "tvmaze":    {"id": 14200,  "season": 4, "episode": 16, "join": "title", "url": "https://www.tvmaze.com/episodes/14200/american-dad-4x16-delorean-story-an"},
+    "scene":     {"season": 4, "episode": 16, "join": "spine", "unverified": false},
+    "addic7ed":  {"season": 4, "episode": 9, "join": "title", "url": "https://api.gestdown.info/subtitles/get/03252928-d96f-4daa-a37c-5f250a677022/4/9/English"},
+    "sonarr":    {"main": {"id": 699, "join": "spine"}}
   },
   "resources": {
     "subtitles": {
@@ -128,7 +128,15 @@ Rules:
   this show, a seasonless "episode 74" included.
 - `alt` holds one entry per system whose listing joined to the item
   (§ 6.2): the system's own id where it has one, its `season`/`episode`
-  and/or `absolute`, and a link where the system has a page. Sonarr
+  and/or `absolute`, a link where the system has a page, and `join`, the
+  mechanism that put the entry on this row: `spine` when the entry
+  arrived on the listing that minted the row (Sonarr in v1, which carries
+  `tvdb`, `scene` and its own id together), else `id`, `title` or `date`
+  for pass 0, 1 or 2 of § 6.2. `join` is what a consumer weighs an entry
+  by: an id join is exact, a title join is strong, a date join is the
+  weakest, since dates collide and on 7% of series TVDB's order is not
+  air order (collation § 3). It is also how a wrong or missing entry is
+  explained from the document alone. Sonarr
   entries are keyed by instance name and carry the id only: Sonarr is a
   handle, not a numbering, since its numbers are TVDB's and appear as the
   `tvdb` entry. `scene` carries `unverified: true` when Sonarr flags the
@@ -162,12 +170,12 @@ Rules:
   "synopsis": "...",
   "episodes": 401,
   "alt": {
-    "tvdb":     {"id": 73141, "url": "https://thetvdb.com/series/american-dad"},
-    "tvmaze":   {"id": 215,   "url": "https://www.tvmaze.com/shows/215/american-dad"},
-    "imdb":     {"id": "tt0397306", "url": "https://www.imdb.com/title/tt0397306/"},
-    "tmdb":     {"id": 1433},
-    "addic7ed": {"id": "03252928-d96f-4daa-a37c-5f250a677022"},
-    "sonarr":   {"main": {"id": 4}}
+    "tvdb":     {"id": 73141, "join": "spine", "url": "https://thetvdb.com/series/american-dad"},
+    "tvmaze":   {"id": 215,   "join": "id", "url": "https://www.tvmaze.com/shows/215/american-dad"},
+    "imdb":     {"id": "tt0397306", "join": "spine", "url": "https://www.imdb.com/title/tt0397306/"},
+    "tmdb":     {"id": 1433, "join": "spine"},
+    "addic7ed": {"id": "03252928-d96f-4daa-a37c-5f250a677022", "join": "id"},
+    "sonarr":   {"main": {"id": 4, "join": "spine"}}
   }
 }
 ```
@@ -295,6 +303,10 @@ Every source's listing is joined to the show's existing episodes:
    Unmatched episodes on maparr's side simply lack that system in `alt`.
 5. No positional or ordinal fallback, ever. Guessing by position is the
    cross-source comparison this service exists to prevent.
+
+Each pass stamps its name on the `alt` entry it produces (`join`, § 3.1);
+entries carried by the minting listing are `spine`. Show-level entries
+join on ids, so in v1 every show `alt` entry is `spine` or `id`.
 
 Title normalisation: lowercase; drop punctuation; drop a leading article;
 canonicalise part markers so `(1)`, `Part I`, `Part 1`, `Pt. 1` are one
@@ -436,7 +448,8 @@ manual import, blocklist, search.
   release can be read in 2012's TVDB numbering.
 - Wikipedia, TMDB, AniDB, tvsubtitles sources.
 - A UI beyond the API. The one screen worth having is the per-show grid,
-  episodes by systems, gaps and conflicts visible.
+  episodes by systems, cells coloured by `join`, gaps and conflicts
+  visible.
 - A hosted, community instance; the schema is mappings-only so a local
   instance could sync from one later.
 - Bazarr or Sonarr consuming maparr. Nothing in the API is shaped for them
@@ -450,11 +463,12 @@ manual import, blocklist, search.
   same-day two-parter (`Emissary (1)` / `Emissary, Part I`); a two-parter
   listed as one episode by one system and two by another; title
   collisions; date collisions; a TVmaze extra that gets no id; the
-  recorded American Dad gestdown seasons 4 to 6 (a fourth season
-  boundary, `Delorean StoryAn` joining under normalisation, `Bully for
-  Steeve` not joining and leaving its row without `addic7ed`); a stray
-  upload at a position outside the listing appearing in `resources` and
-  never in `alt`.
+  recorded American Dad gestdown seasons 4 to 6 (season boundaries
+  matching no other system, `Delorean StoryAn` joining under
+  normalisation, `Bully for Steeve` not joining and leaving its row
+  without `addic7ed`); a stray upload at a position outside the listing
+  appearing in `resources` and never in `alt`; every `alt` entry carrying
+  the `join` of the pass that made it, `spine` for the minting listing.
 - Query semantics: nested equality, array-any on `aka` for both element
   shapes, normalised `title`, AND across terms, empty array on no match,
   empty query as a listing.
