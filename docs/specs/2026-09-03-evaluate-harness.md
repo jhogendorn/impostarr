@@ -31,13 +31,13 @@ engine's.
 
 ## CLI
 
-One module, two forms:
+One module: single-file and batch evaluation, plus `--compare`:
 
 ```sh
 # single file
 uv run python -m impostarr.evaluate /media/.../S05E18.mkv \
     --expect tvdb:S05E18 --config eval.yml [--court path/to/court.yml] \
-    [--label "logodds, penalty off"] [--verbose]
+    [--label "logodds, penalty off"] [--verbose] [--allow-degraded]
 
 # batch
 uv run python -m impostarr.evaluate --answers s05.yml --config eval.yml \
@@ -60,6 +60,9 @@ uv run python -m impostarr.evaluate --compare [N] --config eval.yml
   load-from-path that shares every check). Without the flag, editing
   `src/impostarr_court_default/court.yml` in the working tree is
   equivalent.
+- A config with `db.dsn` set is refused at startup: evaluation writes
+  jobs/verdicts and must never land in a shared or production DB — the
+  scratch DB is always the `state_dir` SQLite default.
 - `state_dir` holds the scratch SQLite DB; extracted asset files go to
   `assets_dir`, which the evaluator defaults to `<state_dir>/assets` when
   the config doesn't set it. Both persistent by design: the second run of
