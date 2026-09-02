@@ -193,6 +193,7 @@ export interface NodeStats {
   cost: number | null
   provider: string | null
   model: string | null
+  cached: boolean | null
 }
 
 /** One node of the court ruling tree — mirrors `impostarr.dag.report.NodeReport`
