@@ -62,6 +62,16 @@ per `run_file` call.
   per `process_job`'s own docstring, not a harness crash; an older
   verdict from a previous run stays in the table, but `run_start`
   filtering keeps it from being mistaken for this run's.
+- Carries `resolved.episode_ids` through as `claimed_ids` -- production
+  truth about what Sonarr says this file is, from `claims.resolve_file`,
+  not anything the court measured. `evaluate.scorecard.score_file` uses
+  it to grade a `matched` outcome against an expectation. It deliberately
+  does NOT come from the ruling tree: a ruling's `evidence["claimed"]`
+  flags are plugin-authored (any expert can attach arbitrary evidence to
+  any candidate), so trusting them as the source of truth for scoring
+  would let a misbehaving or malicious plugin invert a PASS/FAIL verdict.
+  `claimed_ids` is the one field on `RunOutcome` that never depends on
+  what ran inside the court.
 """
 
 from __future__ import annotations
@@ -84,13 +94,18 @@ from .claims import ResolvedFile
 @dataclass(frozen=True)
 class RunOutcome:
     """One `run_file` call's result: the job it ran, the job's terminal
-    status, and this run's verdict. `verdict`/`ruling` are `None` for an
-    error release with no verdict written -- see the module docstring."""
+    status, this run's verdict, and the resolved Sonarr claim
+    (`claimed_ids`) the file was run against. `verdict`/`ruling` are
+    `None` for an error release with no verdict written -- see the module
+    docstring. `claimed_ids` is always populated (claim resolution happens
+    before the job is even created) and is production truth, never
+    derived from the ruling -- see the module docstring's note on why."""
 
     job_id: int
     status: str
     verdict: Verdict | None
     ruling: dict | None
+    claimed_ids: frozenset[int]
 
 
 def _upsert_instance(session: Session, instance_cfg: SonarrInstance) -> Instance:
@@ -180,4 +195,7 @@ async def run_file(deps: PipelineDeps, resolved: ResolvedFile, local_path: Path)
         ).scalar_one_or_none()
         ruling = verdict.ruling if verdict is not None else None
 
-    return RunOutcome(job_id=job_id, status=status, verdict=verdict, ruling=ruling)
+    return RunOutcome(
+        job_id=job_id, status=status, verdict=verdict, ruling=ruling,
+        claimed_ids=resolved.episode_ids,
+    )

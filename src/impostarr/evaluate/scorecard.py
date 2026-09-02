@@ -5,10 +5,11 @@ no DB access, no printing; `render`/`render_compare` build strings, the
 CLI (Task 8) is what prints them.
 
 **Field-set design (owned by this module).** `FileScore` carries: `job_id`,
-an optional `path` (a display label the CLI attaches -- `score_file` never
-receives one, since its signature is fixed at `(outcome, expected_ids)`;
-`path` is a keyword-only extra), `outcome` (the verdict's routing outcome,
-or the job's terminal status when there is no verdict -- one column, not
+an optional `path` (a display label the CLI attaches after scoring --
+`score_file`'s own two positional arguments are exactly `(outcome,
+expected_ids)` per the plan; `path` is a keyword-only extra with no effect
+on scoring, display only), `outcome` (the verdict's routing outcome, or
+the job's terminal status when there is no verdict -- one column, not
 two, matching the spec's "the job status as the outcome column" wording
 for the no-verdict case), `passed`, `s_claimed`/`s_alt` (copied verbatim
 from the verdict row, never recomputed), `experts` (one `ExpertScore` per
@@ -32,32 +33,44 @@ inconclusive explicitly decline to decide, and a `remediate` verdict's
 (`pipeline.py`'s `not decision.auto` guard) so there is nothing on the
 verdict row itself to compare for an auto-remediated one anyway.
 
-**Where "the claim" comes from.** `score_file` never receives the file's
-claimed episode ids as a parameter (its signature is fixed at
-`(outcome, expected_ids)`), so they are read back off the ruling tree
-itself: the executor's claimed-key rule (`dag/executor.py`) stamps
-`evidence["claimed"] = True` on every candidate that normalizes to the
-job's claimed episode-id set, and appends a derived zero-confidence one
-if no real candidate did -- guaranteeing at least one such candidate on
-every `ok` expert node. `_claimed_ids` walks the tree depth-first and
-returns the first one it finds. `route()` never returns `matched` unless
-`applicable_count > 0` (an all-`None` `ScoreSheet` routes `inconclusive`),
-so a `matched` outcome always has at least one `ok` expert node to find
-this on.
+**Where "the claim" comes from.** `score_file` reads `outcome.claimed_ids`
+-- `runner.RunOutcome`'s field carrying the resolved Sonarr claim
+(`claims.ResolvedFile.episode_ids`, threaded through by `run_file`) --
+rather than deriving it from the ruling tree. An earlier version of this
+module instead walked the tree for a `CandidateScore` with
+`evidence["claimed"] = True` and trusted that as the claim; that was
+unsound, because `evidence` is plugin-authored (any expert can attach
+arbitrary keys to any candidate it reports, including a rogue
+`claimed: True` on the wrong key), so a misbehaving or malicious plugin
+could invert a PASS/FAIL grade. `claimed_ids` is production truth from
+Sonarr, resolved before the court ever runs, and is never something the
+court measured or reported -- see `runner.py`'s docstring for the full
+argument. Compare `dag/adapter.py`'s `sheet_from_ruling()`, which takes
+its claimed key as a parameter from job context for exactly the same
+reason, never derived from the tree it's scoring.
 
 **Top-pick mapping.** A ruling's `CandidateScore.key` is one of
 `InSeriesCandidate`/`CrossSeriesCandidate`/`JunkCandidate`
 (`impostarr.candidates`); `candidates.candidate_key()` turns any of the
 three into its canonical hashable key -- `frozenset[int]` for in-series,
 a `("cross", ...)`/`("junk",)` tuple otherwise. An expert's "top pick" is
-its highest-confidence candidate's key (tie-broken by ascending
-`scoring._key_repr()`, exactly `dag/adapter.py`'s tie-break), and
+its highest-confidence NON-derived candidate's key (tie-broken by
+ascending `scoring._key_repr()`, exactly `dag/adapter.py`'s tie-break).
+Two cases are deliberately excluded and score `None` instead of a key:
+`derived=True` candidates (the executor's claimed-key-rule synthetic
+zero, `dag/executor.py`) never enter consideration at all, and if every
+remaining real candidate has `confidence == 0.0` the top pick is also
+`None` -- an all-derived node never actually looked at anything, and an
+all-zero-confidence node never favored one candidate over another, so
+counting either as "picked the claimed key" would silently score a
+non-functional expert as 100% accurate on a correctly-filed library.
 "equals truth" is a plain `==` against `expected_ids` -- always `False`
 for a non-`frozenset` key without any special-casing, since a tuple never
 equals a frozenset in Python. A `status != "ok"` expert node (abstain,
-error, skipped) has no candidates at all (`NodeReport`'s own validator),
-so its top pick is `None` and it never counts toward
-`BatchScore.expert_accuracy`'s denominator -- it had no opinion to score.
+error, skipped) has no candidates at all (`NodeReport`'s own validator)
+and so likewise has no top pick. `BatchScore.expert_accuracy`'s
+denominator is exactly "nodes with a non-`None` top pick" -- whatever the
+reason, a `None` top pick means no opinion to score.
 
 **Derived counting.** `derived_count` is the number of `CandidateScore`s
 with `derived=True` anywhere in the tree (any status, any kind) -- almost
@@ -70,17 +83,41 @@ to the given path (the CLI derives `<state_dir>/runs.jsonl`, per the
 spec). `CandidateKey` values (frozensets, tuples) aren't JSON-native, so
 `_jsonify` recursively converts them (frozenset -> sorted list, tuple ->
 list) at the log-writing boundary only; every in-memory computation above
-works with the real Python types. `render_compare` reads the raw JSON
-dicts back and formats them directly -- it never reconstructs
-`FileScore`/`BatchScore` objects, since rendering is display-only and the
-logged dict already carries everything `render_compare` needs.
+works with the real Python types. `aggregate()` returns `confusion` with
+both outer `PASS`/`FAIL` keys always present and each inner outcome-name
+key in sorted order, so two runs with identical counts produce
+byte-identical `confusion` JSON regardless of what order the files were
+scored in. `render_compare` reads the raw JSON dicts back and formats
+them directly -- it never reconstructs `FileScore`/`BatchScore` objects,
+since rendering is display-only and the logged dict already carries
+everything `render_compare` needs.
+
+**Verbose rendering.** `render(..., verbose=True)` (Task 8's `--verbose`
+flag's home) additionally prints, under each file's summary row, its
+abstain/error/derived counts and one line per expert (`node_path`,
+`plugin`, `status`, `top_pick` formatted via `scoring._key_repr()`,
+`correct`, `cached`) -- exactly the per-file detail `score_file` computes
+but the default table omits, per the spec's "the scorecard is the
+artifact" framing.
 
 **Degradation visibility.** `degradations` (the preflight's waived
 prerequisite names, always `[]` for a clean run) is threaded verbatim
-through `append_run_log` into the JSON line, and both `render` and
-`render_compare` print a `DEGRADED:` line/column whenever it is
-non-empty -- never silently, so a degraded run can never be mistaken for
-a clean one from the scorecard alone.
+through `append_run_log` into the JSON line. `render` prints a
+`DEGRADED:` line naming them whenever the list is non-empty;
+`render_compare`'s DEGRADED column does the same (comma-joined,
+truncated) rather than a bare yes/no flag, so which prerequisite was
+waived is visible without re-opening the log. Neither ever renders
+silently, so a degraded run can never be mistaken for a clean one from
+the scorecard alone.
+
+**Formatting notes.** `render`'s PATH column and `render_compare`'s
+COURT column truncate long values from the LEFT (`_truncate_left`,
+keeping the tail), so a deeply-nested file path or court-YAML path keeps
+its meaningful filename instead of losing it to a right-truncated
+ellipsis. `render_compare(log_path, last_n)` guards `last_n <= 0`
+explicitly rather than falling through to Python's `list[-0:]` quirk
+(`-0 == 0`, so a naive `entries[-last_n:]` would return everything, not
+nothing, for `last_n=0`).
 """
 
 from __future__ import annotations
@@ -161,23 +198,22 @@ def _walk(node: NodeReport):
         yield from _walk(child)
 
 
-def _claimed_ids(root: NodeReport) -> frozenset[int] | None:
-    for node in _walk(root):
-        for cand in node.candidates:
-            if cand.evidence.get("claimed") is True:
-                key = candidate_key(cand.key)
-                if isinstance(key, frozenset):
-                    return key
-    return None
-
-
 def _top_candidate(node: NodeReport):
-    if not node.candidates:
+    """The node's highest-confidence non-derived candidate, tie-broken by
+    ascending key-repr -- or `None` if it reported no real candidates at
+    all, or every real candidate it reported was zero-confidence. See the
+    module docstring's "Top-pick mapping" section for why both of those
+    count as "no pick", not "picked the claimed key"."""
+    real = [c for c in node.candidates if not c.derived]
+    if not real:
         return None
-    return max(
-        sorted(node.candidates, key=lambda c: _key_repr(candidate_key(c.key))),
+    top = max(
+        sorted(real, key=lambda c: _key_repr(candidate_key(c.key))),
         key=lambda c: c.confidence,
     )
+    if top.confidence == 0.0:
+        return None
+    return top
 
 
 def _expert_rows(root: NodeReport, expected_ids: frozenset[int]) -> list[ExpertScore]:
@@ -241,11 +277,15 @@ def score_file(
         )
 
     verdict = outcome.verdict
+    # claimed_ids is production truth (see the module docstring), so PASS
+    # is computable whether or not a ruling exists.
+    passed = verdict.outcome == "matched" and outcome.claimed_ids == expected_ids
+
     if outcome.ruling is None:
         # A verdict exists but never ran a court (human-sourced today;
         # ruling is nullable for any future non-court verdict source too).
         return FileScore(
-            job_id=outcome.job_id, path=path, outcome=verdict.outcome, passed=False,
+            job_id=outcome.job_id, path=path, outcome=verdict.outcome, passed=passed,
             s_claimed=verdict.s_claimed, s_alt=verdict.s_alt, experts=[],
             abstain_count=0, error_count=0, derived_count=0,
             duration_s=0.0, tokens_in=0, tokens_out=0, cost=0.0,
@@ -255,11 +295,6 @@ def score_file(
     abstain_count, error_count, derived_count = _tree_counts(root)
     duration_s, tokens_in, tokens_out, cost = _tree_stats_totals(root)
     experts = _expert_rows(root, expected_ids)
-
-    passed = False
-    if verdict.outcome == "matched":
-        claimed = _claimed_ids(root)
-        passed = claimed is not None and claimed == expected_ids
 
     return FileScore(
         job_id=outcome.job_id, path=path, outcome=verdict.outcome, passed=passed,
@@ -285,7 +320,11 @@ def aggregate(scores: list[FileScore]) -> BatchScore:
         tokens_out += score.tokens_out
         cost += score.cost
         for expert in score.experts:
-            if expert.status != "ok":
+            # A `None` top pick means no opinion to score, regardless of
+            # *why* -- non-ok status, all-derived, or all-zero-confidence
+            # (see `_top_candidate`'s docstring) -- so it never enters the
+            # denominator.
+            if expert.top_pick is None:
                 continue
             plugin, correct, total = expert_totals.get(expert.node_path, (expert.plugin, 0, 0))
             expert_totals[expert.node_path] = (
@@ -296,6 +335,10 @@ def aggregate(scores: list[FileScore]) -> BatchScore:
         ExpertAccuracy(node_path=node_path, plugin=plugin, correct=correct, total=total)
         for node_path, (plugin, correct, total) in sorted(expert_totals.items())
     ]
+    # Sorted (both the fixed outer PASS/FAIL keys and each inner
+    # outcome-name key) for a byte-stable runs.jsonl -- see the module
+    # docstring's "Run log / JSON shape" section.
+    confusion = {bucket: dict(sorted(inner.items())) for bucket, inner in confusion.items()}
 
     return BatchScore(
         total=len(scores),
@@ -398,14 +441,32 @@ def _fmt_score(value: float | None) -> str:
     return f"{value:.3f}" if value is not None else "-"
 
 
+def _fmt_key(key: CandidateKey | None) -> str:
+    return _key_repr(key) if key is not None else "-"
+
+
+def _truncate_left(text: str, width: int) -> str:
+    """Truncate `text` to `width` characters, keeping the RIGHT end -- a
+    file path's meaningful tail (the filename) survives; a long parent
+    directory gets the ellipsis instead. See the module docstring's
+    "Formatting notes" section."""
+    if len(text) <= width:
+        return text
+    return "…" + text[-(width - 1):]
+
+
 def render(
     label: str | None,
     git_describe: str,
     court_ref: str,
     scores: list[FileScore],
     degradations: list[str],
+    *,
+    verbose: bool = False,
 ) -> str:
-    """Render one run's scorecard as plain text."""
+    """Render one run's scorecard as plain text. `verbose=True` (Task 8's
+    `--verbose`) additionally prints each file's per-expert rows and
+    abstain/error/derived counts -- see the module docstring."""
     batch = aggregate(scores)
     lines = [
         f"Run: {label or '(unlabeled)'}  court={court_ref}  git={git_describe}",
@@ -418,11 +479,21 @@ def render(
         f"{'S_CLAIMED':>10} {'S_ALT':>10}"
     )
     for score in scores:
-        path_disp = (score.path or f"job:{score.job_id}")[:40]
+        path_disp = _truncate_left(score.path or f"job:{score.job_id}", 40)
         lines.append(
             f"{score.job_id:>8} {path_disp:<40} {'PASS' if score.passed else 'FAIL':<6} "
             f"{score.outcome:<12} {_fmt_score(score.s_claimed):>10} {_fmt_score(score.s_alt):>10}"
         )
+        if verbose:
+            lines.append(
+                f"    abstain={score.abstain_count} error={score.error_count} "
+                f"derived={score.derived_count}"
+            )
+            for e in score.experts:
+                lines.append(
+                    f"    expert {e.node_path} ({e.plugin}) status={e.status} "
+                    f"top_pick={_fmt_key(e.top_pick)} correct={e.correct} cached={e.cached}"
+                )
     lines.append("")
     lines.append(f"Totals: {batch.passed}/{batch.total} passed")
     lines.append("Confusion (result x outcome):")
@@ -445,6 +516,8 @@ def render_compare(log_path: Path, last_n: int) -> str:
     the raw JSON dicts `append_run_log` wrote -- no `FileScore`/
     `BatchScore` reconstruction, since rendering only ever displays what
     was logged."""
+    if last_n <= 0:
+        return "No runs requested."
     if not log_path.exists():
         return "No runs recorded."
     raw_lines = [line for line in log_path.read_text().splitlines() if line.strip()]
@@ -452,18 +525,18 @@ def render_compare(log_path: Path, last_n: int) -> str:
     if not entries:
         return "No runs recorded."
 
-    header = f"{'WHEN':<20} {'LABEL':<24} {'COURT':<16} {'GIT':<16} {'PASS':>9} {'DEGRADED':<10}"
+    header = f"{'WHEN':<20} {'LABEL':<24} {'COURT':<16} {'GIT':<16} {'PASS':>9} {'DEGRADED':<24}"
     lines = [header]
     for entry in entries:
         batch = entry.get("batch", {})
         total = batch.get("total", 0)
         passed = batch.get("passed", 0)
-        degraded = "yes" if entry.get("degradations") else ""
+        degraded = _truncate_left(", ".join(entry.get("degradations") or []), 24)
         lines.append(
             f"{(entry.get('timestamp') or '')[:19]:<20} "
             f"{(entry.get('label') or '')[:24]:<24} "
-            f"{(entry.get('court_ref') or '')[:16]:<16} "
+            f"{_truncate_left(entry.get('court_ref') or '', 16):<16} "
             f"{(entry.get('git_describe') or '')[:16]:<16} "
-            f"{f'{passed}/{total}':>9} {degraded:<10}"
+            f"{f'{passed}/{total}':>9} {degraded:<24}"
         )
     return "\n".join(lines)

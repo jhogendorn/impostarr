@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from impostarr.candidates import InSeriesCandidate
+from impostarr.candidates import InSeriesCandidate, JunkCandidate
 from impostarr.dag.report import CandidateScore, NodeReport, NodeStats
 from impostarr.evaluate.runner import RunOutcome
 from impostarr.evaluate.scorecard import (
@@ -114,8 +114,17 @@ def _verdict(*, outcome: str, s_claimed=None, s_alt=None, ruling: dict | None = 
     )
 
 
-def _outcome(*, job_id=1, status: str, verdict: Verdict | None, ruling: dict | None) -> RunOutcome:
-    return RunOutcome(job_id=job_id, status=status, verdict=verdict, ruling=ruling)
+def _outcome(
+    *,
+    job_id=1,
+    status: str,
+    verdict: Verdict | None,
+    ruling: dict | None,
+    claimed_ids: frozenset[int] = CLAIMED,
+) -> RunOutcome:
+    return RunOutcome(
+        job_id=job_id, status=status, verdict=verdict, ruling=ruling, claimed_ids=claimed_ids
+    )
 
 
 # -- score_file -------------------------------------------------------------
@@ -191,16 +200,28 @@ def test_no_verdict_error_scores_fail_with_job_status_as_outcome():
     assert score.derived_count == 0
 
 
-def test_verdict_without_ruling_scores_fail_with_empty_experts():
+def test_verdict_without_ruling_still_scores_via_claimed_ids():
     # Human-sourced verdicts (or any future non-court verdict) never ran a
-    # court -- ruling stays None even though a verdict row exists.
+    # court -- ruling stays None even though a verdict row exists. PASS/FAIL
+    # is still computable, though: claimed_ids lives on RunOutcome, not the
+    # ruling, so a matched outcome with no ruling can still be graded.
     verdict = _verdict(outcome="matched", s_claimed=None, s_alt=None, ruling=None)
-    outcome = _outcome(status="matched", verdict=verdict, ruling=None)
+    outcome = _outcome(status="matched", verdict=verdict, ruling=None, claimed_ids=CLAIMED)
 
     score = score_file(outcome, CLAIMED)
 
-    assert score.passed is False
+    assert score.passed is True
     assert score.outcome == "matched"
+    assert score.experts == []
+
+
+def test_verdict_without_ruling_fails_when_claim_mismatches_expectation():
+    verdict = _verdict(outcome="matched", ruling=None)
+    outcome = _outcome(status="matched", verdict=verdict, ruling=None, claimed_ids=CLAIMED)
+
+    score = score_file(outcome, ALT)
+
+    assert score.passed is False
     assert score.experts == []
 
 
@@ -245,11 +266,88 @@ def test_per_expert_top_pick_and_correctness_and_cached():
     assert errored.status == "error"
     assert errored.top_pick is None
 
+    # An expert whose only candidate is the executor's claimed-key-rule
+    # derived zero never actually looked at anything -- it must NOT score
+    # as having correctly picked the claimed key (the Critical fix: this
+    # assertion used to pin the opposite, wrong behavior).
     derived = by_path["court[0].hears[4]"]
-    assert derived.top_pick == CLAIMED
-    assert derived.correct is True
+    assert derived.top_pick is None
+    assert derived.correct is False
 
     assert len(score.experts) == 5
+
+
+def test_expert_with_only_zero_confidence_real_candidates_has_no_top_pick():
+    # Distinct from the derived-only case above: these candidates are real
+    # (derived=False) but every one reported zero confidence -- the expert
+    # never favored one over another, so it still has no meaningful pick.
+    leaf = _leaf(
+        "court[0].hears[0]", "whisper-subs",
+        candidates=[
+            CandidateScore(key=IN(CLAIMED), confidence=0.0, evidence={"claimed": True}),
+            CandidateScore(key=IN(ALT), confidence=0.0, evidence={}),
+        ],
+    )
+    root = NodeReport(
+        node_path="court[0]", plugin="logodds", kind="judge", status="ok",
+        candidates=[CandidateScore(key=IN(CLAIMED), confidence=0.0, evidence={"claimed": True})],
+        children=[leaf],
+    )
+    ruling = root.model_dump(mode="json")
+    verdict = _verdict(outcome="quarantine", ruling=ruling)
+    outcome = _outcome(status="quarantine", verdict=verdict, ruling=ruling)
+
+    score = score_file(outcome, CLAIMED)
+
+    assert score.experts[0].top_pick is None
+    assert score.experts[0].correct is False
+
+
+def test_expert_top_pick_maps_junk_candidate_never_equals_id_set_truth():
+    leaf = _leaf(
+        "court[0].hears[0]", "whisper-subs",
+        candidates=[CandidateScore(key=JunkCandidate(), confidence=0.7)],
+    )
+    claimed_zero = CandidateScore(
+        key=IN(CLAIMED), confidence=0.0, derived=True, evidence={"claimed": True}
+    )
+    root = NodeReport(
+        node_path="court[0]", plugin="logodds", kind="judge", status="ok",
+        candidates=[claimed_zero],
+        children=[leaf],
+    )
+    ruling = root.model_dump(mode="json")
+    verdict = _verdict(outcome="quarantine", ruling=ruling)
+    outcome = _outcome(status="quarantine", verdict=verdict, ruling=ruling)
+
+    score = score_file(outcome, CLAIMED)
+
+    assert score.experts[0].top_pick == ("junk",)
+    assert score.experts[0].correct is False
+
+
+def test_skipped_expert_node_has_no_top_pick_and_is_not_counted():
+    skipped = NodeReport(
+        node_path="court[0].hears[0]", plugin="subs-llm", kind="expert", status="skipped",
+    )
+    root = NodeReport(
+        node_path="court[0]", plugin="logodds", kind="judge", status="ok",
+        candidates=[CandidateScore(key=IN(CLAIMED), confidence=0.0, evidence={"claimed": True})],
+        children=[skipped],
+    )
+    ruling = root.model_dump(mode="json")
+    verdict = _verdict(outcome="quarantine", ruling=ruling)
+    outcome = _outcome(status="quarantine", verdict=verdict, ruling=ruling)
+
+    score = score_file(outcome, CLAIMED)
+
+    assert len(score.experts) == 1
+    assert score.experts[0].status == "skipped"
+    assert score.experts[0].top_pick is None
+    assert score.experts[0].correct is False
+    assert score.experts[0].cached is None
+    assert score.abstain_count == 0
+    assert score.error_count == 0
 
 
 def test_expert_top_pick_maps_cross_series_key_never_equals_id_set_truth():
@@ -351,9 +449,11 @@ def test_aggregate_confusion_matrix_and_totals_and_expert_accuracy():
     assert subs_llm.correct == 1
     assert subs_llm.total == 2
 
-    # abstain/error experts never enter the accuracy denominator.
+    # abstain/error experts, and the all-derived expert, never enter the
+    # accuracy denominator -- none of them had a real top pick.
     assert "court[0].hears[2]" not in accuracy_by_path
     assert "court[0].hears[3]" not in accuracy_by_path
+    assert "court[0].hears[4]" not in accuracy_by_path
 
     assert batch.duration_s == pass_score.duration_s + fail_score.duration_s
     assert batch.tokens_in == pass_score.tokens_in + fail_score.tokens_in
@@ -367,6 +467,27 @@ def test_aggregate_empty_scores():
     assert batch.passed == 0
     assert batch.confusion == {"PASS": {}, "FAIL": {}}
     assert batch.expert_accuracy == []
+
+
+def _bare_score(job_id: int, outcome: str) -> FileScore:
+    return FileScore(
+        job_id=job_id, outcome=outcome, passed=False, s_claimed=None, s_alt=None, experts=[],
+        abstain_count=0, error_count=0, derived_count=0, duration_s=0.0, tokens_in=0,
+        tokens_out=0, cost=0.0,
+    )
+
+
+def test_aggregate_confusion_dict_keys_are_sorted_for_byte_stable_log():
+    # Insertion order (quarantine, error, inconclusive) is deliberately not
+    # alphabetical -- the assertion only holds if aggregate() sorts.
+    scores = [
+        _bare_score(1, "quarantine"), _bare_score(2, "error"), _bare_score(3, "inconclusive"),
+    ]
+
+    batch = aggregate(scores)
+
+    assert list(batch.confusion["FAIL"].keys()) == ["error", "inconclusive", "quarantine"]
+    assert list(batch.confusion.keys()) == ["PASS", "FAIL"]
 
 
 # -- run log + rendering -------------------------------------------------
@@ -470,8 +591,9 @@ def test_render_compare_reads_log_and_marks_degraded_runs(tmp_path):
     assert "degraded run" in text
     degraded_line = next(line for line in text.splitlines() if "degraded run" in line)
     clean_line = next(line for line in text.splitlines() if "clean run" in line)
-    assert "yes" in degraded_line
-    assert "yes" not in clean_line
+    # Names the waived prerequisite itself, not just a yes/no flag.
+    assert "ffmpeg not on PATH" in degraded_line
+    assert "ffmpeg not on PATH" not in clean_line
 
 
 def test_render_compare_respects_last_n(tmp_path):
@@ -492,6 +614,54 @@ def test_render_compare_no_log_file(tmp_path):
     text = render_compare(tmp_path / "missing.jsonl", 5)
 
     assert "no run" in text.lower()
+
+
+def test_render_compare_zero_last_n_does_not_return_everything(tmp_path):
+    # `entries[-0:]` is a Python slicing trap -- -0 == 0, so a naive
+    # `entries[-last_n:]` would silently return the whole log instead of
+    # nothing for last_n=0. Must be guarded explicitly.
+    log_path = tmp_path / "runs.jsonl"
+    append_run_log(log_path, "run1", "v1", "default", _sample_scores(), [])
+
+    text = render_compare(log_path, 0)
+
+    assert "run1" not in text
+
+
+def test_render_compare_negative_last_n_does_not_return_everything(tmp_path):
+    log_path = tmp_path / "runs.jsonl"
+    append_run_log(log_path, "run1", "v1", "default", _sample_scores(), [])
+
+    text = render_compare(log_path, -1)
+
+    assert "run1" not in text
+
+
+def test_render_verbose_includes_per_expert_rows_and_counts():
+    ruling = _tree().model_dump(mode="json")
+    scores = [
+        score_file(
+            _outcome(
+                status="quarantine",
+                verdict=_verdict(outcome="quarantine", ruling=ruling),
+                ruling=ruling,
+            ),
+            CLAIMED,
+            path="s01e01.mkv",
+        )
+    ]
+
+    terse = render("run", "v1", "default", scores, [])
+    verbose = render("run", "v1", "default", scores, [], verbose=True)
+
+    # "court[0].hears[0]" itself already appears in terse mode's aggregate
+    # "Per-expert top-1 accuracy" section -- the per-file detail line is
+    # what's new in verbose mode.
+    assert "top_pick=" not in terse
+    assert "expert court[0].hears[0]" in verbose
+    assert "top_pick=" in verbose
+    assert "whisper-subs" in verbose
+    assert "abstain=1 error=1 derived=1" in verbose
 
 
 def test_expert_score_is_a_dataclass_with_expected_fields():
