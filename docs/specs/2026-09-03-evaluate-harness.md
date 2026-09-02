@@ -44,16 +44,26 @@ uv run python -m impostarr.evaluate --answers s05.yml --config eval.yml \
 uv run python -m impostarr.evaluate --compare [N]
 ```
 
-- `--config` is an ordinary impostarr YAML (Sonarr url/key, LLM keys,
-  transcriber, court, refsubs, `state_dir`). The tool forces
-  `dry_run: true` regardless of what the file says and never starts
-  discovery, workers, or remediation.
-- `--court` overrides the config's court with a YAML document path, so
-  court iteration does not require editing config or installing a package.
-- `state_dir` holds the scratch SQLite DB and extracted asset files.
-  Persistent by design: the second run of the same file hits the engine's
-  fingerprint caches (media is local, `path.stat()` works) and only
-  changed layers re-execute.
+- `--config` is an impostarr YAML (Sonarr url/key, LLM keys, transcriber,
+  court, refsubs, `state_dir`). The tool forces `dry_run: true` AND
+  `approval_required: true` regardless of the file: dry-run suppresses
+  Sonarr/media mutations (the engine invariant — remediation code may
+  still run and log), approval-required stops auto-remediation from being
+  chosen at all. Discovery loops and the worker pool are never started.
+  `extensions.sources` is unsupported in v1 (working-tree plugins only)
+  and refuses at startup if set.
+- `--court` overrides the config's court with a YAML document path. This
+  is a small loader addition, not a bypass: the path variant runs the same
+  `CourtDocument` parse, data-only check, secret check, and registry
+  validation as entry-point loading (`dag/loader.py` grows a
+  load-from-path that shares every check). Without the flag, editing
+  `src/impostarr_court_default/court.yml` in the working tree is
+  equivalent.
+- `state_dir` holds the scratch SQLite DB; extracted asset files go to
+  `assets_dir`, which the evaluator defaults to `<state_dir>/assets` when
+  the config doesn't set it. Both persistent by design: the second run of
+  the same file hits the engine's fingerprint caches (media is local,
+  `path.stat()` works) and only changed layers re-execute.
 
 ## Claim and expectation
 
@@ -63,11 +73,12 @@ uv run python -m impostarr.evaluate --compare [N]
   know is an error, not a guess.
 - **Expectation**: a typed numbering tuple, `source:SxxEyy` (e.g.
   `tvdb:S05E18`), honoring the numbering invariant — a bare `SxxEyy` is
-  rejected. Multi-episode: `tvdb:S05E01-E02`. Only `tvdb:` is resolvable
-  today (via the Sonarr roster, the engine's one numbering view); the
-  parser accepts the general form so `tvmaze:`/`scene:` become resolvable
-  when the atlas lands, and until then they fail with "unresolvable
-  source", not silence.
+  rejected. Multi-episode: `tvdb:S05E01-E02`. Any `ResolvableSource`
+  (`tvdb`/`tmdb`/`absolute`/`scene`, `impostarr.numbering`) resolves
+  today through `normalize.py`'s matchers over the Sonarr roster —
+  the same conversion path candidates use. `declared` and unknown
+  sources (e.g. `tvmaze`, until the atlas adds it to the type) fail with
+  "unresolvable source", not silence.
 - Both resolve to episode-id sets; PASS/FAIL is an id-set comparison —
   the only legal cross-source comparison.
 
@@ -84,9 +95,12 @@ files:
 Sonarr connection details live in `--config` only (one source of truth);
 the answers file carries no endpoints or credentials.
 
-Paths are matched against Sonarr's episodefile records; `expect` uses the
-same tuple syntax as `--expect`. The answers file carries truth only — no
-claims, no scores.
+Paths are local filesystem paths. They map to Sonarr episodefile records
+through the instance's existing `path_mappings` config (the same
+longest-prefix translation discovery uses); a path matching zero or
+multiple episodefiles is a per-file error. `expect` uses the same tuple
+syntax as `--expect`. The answers file carries truth only — no claims, no
+scores.
 
 ## Mechanics
 
@@ -96,9 +110,15 @@ claims, no scores.
    The evaluator's variant skips: venv-overlay install (working tree is
    the code under test), worker pool, discovery loops, API app.
 2. **Job synthesis**: for each answers entry, upsert the `files` row from
-   Sonarr's view of the file and create a **fresh job per run** (append-only
-   job history in the scratch DB; no rerun transitions to reason about),
-   then call `process_job` directly and await it. Sequential in v1 (`pool_size`
+   Sonarr's view of the file and reuse **one job row per file across
+   runs** — the executor's result cache is scoped by `job_id`, so a fresh
+   job per run would defeat the caching the iteration loop depends on.
+   Each run walks the real state machine: create the job once
+   (`pending`), thereafter `jobs.requeue()` it, then `jobs.claim()` it
+   with the evaluator's worker id — `process_job` documents that it
+   trusts an already-held active lease, and the evaluator honors that
+   contract rather than poking statuses directly. Then await
+   `process_job`. Sequential in v1 (`pool_size`
    semantics don't apply; LLM provider rate limits are the real ceiling).
 3. **Scoring**: read the verdict + `ruling` tree from the scratch DB. Per
    file: outcome, s_claimed, s_alt, PASS/FAIL vs expectation, each
@@ -111,15 +131,24 @@ claims, no scores.
    `<state_dir>/runs.jsonl`. `--compare [N]` renders the last N runs side
    by side. The scorecard is the artifact; scrollback is not.
 5. **Staleness visibility**: for each expert, the scorecard marks whether
-   its result was computed this run or served from cache
-   (`plugin_results.created_at` vs run start). A prompt edit without a
-   version bump shows up as "cached", making the no-op iteration visible
-   instead of silently convincing.
+   its result was computed this run or served from the executor's cache.
+   `created_at` cannot carry this (cache reuse also writes rows), so the
+   executor records a cache-hit marker on the node evaluation it already
+   produces (an addition to its stats/evidence, made in this change) and
+   the scorecard reads that. A prompt edit without a version bump then
+   shows up as "cached", making the no-op iteration visible instead of
+   silently convincing.
 
 ## Error handling
 
-- Missing ffmpeg/whisper/LLM keys: fail at startup with the missing
-  prerequisite named, before touching any file.
+- The engine deliberately degrades when tools are missing
+  (`NullTranscriber`, LLM abstains, ffmpeg failure at extraction) — fine
+  for a resilient daemon, poison for a measurement: a degraded run scores
+  a different engine than the one being tuned. The evaluator therefore
+  preflights ffmpeg/ffprobe, the configured transcriber's import, and
+  LLM key presence itself, and refuses to run with the missing
+  prerequisite named — `--allow-degraded` overrides, and the scorecard
+  and run log then record the degradation.
 - File not in Sonarr, unresolvable expectation, unloadable court: per-file
   error recorded in the scorecard; batch continues.
 - The engine's own failure modes (expert error/abstain, extraction
@@ -140,5 +169,6 @@ claims, no scores.
 - Impostor mode: hardlink a labeled file into the library under a wrong
   name, answers file states the truth — exercises false-negative rate
   with a physically mislabeled file.
-- Non-tvdb expectation sources, resolved through the numbering atlas.
+- Expectation sources beyond `ResolvableSource` (e.g. `tvmaze:`),
+  resolved through the numbering atlas.
 - Parallel job execution if provider rate limits stop being the ceiling.
