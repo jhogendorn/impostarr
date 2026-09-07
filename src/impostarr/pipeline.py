@@ -171,23 +171,36 @@ async def _get_series_context(deps: PipelineDeps, series_id: int) -> SeriesConte
         return ctx
 
 
-async def _build_claimed_ident(
-    deps: PipelineDeps, file: File, ctx: SeriesContext
-) -> ClaimedIdent:
-    """Translate `file.episode_ids` (Sonarr) into maparr episode ids.
-    All-or-nothing: one unmapped episode raises rather than producing a
-    claim that silently covers fewer episodes than the file does."""
-    instance = deps.instance_cfg.name
-    docs = await deps.maparr.episodes_by_sonarr(instance, list(file.episode_ids))
+async def claimed_episode_docs(
+    maparr: Any, instance: str, sonarr_episode_ids: list[int]
+) -> list[dict[str, Any]]:
+    """The maparr documents for a file's claimed Sonarr episode ids, in the
+    file's own order -- the Sonarr-to-maparr crossing itself.
+
+    All-or-nothing: one episode maparr doesn't know raises
+    `ClaimUnresolvable` rather than producing a claim that silently covers
+    fewer episodes than the file does. `MaparrError` propagates.
+
+    Public because `api/routes.py` makes the same crossing when a human
+    casts a verdict; a second copy would be a second wording of the same
+    refusal, drifting from this one."""
+    docs = await maparr.episodes_by_sonarr(instance, list(sonarr_episode_ids))
     missing = sorted(sonarr_id for sonarr_id, doc in docs.items() if doc is None)
     if missing:
         raise ClaimUnresolvable(
             f"maparr does not know Sonarr episode(s) {missing} on instance {instance!r}"
         )
-    return ClaimedIdent(
-        show=ctx.series["id"],
-        episode_ids=[docs[sonarr_id]["id"] for sonarr_id in file.episode_ids],
+    return [docs[sonarr_id] for sonarr_id in sonarr_episode_ids]
+
+
+async def _build_claimed_ident(
+    deps: PipelineDeps, file: File, ctx: SeriesContext
+) -> ClaimedIdent:
+    """Translate `file.episode_ids` (Sonarr) into maparr episode ids."""
+    docs = await claimed_episode_docs(
+        deps.maparr, deps.instance_cfg.name, list(file.episode_ids)
     )
+    return ClaimedIdent(show=ctx.series["id"], episode_ids=[doc["id"] for doc in docs])
 
 
 # -- asset stage helpers ------------------------------------------------
@@ -497,7 +510,7 @@ def _episode_docs(
     return docs
 
 
-def _write_phash_corpus(
+def write_phash_corpus(
     session: Session,
     frame_hash_row: FrameHash,
     episode_docs: list[dict[str, Any]],
@@ -505,6 +518,10 @@ def _write_phash_corpus(
     source: str,
 ) -> None:
     """One corpus row for the maparr episodes `episode_docs` names.
+
+    Public, and the only writer of `phash_corpus`: `api/routes.py`'s human
+    `is_claimed` verdict writes the same row from the same shapes, so it
+    calls this rather than keeping a second copy that drifts.
 
     `external_ids` is every non-Sonarr `alt` id on those documents, merged
     (`maparr.external_ids_snapshot`) -- a portability snapshot, so a row
@@ -658,7 +675,7 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
                     and sheet.s_claimed is not None
                     and sheet.s_claimed >= threshold
                 ):
-                    _write_phash_corpus(
+                    write_phash_corpus(
                         session, frame_hash_row,
                         _episode_docs(ctx, claimed.episode_ids, job_id=job_id),
                         sheet.s_claimed, "auto",
@@ -669,7 +686,7 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
                     and sheet.s_alt is not None
                     and sheet.s_alt >= threshold
                 ):
-                    _write_phash_corpus(
+                    write_phash_corpus(
                         session, frame_hash_row,
                         _episode_docs(
                             ctx, decision.action.target_episode_ids, job_id=job_id

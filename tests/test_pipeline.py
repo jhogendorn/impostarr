@@ -60,6 +60,10 @@ BASE_URL = "http://sonarr.test:8989"
 API_URL = f"{BASE_URL}/api/v3"
 API_KEY = "test-api-key"
 WORKER_ID = "worker-1"
+# What `make_maparr` adds to a Sonarr episode id to get maparr's own id for
+# the same episode: the two spaces are distinct, and these fixtures keep
+# them visibly so.
+MAPARR_ID_OFFSET = 9000
 
 
 # -- fixtures / helpers -----------------------------------------------------
@@ -127,19 +131,20 @@ def make_deps(
 
 
 def make_maparr(series_id: int = 42, episodes=((555, 1, 2), (556, 1, 3))) -> StubMaparr:
-    """StubMaparr for the pipeline tests' fake show. A maparr episode id is
-    deliberately made equal to its Sonarr id here (555 stays 555): the two
-    id spaces are genuinely distinct in production, but pinning them
-    together in these fixtures keeps every existing assertion about which
-    episode a verdict names readable, and the id-space boundary itself is
-    pinned by its own tests below."""
+    """StubMaparr for the pipeline tests' fake show. `episodes` names each
+    one by its *Sonarr* id; the document's own maparr id is that plus
+    `MAPARR_ID_OFFSET`, so the two id spaces never coincide by accident —
+    an assertion naming 9555 has watched the translation happen, and one
+    naming 555 is about `files.episode_ids` or a Sonarr call."""
     show = maparr_show(
         id=series_id,
         alt={"tvdb": {"id": 1000}, "sonarr": {"main": {"id": series_id}}},
     )
     docs = [
-        maparr_episode(eid, season, episode, sonarr_id=eid, show=series_id)
-        for eid, season, episode in episodes
+        maparr_episode(
+            MAPARR_ID_OFFSET + sonarr_id, season, episode, sonarr_id=sonarr_id, show=series_id
+        )
+        for sonarr_id, season, episode in episodes
     ]
     return StubMaparr(show, docs)
 
@@ -555,7 +560,8 @@ async def test_verdict_records_the_claimed_maparr_episode_ids(tmp_path, session_
     await process_job(job_id, deps)
     await deps.sonarr_client.close()
 
-    assert get_verdicts(session_factory, job_id)[0].claimed_episode_ids == [555]
+    # maparr's id for Sonarr episode 555, not the Sonarr id itself.
+    assert get_verdicts(session_factory, job_id)[0].claimed_episode_ids == [9555]
 
 
 @respx.mock
@@ -935,7 +941,9 @@ async def test_proposed_remap_when_auto_remap_disabled(tmp_path, session_factory
     )
     job_id, _ = make_pending_job(session_factory, tmp_path)
 
-    plugin = register(claimed_and_alt(0.05, [556], 0.9))
+    # maparr's id for Sonarr episode 556 -- an expert names episodes in
+    # maparr's space, never Sonarr's.
+    plugin = register(claimed_and_alt(0.05, [9556], 0.9))
     cfg = make_instance_cfg(tmp_path, auto_remap=False, auto_replace=False)
     deps = make_deps(session_factory, tmp_path, [plugin], instance_cfg=cfg)
 
@@ -948,7 +956,7 @@ async def test_proposed_remap_when_auto_remap_disabled(tmp_path, session_factory
     assert verdict.outcome == "quarantine"
     assert verdict.proposed_action is not None
     assert verdict.proposed_action["kind"] == "remap"
-    assert set(verdict.proposed_action["target_episode_ids"]) == {556}
+    assert set(verdict.proposed_action["target_episode_ids"]) == {9556}
 
 
 # -- caching --------------------------------------------------------------
@@ -1101,8 +1109,8 @@ async def test_phash_corpus_written_on_matched_above_threshold(tmp_path, session
         entries = session.execute(select(PhashCorpusEntry)).scalars().all()
     assert len(entries) == 1
     assert entries[0].confidence == pytest.approx(0.9)
-    assert entries[0].episode_ids == [555]
-    assert entries[0].external_ids == {"tvdb": 500555}
+    assert entries[0].episode_ids == [9555]
+    assert entries[0].external_ids == {"tvdb": 509555}
 
 
 @respx.mock

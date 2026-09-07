@@ -71,8 +71,9 @@ Sonarr instance, starts the `WorkerPool`, mounts `web/dist` at `/`.
 - Remediation re-entry is blocked only by a successful, non-DRY-RUN step in `MUTATING_STEPS`.
 - An episode is a maparr id; a number is an `alt.<system>` entry read from a maparr document. Expert contract v2
   (`plugins/base.py` `CONTRACT_VERSION`): idents, `verdicts.claimed_episode_ids`, ruling keys, `proposed_action`
-  targets and `phash_corpus.episode_ids` carry maparr ids. `files.*` keep Sonarr ids; `pipeline.py` is where the two
-  meet and it fails the job rather than guessing. maparr (`impostarr.maparr`) is the only place numbers convert.
+  targets and `phash_corpus.episode_ids` carry maparr ids. `files.*` keep Sonarr ids; the two meet only in
+  `pipeline.py` (fails the job rather than guessing) and `api/routes.py` (label degrades to `episode <sonarr id>`, a
+  verdict it cannot state in maparr ids is a 409). maparr (`impostarr.maparr`) is the only place numbers convert.
 - Module docstrings in `jobs.py`, `pipeline.py`, `worker.py`, `remediate.py`, `scoring.py` are the primary spec for
   these invariants.
 

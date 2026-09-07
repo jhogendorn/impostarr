@@ -304,10 +304,10 @@ class PhashCorpusEntry(Base):
     )
     # Legacy: season/episodes/numbering_source were the pre-maparr key,
     # dropped in the cleanup migration (maparr plan Task 9). Nothing reads
-    # them, and the pipeline writer leaves them at their defaults -- but
-    # `api/routes.py`'s `_write_phash_corpus_for_verdict` (the human-verdict
-    # path) still writes them and leaves `episode_ids` NULL until Task 3
-    # moves it over.
+    # or writes them any more -- `pipeline.write_phash_corpus` is the only
+    # writer of this table (the human-verdict path in `api/routes.py` calls
+    # it too), and it sets `episode_ids` and leaves these at their
+    # Python-side defaults.
     season: Mapped[int] = mapped_column(default=0)
     episodes: Mapped[list] = mapped_column(MutableList.as_mutable(JSON), default=list)
     confidence: Mapped[float] = mapped_column()

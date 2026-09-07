@@ -43,12 +43,18 @@ from impostarr.models import (
 from impostarr.models import PluginResult as PluginResultRow
 from impostarr.refsubs import RefSubService
 from impostarr.worker import WorkerPool
+from tests.plugins.conftest import StubMaparr, maparr_episode, maparr_show
 
 API_PREFIX = "/api/v1"
 BASE_URL = "http://sonarr.test:8989"
-API_URL = f"{BASE_URL}/api/v3"
 API_KEY = "test-api-key"
 MAPARR_URL = "http://maparr.test"
+# maparr's ids are deliberately not Sonarr's anywhere in this file: a maparr
+# episode id is its Sonarr id + 9000, and the show is maparr 7 for Sonarr
+# series 42. A response that renders 9101 has therefore proven the
+# translation rather than passing on an id that happened to be shared.
+MAPARR_SHOW_ID = 7
+MAPARR_ID_OFFSET = 9000
 
 
 # -- fixtures / helpers -----------------------------------------------------
@@ -75,9 +81,71 @@ def _settings(tmp_path, **overrides) -> Settings:
     return Settings(**defaults)
 
 
+def maparr_series(series_id: int = 42, **overrides) -> dict:
+    """The show document maparr holds for Sonarr series `series_id`."""
+    show = maparr_show(id=MAPARR_SHOW_ID, title="Test Show", **overrides)
+    show["alt"]["sonarr"] = {"main": {"id": series_id, "join": "spine"}}
+    return show
+
+
+def maparr_ep(sonarr_id: int, season: int, episode: int, title: str) -> dict:
+    """The episode document maparr holds for Sonarr episode `sonarr_id`.
+    Its own id is `sonarr_id + MAPARR_ID_OFFSET`, its `alt.tvdb.id` is
+    `500000 + that`."""
+    doc = maparr_episode(
+        MAPARR_ID_OFFSET + sonarr_id, season, episode, sonarr_id=sonarr_id, show=MAPARR_SHOW_ID
+    )
+    doc["title"] = title
+    return doc
+
+
+# The show every test here shares, in maparr's own (aired) order. Sonarr
+# episode 101 is the one `_make_file` claims by default.
+DEFAULT_MAPARR_EPISODES = [
+    maparr_ep(101, 1, 1, "Pilot"),
+    maparr_ep(102, 1, 2, "Second"),
+    maparr_ep(103, 1, 3, "Third"),
+    maparr_ep(201, 2, 1, "S2E1"),
+]
+
+
+def stub_maparr(series_id: int = 42, episodes: list[dict] | None = None) -> StubMaparr:
+    return StubMaparr(
+        maparr_series(series_id),
+        DEFAULT_MAPARR_EPISODES if episodes is None else episodes,
+    )
+
+
+def _counting(fn, calls: list, tag: str):
+    """Wrap one `StubMaparr` read so every call appends `(tag,)` to
+    `calls` — how a test counts round trips a memo is meant to collapse."""
+
+    async def wrapper(*args, **kwargs):
+        calls.append((tag,))
+        return await fn(*args, **kwargs)
+
+    return wrapper
+
+
+class UnreachableMaparr:
+    """Stands in for a maparr that is down: every read raises, the way
+    `MaparrClient` does on a transport failure."""
+
+    async def show_by_sonarr(self, *args, **kwargs):
+        raise MaparrUnavailable("maparr request failed")
+
+    async def episodes_for_show(self, *args, **kwargs):
+        raise MaparrUnavailable("maparr request failed")
+
+    async def episodes_by_sonarr(self, *args, **kwargs):
+        raise MaparrUnavailable("maparr request failed")
+
+
 @pytest.fixture
 def app_no_instance(tmp_path):
-    return create_app(_settings(tmp_path))
+    application = create_app(_settings(tmp_path))
+    application.state.maparr = stub_maparr()
+    return application
 
 
 @pytest.fixture
@@ -102,7 +170,12 @@ def app(tmp_path, monkeypatch):
         # actually write to.
         trash=TrashConfig(dir=tmp_path / "trash"),
     )
-    return create_app(settings)
+    application = create_app(settings)
+    # Routes read every label and every episode id through maparr; the
+    # startup health gate is stubbed separately (`_stub_maparr_health`),
+    # which leaves the real client in place for the lifespan's own check.
+    application.state.maparr = stub_maparr()
+    return application
 
 
 def _session_factory(app):
@@ -192,47 +265,24 @@ def _get_trash_item(session_factory, item_id: int) -> TrashItem:
         return session.get(TrashItem, item_id)
 
 
-def episodes_json(series_id=42):
-    return [
-        {
-            "id": 101,
-            "seasonNumber": 1,
-            "episodeNumber": 1,
-            "episodeFileId": 9001,
-            "hasFile": True,
-        },
-        {
-            "id": 102,
-            "seasonNumber": 1,
-            "episodeNumber": 2,
-            "episodeFileId": 0,
-            "hasFile": False,
-        },
-    ]
-
-
-def mock_episodes(series_id=42):
-    respx.get(f"{API_URL}/episode", params={"seriesId": str(series_id)}).mock(
-        return_value=httpx.Response(200, json=episodes_json(series_id))
-    )
-
-
-def series_json(series_id=42, **overrides):
-    body = {
-        "id": series_id,
-        "title": "Test Show",
-        "tvdbId": 12345,
-        "imdbId": "tt1234567",
-        "tmdbId": 6789,
-        "titleSlug": "test-show",
-    }
-    body.update(overrides)
-    return body
-
-
-def mock_series(series_id=42, **overrides):
-    respx.get(f"{API_URL}/series/{series_id}").mock(
-        return_value=httpx.Response(200, json=series_json(series_id, **overrides))
+def mock_sonarr_series():
+    """The one Sonarr lookup a route still makes: `external_ids.sonarr_url`
+    needs Sonarr's own title slug, which maparr has no field for. So every
+    `@respx.mock`-ed job-detail test needs this and nothing else — a
+    second unmocked Sonarr route failing a test is the guard that no other
+    label crept back onto Sonarr."""
+    respx.get(f"{BASE_URL}/api/v3/series/42").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 42,
+                "title": "Sonarr's Title",
+                "tvdbId": 1,
+                "imdbId": None,
+                "tmdbId": None,
+                "titleSlug": "test-show",
+            },
+        )
     )
 
 
@@ -664,13 +714,12 @@ def test_queues_paging_and_ordering(app):
 # -- queue rows resolve series title / episode label (item 17: raw ids) -----
 
 
-@respx.mock
 def test_queues_resolves_series_title_and_episode_label(app):
-    mock_series(title="American Dad!")
-    mock_episodes()  # 101 (S01E01), 102 (S01E02) — _make_file defaults to episode_ids=[101]
+    app.state.maparr = stub_maparr(episodes=[maparr_ep(101, 1, 1, "Pilot")])
+    app.state.maparr.show_doc["title"] = "American Dad!"
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
-    file_id = _make_file(session_factory, instance_id)
+    file_id = _make_file(session_factory, instance_id)  # Sonarr episode 101
     _make_job(session_factory, file_id, status="quarantine")
 
     with TestClient(app) as client:
@@ -679,13 +728,14 @@ def test_queues_resolves_series_title_and_episode_label(app):
     file = response.json()["items"][0]["file"]
     assert file["series_title"] == "American Dad!"
     assert file["episode_label"] == "S01E01"
-    assert file["episode_tvdb_ids"] == [None]
+    # The tvdb id is maparr's `alt.tvdb.id` for episode 9101, not Sonarr's.
+    assert file["episode_tvdb_ids"] == [509101]
+    # ...while the ids on the row itself stay Sonarr's.
+    assert file["series_id"] == 42
+    assert file["episode_ids"] == [101]
 
 
-@respx.mock
 def test_queues_resolves_multi_episode_label(app):
-    mock_series()
-    mock_episodes()  # 101 (S01E01), 102 (S01E02)
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id, episode_ids=[101, 102])
@@ -698,9 +748,8 @@ def test_queues_resolves_multi_episode_label(app):
     assert file["episode_label"] == "S01E01-E02"
 
 
-@respx.mock
-def test_queues_falls_back_to_null_label_on_sonarr_failure(app):
-    respx.get(f"{API_URL}/series/42").mock(return_value=httpx.Response(500, json={}))
+def test_queues_falls_back_to_raw_id_label_when_maparr_unavailable(app):
+    app.state.maparr = UnreachableMaparr()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -712,31 +761,64 @@ def test_queues_falls_back_to_null_label_on_sonarr_failure(app):
     assert response.status_code == 200
     file = response.json()["items"][0]["file"]
     assert file["series_title"] is None
-    assert file["episode_label"] is None
+    # Named in the id space it is actually in, rather than a bare number or
+    # a half-resolved SxxEyy.
+    assert file["episode_label"] == "episode 101"
     assert file["episode_tvdb_ids"] is None
     # raw ids are still present for the frontend's fallback rendering.
     assert file["series_id"] == 42
     assert file["episode_ids"] == [101]
 
 
-@respx.mock
-def test_queues_one_sonarr_fetch_per_distinct_series_per_page(app):
-    series_route = respx.get(f"{API_URL}/series/42").mock(return_value=httpx.Response(200, json=series_json(42)))
-    episodes_route = respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
-        return_value=httpx.Response(200, json=episodes_json(42))
-    )
+def test_queues_falls_back_to_raw_id_label_when_maparr_lacks_the_episode(app):
+    app.state.maparr = stub_maparr(episodes=[maparr_ep(102, 1, 2, "Second")])  # not 101
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id)
+    _make_job(session_factory, file_id, status="quarantine")
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/queues/quarantine")
+
+    file = response.json()["items"][0]["file"]
+    assert file["series_title"] == "Test Show"  # the show resolved, the episode didn't
+    assert file["episode_label"] == "episode 101"
+    assert file["episode_tvdb_ids"] is None
+
+
+def test_queues_raw_id_fallback_names_every_episode_of_a_multi_episode_file(app):
+    app.state.maparr = UnreachableMaparr()
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id, episode_ids=[101, 102])
+    _make_job(session_factory, file_id, status="quarantine")
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/queues/quarantine")
+
+    file = response.json()["items"][0]["file"]
+    assert file["episode_label"] == "episode 101, episode 102"
+
+
+def test_queues_one_maparr_lookup_per_distinct_series_and_episode_per_page(app):
+    calls: list[tuple] = []
+    stub = stub_maparr()
+    stub.find_shows = _counting(stub.find_shows, calls, "show")
+    stub.find_episodes = _counting(stub.find_episodes, calls, "episode")
+    app.state.maparr = stub
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     for i in range(3):
-        file_id = _make_file(session_factory, instance_id, episode_file_id=9800 + i)  # all series_id=42
+        # all series_id=42, all claiming Sonarr episode 101
+        file_id = _make_file(session_factory, instance_id, episode_file_id=9800 + i)
         _make_job(session_factory, file_id, status="quarantine")
 
     with TestClient(app) as client:
         response = client.get(f"{API_PREFIX}/queues/quarantine")
 
     assert len(response.json()["items"]) == 3
-    assert series_route.call_count == 1
-    assert episodes_route.call_count == 1
+    # Three rows, one series and one episode between them: one lookup each.
+    assert calls == [("show",), ("episode",)]
 
 
 def test_queues_invalid_status_400(app):
@@ -989,6 +1071,7 @@ def test_click_after_sse_refetch_still_opens_correct_job(app):
     job_id, then GET that job's detail exactly as InspectModal does) — it
     must resolve to the SAME job every time, never one that silently slid
     into that position because of an unstable tiebreak."""
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     tied_at = datetime(2026, 1, 1, tzinfo=UTC)
@@ -1028,7 +1111,7 @@ def test_click_after_sse_refetch_still_opens_correct_job(app):
 
 @respx.mock
 def test_job_detail_includes_plugin_results_and_verdict(app):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1065,7 +1148,7 @@ def test_job_detail_includes_plugin_results_and_verdict(app):
 
 @respx.mock
 def test_job_detail_report_tree_from_verdict_ruling(app):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1113,7 +1196,7 @@ def test_job_detail_report_tree_from_verdict_ruling(app):
 
 @respx.mock
 def test_job_detail_report_tree_null_when_no_verdict(app):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1127,8 +1210,8 @@ def test_job_detail_report_tree_null_when_no_verdict(app):
 
 @respx.mock
 def test_job_detail_report_tree_null_when_verdict_has_no_ruling(app):
+    mock_sonarr_series()
     # Human-sourced verdicts never ran a court, so `ruling` stays None.
-    mock_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1143,7 +1226,7 @@ def test_job_detail_report_tree_null_when_verdict_has_no_ruling(app):
 
 @respx.mock
 def test_job_detail_plugin_results_include_node_fields(app):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1189,8 +1272,20 @@ def test_job_detail_plugin_results_include_node_fields(app):
 
 
 @respx.mock
-def test_job_detail_includes_external_ids_on_successful_series_lookup(app):
-    mock_series(title="Breaking Bad", tvdbId=81189, imdbId="tt0903747", tmdbId=1396)
+def test_job_detail_includes_external_ids_and_show_id_from_maparr(app):
+    mock_sonarr_series()
+    app.state.maparr = stub_maparr()
+    app.state.maparr.show_doc.update(
+        {
+            "title": "Breaking Bad",
+            "alt": {
+                "tvdb": {"id": 81189},
+                "imdb": {"id": "tt0903747"},
+                "tmdb": {"id": 1396},
+                "sonarr": {"main": {"id": 42}},
+            },
+        }
+    )
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1200,18 +1295,22 @@ def test_job_detail_includes_external_ids_on_successful_series_lookup(app):
         response = client.get(f"{API_PREFIX}/jobs/{job_id}")
 
     assert response.status_code == 200
-    assert response.json()["external_ids"] == {
+    body = response.json()
+    # ids and title from maparr's `alt`; only the Sonarr UI deep link,
+    # which needs Sonarr's own title slug, still comes from Sonarr.
+    assert body["external_ids"] == {
         "title": "Breaking Bad",
         "tvdb_id": 81189,
         "imdb_id": "tt0903747",
         "tmdb_id": 1396,
         "sonarr_url": f"{BASE_URL}/series/test-show",
     }
+    assert body["maparr_show_id"] == MAPARR_SHOW_ID
 
 
 @respx.mock
-def test_job_detail_external_ids_null_on_series_lookup_failure(app):
-    respx.get(f"{API_URL}/series/42").mock(return_value=httpx.Response(404, json={}))
+def test_job_detail_sonarr_url_null_when_sonarr_fails(app):
+    respx.get(f"{BASE_URL}/api/v3/series/42").mock(return_value=httpx.Response(500, json={}))
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1221,25 +1320,66 @@ def test_job_detail_external_ids_null_on_series_lookup_failure(app):
         response = client.get(f"{API_PREFIX}/jobs/{job_id}")
 
     assert response.status_code == 200
-    assert response.json()["external_ids"] is None
+    external_ids = response.json()["external_ids"]
+    # Sonarr being unreachable costs the deep link, not the ids around it.
+    assert external_ids["sonarr_url"] is None
+    assert external_ids["tvdb_id"] == 123456
 
 
-def test_job_detail_external_ids_null_when_no_runtime_configured(app_no_instance):
-    session_factory = _session_factory(app_no_instance)
+def test_job_detail_external_ids_null_when_maparr_does_not_know_the_series(app):
+    app.state.maparr = stub_maparr(series_id=999)  # not Sonarr series 42
+    session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
     job_id = _make_job(session_factory, file_id, status="quarantine")
 
-    with TestClient(app_no_instance) as client:
+    with TestClient(app) as client:
         response = client.get(f"{API_PREFIX}/jobs/{job_id}")
 
     assert response.status_code == 200
-    assert response.json()["external_ids"] is None
+    body = response.json()
+    assert body["external_ids"] is None
+    assert body["maparr_show_id"] is None
+
+
+def test_job_detail_external_ids_null_when_maparr_unavailable(app):
+    app.state.maparr = UnreachableMaparr()
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id)
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/jobs/{job_id}")
+
+    # maparr being down degrades the labels, never the endpoint.
+    assert response.status_code == 200
+    body = response.json()
+    assert body["external_ids"] is None
+    assert body["maparr_show_id"] is None
+    assert body["claimed_episode_ids"] == []
+    assert body["episode_labels"] == {}
+    assert body["series_episodes"] == []
+
+
+def test_job_detail_claimed_episode_ids_are_maparr_ids(app):
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id, episode_ids=[101, 102])
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/jobs/{job_id}")
+
+    body = response.json()
+    assert body["claimed_episode_ids"] == [9101, 9102]
+    # the file keeps Sonarr's ids; the two spaces never mix.
+    assert body["file"]["episode_ids"] == [101, 102]
 
 
 @respx.mock
 def test_job_detail_includes_dupe_info(app):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1255,7 +1395,7 @@ def test_job_detail_includes_dupe_info(app):
 
 @respx.mock
 def test_job_detail_verdict_apply_at_defaults_null(app):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1270,7 +1410,7 @@ def test_job_detail_verdict_apply_at_defaults_null(app):
 
 @respx.mock
 def test_job_detail_verdict_apply_at_round_trips(app):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1286,7 +1426,7 @@ def test_job_detail_verdict_apply_at_round_trips(app):
 
 @respx.mock
 def test_job_detail_includes_frame_hash_and_phash_corpus(app):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1319,7 +1459,7 @@ def test_job_detail_includes_frame_hash_and_phash_corpus(app):
 
 @respx.mock
 def test_job_detail_frame_hash_and_phash_corpus_null_when_absent(app):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1342,31 +1482,7 @@ def test_job_detail_404_unknown(app):
 # -- episode_labels (P0.5) ----------------------------------------------
 
 
-def _episodes_with_titles(series_id=42):
-    respx.get(f"{API_URL}/episode", params={"seriesId": str(series_id)}).mock(
-        return_value=httpx.Response(
-            200,
-            json=[
-                {
-                    "id": 101,
-                    "title": "Pilot",
-                    "seasonNumber": 1,
-                    "episodeNumber": 1,
-                    "episodeFileId": 9001,
-                    "hasFile": True,
-                    "tvdbId": 378653,
-                },
-                {"id": 102, "title": "Second", "seasonNumber": 1, "episodeNumber": 2, "episodeFileId": 0, "hasFile": False},
-                {"id": 103, "title": "Third", "seasonNumber": 1, "episodeNumber": 3, "episodeFileId": 0, "hasFile": False},
-            ],
-        )
-    )
-
-
-@respx.mock
-def test_job_detail_episode_labels_resolves_file_proposed_and_normalized_ids(app):
-    mock_series()
-    _episodes_with_titles()
+def test_job_detail_episode_labels_resolves_claimed_proposed_and_candidate_ids(app):
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id, episode_ids=[101])
@@ -1379,33 +1495,34 @@ def test_job_detail_episode_labels_resolves_file_proposed_and_normalized_ids(app
                 plugin_version="1.0",
                 status="ok",
                 candidates=[],
-                normalized=[{"kind": "in_series", "episode_ids": [103]}],
+                normalized=[{"kind": "in_series", "episode_ids": [9103]}],
                 input_fingerprint="fp1",
             )
         )
         session.commit()
     _make_verdict(
         session_factory, job_id, s_claimed=0.1, s_alt=0.9, outcome="quarantine",
-        proposed_action={"kind": "remap", "target_episode_ids": [102]},
+        proposed_action={"kind": "remap", "target_episode_ids": [9102]},
     )
 
     with TestClient(app) as client:
         response = client.get(f"{API_PREFIX}/jobs/{job_id}")
 
     labels = response.json()["episode_labels"]
-    # file's own claimed episode, the proposed remap target, and the
-    # plugin's in-series candidate all resolve — not just the claimed one.
-    # 101 carries a live Sonarr tvdbId (for the per-episode TVDB deep
-    # link); 102/103 have none, resolving to null rather than being omitted.
-    assert labels["101"] == {"id": 101, "season": 1, "episode": 1, "title": "Pilot", "tvdb_id": 378653}
-    assert labels["102"] == {"id": 102, "season": 1, "episode": 2, "title": "Second", "tvdb_id": None}
-    assert labels["103"] == {"id": 103, "season": 1, "episode": 3, "title": "Third", "tvdb_id": None}
+    # the resolved claim, the proposed remap target, and the expert's
+    # in-series candidate all resolve — not just the claimed one. Keyed by
+    # maparr id, with the numbers and tvdb id read from `alt.tvdb`.
+    assert set(labels) == {"9101", "9102", "9103"}
+    assert labels["9101"] == {
+        "id": 9101, "season": 1, "episode": 1, "title": "Pilot", "tvdb_id": 509101
+    }
+    assert labels["9102"] == {
+        "id": 9102, "season": 1, "episode": 2, "title": "Second", "tvdb_id": 509102
+    }
 
 
-@respx.mock
-def test_job_detail_episode_labels_empty_on_lookup_failure(app):
-    mock_series()
-    respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(return_value=httpx.Response(500, json={}))
+def test_job_detail_episode_labels_empty_when_maparr_lacks_the_show(app):
+    app.state.maparr = stub_maparr(series_id=999)
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1415,32 +1532,25 @@ def test_job_detail_episode_labels_empty_on_lookup_failure(app):
         response = client.get(f"{API_PREFIX}/jobs/{job_id}")
 
     assert response.status_code == 200
-    assert response.json()["episode_labels"] == {}
+    body = response.json()
+    assert body["episode_labels"] == {}
+    # The claim is read out of the same listing, so it cannot come back
+    # with ids that have no label.
+    assert body["claimed_episode_ids"] == []
 
 
 # -- series_episodes (inspect v3 episode picker) -------------------------
 
 
-@respx.mock
-def test_job_detail_series_episodes_includes_all_and_sorted(app):
-    mock_series()
-    respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
-        return_value=httpx.Response(
-            200,
-            json=[
-                {"id": 201, "title": "S2E1", "seasonNumber": 2, "episodeNumber": 1, "episodeFileId": 0, "hasFile": False},
-                {
-                    "id": 101,
-                    "title": "Pilot",
-                    "seasonNumber": 1,
-                    "episodeNumber": 1,
-                    "episodeFileId": 9001,
-                    "hasFile": True,
-                    "tvdbId": 378653,
-                },
-                {"id": 102, "title": "Second", "seasonNumber": 1, "episodeNumber": 2, "episodeFileId": 0, "hasFile": False},
-            ],
-        )
+def test_job_detail_series_episodes_is_the_whole_show_in_maparr_order(app):
+    # Deliberately not in (season, episode) order: aired order is maparr's
+    # to decide, and the route must not re-sort it.
+    app.state.maparr = stub_maparr(
+        episodes=[
+            maparr_ep(201, 2, 1, "S2E1"),
+            maparr_ep(101, 1, 1, "Pilot"),
+            maparr_ep(102, 1, 2, "Second"),
+        ]
     )
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
@@ -1451,22 +1561,20 @@ def test_job_detail_series_episodes_includes_all_and_sorted(app):
         response = client.get(f"{API_PREFIX}/jobs/{job_id}")
 
     body = response.json()
-    # episode_labels stays filtered to referenced ids (just the file's own
-    # claimed episode here)...
-    assert set(body["episode_labels"].keys()) == {"101"}
-    # ...but series_episodes lists every episode in the series, sorted by
-    # (season, episode) ascending regardless of Sonarr's response order.
+    # episode_labels stays filtered to referenced ids (just the resolved
+    # claim here)...
+    assert set(body["episode_labels"].keys()) == {"9101"}
+    # ...but series_episodes lists every episode maparr holds for the show,
+    # in the order maparr listed them.
     assert body["series_episodes"] == [
-        {"id": 101, "season": 1, "episode": 1, "title": "Pilot", "tvdb_id": 378653},
-        {"id": 102, "season": 1, "episode": 2, "title": "Second", "tvdb_id": None},
-        {"id": 201, "season": 2, "episode": 1, "title": "S2E1", "tvdb_id": None},
+        {"id": 9201, "season": 2, "episode": 1, "title": "S2E1", "tvdb_id": 509201},
+        {"id": 9101, "season": 1, "episode": 1, "title": "Pilot", "tvdb_id": 509101},
+        {"id": 9102, "season": 1, "episode": 2, "title": "Second", "tvdb_id": 509102},
     ]
 
 
-@respx.mock
-def test_job_detail_series_episodes_empty_on_lookup_failure(app):
-    mock_series()
-    respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(return_value=httpx.Response(500, json={}))
+def test_job_detail_series_episodes_empty_when_maparr_lacks_the_show(app):
+    app.state.maparr = stub_maparr(series_id=999)
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1484,7 +1592,7 @@ def test_job_detail_series_episodes_empty_on_lookup_failure(app):
 
 @respx.mock
 def test_job_detail_embedded_subs_payload_parses_srt_from_disk(app, tmp_path):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1514,7 +1622,7 @@ def test_job_detail_embedded_subs_payload_parses_srt_from_disk(app, tmp_path):
 def test_job_detail_embedded_subs_payload_null_for_image_sub_codec(app, tmp_path):
     """PGS/VobSub subs have no text to parse — payload stays null rather
     than erroring on binary content."""
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1534,10 +1642,7 @@ def test_job_detail_embedded_subs_payload_null_for_image_sub_codec(app, tmp_path
     assert subs_asset["payload"] is None
 
 
-@respx.mock
 def test_job_detail_reference_subtitles_from_whisper_subs_evidence(app, tmp_path):
-    mock_series()
-    _episodes_with_titles()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1554,12 +1659,11 @@ def test_job_detail_reference_subtitles_from_whisper_subs_evidence(app, tmp_path
                 candidates=[
                     {
                         "confidence": 0.9,
-                        "ident": {"series": "claimed", "season": 1, "episodes": [1]},
-                        "numbering": "tvdb",
+                        "ident": {"series": "claimed", "episode_ids": [9101]},
                         "evidence": {"refsub_path": str(ref_path), "refsub_language": "en"},
                     }
                 ],
-                normalized=[{"kind": "in_series", "episode_ids": [101]}],
+                normalized=[{"kind": "in_series", "episode_ids": [9101]}],
                 input_fingerprint="fp1",
             )
         )
@@ -1569,19 +1673,22 @@ def test_job_detail_reference_subtitles_from_whisper_subs_evidence(app, tmp_path
         response = client.get(f"{API_PREFIX}/jobs/{job_id}")
 
     tracks = response.json()["reference_subtitles"]
+    # `episode_ids` is the candidate's own ident, verbatim — maparr ids,
+    # nothing resolved — and the label is named from the same documents
+    # `episode_labels` is built from.
     assert tracks == [
         {
             "label": "S01E01",
             "language": "en",
             "cues": [{"start_s": 0.0, "text": "Hello reference"}],
-            "episode_ids": [101],
+            "episode_ids": [9101],
         }
     ]
 
 
 @respx.mock
 def test_job_detail_reference_subtitles_empty_when_no_whisper_subs_evidence(app):
-    mock_series()
+    mock_sonarr_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1598,7 +1705,6 @@ def test_job_detail_reference_subtitles_empty_when_no_whisper_subs_evidence(app)
 
 @respx.mock
 def test_job_datapack_is_attachment_with_full_bundle(app):
-    mock_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1626,7 +1732,6 @@ def test_job_datapack_404_unknown(app):
 
 @respx.mock
 def test_job_datapack_log_excerpt_scoped_to_job_timeframe(app, caplog):
-    mock_series()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id)
@@ -1714,9 +1819,7 @@ def test_job_asset_404_not_belonging(app):
 # -- verdict ------------------------------------------------------------
 
 
-@respx.mock
 def test_verdict_is_claimed_matches_and_writes_phash_corpus(app):
-    mock_episodes()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id, episode_ids=[101])
@@ -1743,12 +1846,17 @@ def test_verdict_is_claimed_matches_and_writes_phash_corpus(app):
         assert len(human_verdicts) == 1
         assert human_verdicts[0].outcome == "matched"
         assert human_verdicts[0].s_claimed == 1.0
+        # the claim the verdict was cast against, in maparr's ids.
+        assert human_verdicts[0].claimed_episode_ids == [9101]
 
         corpus_entries = session.execute(select(PhashCorpusEntry)).scalars().all()
         assert len(corpus_entries) == 1
         assert corpus_entries[0].confidence == 1.0
-        assert corpus_entries[0].episodes == [1]
         assert corpus_entries[0].source == "human"
+        # Same row shape the pipeline's auto write produces: maparr ids
+        # plus the portability snapshot of the episode's other ids.
+        assert corpus_entries[0].episode_ids == [9101]
+        assert corpus_entries[0].external_ids == {"tvdb": 509101}
 
 
 def test_verdict_is_claimed_with_no_frame_hash_writes_no_corpus_entry(app):
@@ -1788,7 +1896,7 @@ def test_verdict_on_active_job_409(app):
     "body",
     [
         {"verdict": "is_claimed"},
-        {"verdict": "is_other", "ident": {"season": 1, "episodes": [2]}},
+        {"verdict": "is_other", "ident": {"episode_ids": [9102]}},
         {"verdict": "ignore"},
     ],
     ids=["is_claimed", "is_other", "ignore"],
@@ -1830,9 +1938,7 @@ def test_verdict_ignore_sets_inconclusive(app):
     assert _get_job(session_factory, job_id).status == "inconclusive"
 
 
-@respx.mock
 def test_verdict_is_other_returns_proposed_remap(app):
-    mock_episodes()
     session_factory = _session_factory(app)
     instance_id = _make_instance(session_factory)
     file_id = _make_file(session_factory, instance_id, episode_ids=[101])
@@ -1842,12 +1948,54 @@ def test_verdict_is_other_returns_proposed_remap(app):
     with TestClient(app) as client:
         response = client.post(
             f"{API_PREFIX}/jobs/{job_id}/verdict",
-            json={"verdict": "is_other", "ident": {"season": 1, "episodes": [2]}},
+            json={"verdict": "is_other", "ident": {"episode_ids": [9102]}},
         )
 
     assert response.status_code == 200
     body = response.json()
-    assert body["proposed_remap"] == {"kind": "remap", "target_episode_ids": [102]}
+    # The ids the human picked, stored and proposed verbatim: nothing on
+    # this path resolves a number.
+    assert body["proposed_remap"] == {"kind": "remap", "target_episode_ids": [9102]}
+    assert _get_job(session_factory, job_id).status == "quarantine"
+    with session_factory() as session:
+        verdict = session.execute(
+            select(Verdict).where(Verdict.job_id == job_id, Verdict.source == "human")
+        ).scalars().one()
+        assert verdict.human_ident == {"episode_ids": [9102]}
+        assert verdict.claimed_episode_ids == [9101]
+
+
+def test_verdict_409_when_maparr_does_not_know_the_claim(app):
+    """A verdict is a durable record of what a human said about a specific
+    claim, so a claim that can't be stated in maparr's ids is refused —
+    and the job is left exactly where it was, with no verdict row."""
+    app.state.maparr = stub_maparr(episodes=[maparr_ep(102, 1, 2, "Second")])  # not 101
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id, episode_ids=[101])
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+
+    with TestClient(app) as client:
+        response = client.post(f"{API_PREFIX}/jobs/{job_id}/verdict", json={"verdict": "ignore"})
+
+    assert response.status_code == 409
+    assert "101" in response.json()["detail"]
+    assert _get_job(session_factory, job_id).status == "quarantine"
+    with session_factory() as session:
+        assert session.execute(select(Verdict).where(Verdict.job_id == job_id)).scalars().all() == []
+
+
+def test_verdict_409_when_maparr_unavailable(app):
+    app.state.maparr = UnreachableMaparr()
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id)
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+
+    with TestClient(app) as client:
+        response = client.post(f"{API_PREFIX}/jobs/{job_id}/verdict", json={"verdict": "ignore"})
+
+    assert response.status_code == 409
     assert _get_job(session_factory, job_id).status == "quarantine"
 
 
@@ -1894,7 +2042,9 @@ class FakeRemediator:
             jobs.release(session, db_job, "remediated", worker_id)
 
     async def remap(self, job, target_ids, worker_id) -> None:
-        FakeRemediator.calls.append(("remap", job.id, worker_id))
+        # The targets are recorded, not discarded: a remap that reaches the
+        # remediator with an empty set is exactly the bug this stands in for.
+        FakeRemediator.calls.append(("remap", job.id, worker_id, sorted(target_ids)))
         with self.session_factory() as session:
             db_job = session.get(Job, job.id)
             jobs.release(session, db_job, "remediated", worker_id)
@@ -1916,6 +2066,44 @@ def test_approve_quarantine_with_proposed_replace_invokes_remediator(app, monkey
     assert response.json() == {"result": "remediated"}
     assert FakeRemediator.calls == [("replace", job_id, "api-anon")]
     assert _get_job(session_factory, job_id).status == "remediated"
+
+
+def test_approve_human_verdict_remaps_to_the_idents_maparr_ids(app, monkeypatch):
+    FakeRemediator.calls = []
+    monkeypatch.setattr("impostarr.api.routes.Remediator", FakeRemediator)
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id)
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+    _make_verdict(session_factory, job_id, source="human", human_ident={"episode_ids": [9102]})
+
+    with TestClient(app) as client:
+        response = client.post(f"{API_PREFIX}/jobs/{job_id}/approve")
+
+    assert response.status_code == 200
+    # the ident's own maparr ids reach the remediator, not an empty set.
+    assert FakeRemediator.calls == [("remap", job_id, "api-anon", [9102])]
+
+
+def test_approve_legacy_human_ident_409s_rather_than_guessing(app):
+    """A verdict row written before contract v2 carries (season, episodes).
+    Nothing can convert it — the conversion needs maparr, which a migration
+    has no access to — so approving it is refused, not guessed at."""
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id)
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+    _make_verdict(
+        session_factory, job_id, source="human",
+        human_ident={"season": 1, "episodes": [2], "source": "tvdb"},
+    )
+
+    with TestClient(app) as client:
+        response = client.post(f"{API_PREFIX}/jobs/{job_id}/approve")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "verdict predates maparr ids; re-submit the verdict"
+    assert _get_job(session_factory, job_id).status == "quarantine"
 
 
 def test_approve_wrong_state_409(app):
@@ -2194,18 +2382,19 @@ async def test_sse_event_stream_periodic_stats_and_heartbeat(app, monkeypatch):
 
 @respx.mock
 def test_list_trash_returns_active_items_newest_first(app, tmp_path):
-    mock_series(series_id=1, title="Series One")
-    mock_episodes(series_id=1)
-    # series_id=2 deliberately left unmocked — respx's assert_all_called
-    # rejection on that lookup exercises the graceful-fallback path (item
-    # 17): a Sonarr hiccup degrades that row's title/label to `None`
-    # rather than 500ing the whole trash listing.
+    # maparr knows Sonarr series 1 and its episode 101 only; the series-2
+    # row exercises the graceful-fallback path (item 17): a row maparr
+    # can't name degrades to its raw-id label rather than 500ing the whole
+    # trash listing.
+    app.state.maparr = stub_maparr(series_id=1)
+    app.state.maparr.show_doc["title"] = "Series One"
     session_factory = _session_factory(app)
     older_id = _make_trash_item(
         session_factory, tmp_path, trash_path=tmp_path / "trash/main/a-1", series_id=1,
     )
     newer_id = _make_trash_item(
-        session_factory, tmp_path, trash_path=tmp_path / "trash/main/b-2", series_id=2,
+        session_factory, tmp_path, trash_path=tmp_path / "trash/main/b-2",
+        series_id=2, episode_ids=[999],
     )
     with session_factory() as session:
         older = session.get(TrashItem, older_id)
@@ -2227,20 +2416,21 @@ def test_list_trash_returns_active_items_newest_first(app, tmp_path):
     }
     assert first["instance"] == "main"
     assert first["expires_in_s"] > 0
-    # newest item (series_id=2) has no mocked Sonarr route -> fallback.
+    # newest item (series_id=2, episode 999) is unknown to maparr -> fallback.
     assert first["series_title"] is None
-    assert first["episode_label"] is None
+    assert first["episode_label"] == "episode 999"
+    assert first["episode_tvdb_ids"] is None
     # oldest item (series_id=1) resolves fully.
     older_item = body["items"][1]
     assert older_item["series_title"] == "Series One"
     assert older_item["episode_label"] == "S01E01"
-    assert older_item["episode_tvdb_ids"] == [None]
+    assert older_item["episode_tvdb_ids"] == [509101]
+    # the trash row's own ids stay Sonarr's.
+    assert older_item["episode_ids"] == [101]
 
 
 @respx.mock
 def test_list_trash_excludes_already_deleted_items(app, tmp_path):
-    mock_series()
-    mock_episodes()
     session_factory = _session_factory(app)
     active_id = _make_trash_item(session_factory, tmp_path)
     deleted_id = _make_trash_item(
@@ -2261,8 +2451,6 @@ def test_list_trash_excludes_already_deleted_items(app, tmp_path):
 
 @respx.mock
 def test_list_trash_resolves_multi_episode_label(app, tmp_path):
-    mock_series()
-    mock_episodes()  # episodes 101 (S01E01), 102 (S01E02)
     session_factory = _session_factory(app)
     _make_trash_item(session_factory, tmp_path, episode_ids=[101, 102])
 
@@ -2273,12 +2461,12 @@ def test_list_trash_resolves_multi_episode_label(app, tmp_path):
     assert item["episode_label"] == "S01E01-E02"
 
 
-@respx.mock
-def test_list_trash_one_sonarr_fetch_per_distinct_series(app, tmp_path):
-    series_route = respx.get(f"{API_URL}/series/42").mock(return_value=httpx.Response(200, json=series_json(42)))
-    episodes_route = respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
-        return_value=httpx.Response(200, json=episodes_json(42))
-    )
+def test_list_trash_one_maparr_lookup_per_distinct_series(app, tmp_path):
+    calls: list[tuple] = []
+    stub = stub_maparr()
+    stub.find_shows = _counting(stub.find_shows, calls, "show")
+    stub.find_episodes = _counting(stub.find_episodes, calls, "episode")
+    app.state.maparr = stub
     session_factory = _session_factory(app)
     _make_trash_item(session_factory, tmp_path, trash_path=tmp_path / "trash/main/a-1")
     _make_trash_item(session_factory, tmp_path, trash_path=tmp_path / "trash/main/b-2")
@@ -2289,9 +2477,8 @@ def test_list_trash_one_sonarr_fetch_per_distinct_series(app, tmp_path):
 
     assert response.status_code == 200
     assert len(response.json()["items"]) == 3
-    # 3 rows, all series_id=42 -> exactly one series + one episode fetch.
-    assert series_route.call_count == 1
-    assert episodes_route.call_count == 1
+    # 3 rows, all series_id=42 / episode 101 -> one lookup of each.
+    assert calls == [("show",), ("episode",)]
 
 
 def test_delete_trash_item_unlinks_and_marks_deleted(app, tmp_path):
