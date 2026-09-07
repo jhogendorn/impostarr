@@ -297,6 +297,11 @@ def get_status(request: Request) -> dict:
         "trash_count": trash_count,
         "paused": request.app.state.settings.throttle.paused,
         "refsubs_quota": refsub_service.quota_status() if refsub_service is not None else None,
+        "maparr": getattr(
+            request.app.state,
+            "maparr_status",
+            {"reachable": False, "checked_at": None, "error": "not checked"},
+        ),
     }
 
 

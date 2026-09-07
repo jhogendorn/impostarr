@@ -79,6 +79,7 @@ from impostarr.dag.loader import (
     load_court_from_path,
 )
 from impostarr.db import init_db, make_session_factory
+from impostarr.maparr import MaparrClient
 from impostarr.pipeline import PipelineDeps
 from impostarr.plugins.loader import (
     activate_plugin_overlay,
@@ -109,6 +110,8 @@ class EngineParts:
     transcriber: Transcriber
     refsub_service: RefSubService
     refsubs_http_client: httpx.AsyncClient
+    maparr: MaparrClient
+    maparr_http_client: httpx.AsyncClient
     settings: Settings
 
     def make_deps(
@@ -134,6 +137,7 @@ class EngineParts:
             registry=self.registry,
             transcriber=self.transcriber,
             refsubs=self.refsub_service,
+            maparr=self.maparr,
             worker_id=worker_id,
             event_bus=event_bus,
         )
@@ -157,16 +161,30 @@ def build_engine(
     multi-engine host) with different `state_dir`/venv values accumulates
     entries on `sys.path` with no corresponding teardown.
 
-    Ownership/teardown: `build_engine` opens `engine` and
-    `refsubs_http_client` but does not close either -- the caller owns
-    them for the lifetime of whatever it's building and must tear them
+    Ownership/teardown: `build_engine` opens `engine`, `refsubs_http_client`
+    and `maparr_http_client` but does not close any of them -- the caller
+    owns them for the lifetime of whatever it's building and must tear them
     down itself. `main.create_app` is the reference consumer: its
     `lifespan` closes `runtime.client` (the per-instance `SonarrClient`s,
     built by the caller, not here -- see `EngineParts.make_deps`) and
-    calls `await refsubs_http_client.aclose()` on shutdown, but does not
-    call `engine.dispose()` today (see `EngineParts.engine`'s docstring
-    for why the handle is still carried).
+    calls `await refsubs_http_client.aclose()` / `await
+    maparr_http_client.aclose()` on shutdown, but does not call
+    `engine.dispose()` today (see `EngineParts.engine`'s docstring for why
+    the handle is still carried).
+
+    maparr has no fallback mode (`docs/specs/2026-09-03-maparr-design.md`
+    -- every downstream plugin depends on it for episode numbering), so an
+    empty `settings.maparr.url` raises `RuntimeError` as this function's
+    very first check, before any of the above side effects run, rather
+    than starting a process that would fail every job (or partially
+    installing extensions / opening a DB connection / a refsubs client it
+    then never tears down); see `maparr.py`'s module docstring for the
+    client itself.
     """
+    # No fallback mode: see this docstring above.
+    if not settings.maparr.url:
+        raise RuntimeError("maparr.url is required; there is no fallback mode")
+
     engine = init_db(settings)
     session_factory = make_session_factory(engine)
 
@@ -210,6 +228,11 @@ def build_engine(
     refsubs_http_client = httpx.AsyncClient(follow_redirects=True)
     refsub_service = RefSubService(refsubs_cfg, refsubs_http_client)
 
+    maparr_http_client = httpx.AsyncClient(
+        follow_redirects=True, timeout=settings.maparr.timeout_s
+    )
+    maparr_client = MaparrClient(settings.maparr, maparr_http_client)
+
     return EngineParts(
         engine=engine,
         session_factory=session_factory,
@@ -218,5 +241,7 @@ def build_engine(
         transcriber=transcriber,
         refsub_service=refsub_service,
         refsubs_http_client=refsubs_http_client,
+        maparr=maparr_client,
+        maparr_http_client=maparr_http_client,
         settings=settings,
     )

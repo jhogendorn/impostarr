@@ -150,6 +150,19 @@ refsubs:
   # against Japanese subs instead of always assuming English.
   languages: ["en"]
 
+# maparr owns episode numbering (tvdb/tvmaze/scene/addic7ed/sonarr/...) for
+# every downstream expert. Required: Impostarr has no fallback mode -- an
+# empty url refuses to start.
+maparr:
+  url: http://maparr:8585
+  # Sent as X-Api-Key on every maparr request except health.
+  api_key: CHANGE_ME
+  # How long MaparrClient memoises a successful document lookup before
+  # re-fetching it.
+  cache_ttl_s: 600
+  # Per-request HTTP timeout.
+  timeout_s: 5.0
+
 # Identity/audit layer. Impostarr does not currently have a requirement for
 # access control: all actions are admin actions. Users who need
 # authentication should deploy the app behind an auth service (e.g.

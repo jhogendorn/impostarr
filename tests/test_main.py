@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import pytest
 
-from impostarr.config import Settings
+from impostarr.config import MaparrConfig, Settings
 from impostarr.dag.document import CourtNode
 from impostarr.dag.loader import CourtLoaderError, build_registry, load_court
 from impostarr.main import create_app
@@ -103,4 +103,10 @@ def test_create_app_unresolvable_court_name_fails_fast(tmp_path):
     doesn't catch it itself, `build_engine` does -- as a `RuntimeError`
     naming the court, not start a process that would fail every job."""
     with pytest.raises(RuntimeError, match="does-not-exist"):
-        create_app(Settings(state_dir=tmp_path / "state", court="does-not-exist"))
+        create_app(
+            Settings(
+                state_dir=tmp_path / "state",
+                court="does-not-exist",
+                maparr=MaparrConfig(url="http://maparr.test"),
+            )
+        )

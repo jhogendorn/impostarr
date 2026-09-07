@@ -103,6 +103,11 @@ class PipelineDeps:
     # terminal point in `process_job` (Task 15). None in existing tests and
     # any caller that doesn't need live updates (default, no behavior change).
     event_bus: EventBus | None = None
+    # maparr client (impostarr.maparr.MaparrClient); Any + default None so
+    # existing test constructions of PipelineDeps keep working. Unused by
+    # the pipeline itself until Task 2 flips the expert contract to
+    # maparr-owned numbering.
+    maparr: Any = None
 
 
 def _publish(deps: PipelineDeps, job_id: int, status: str) -> None:

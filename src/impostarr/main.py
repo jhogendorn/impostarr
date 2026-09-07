@@ -21,6 +21,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -33,9 +34,12 @@ from impostarr.api.routes import router
 from impostarr.bootstrap import build_engine
 from impostarr.config import Settings, SonarrInstance, load_settings
 from impostarr.discovery import Discoverer
+from impostarr.maparr import MaparrError
 from impostarr.pipeline import PipelineDeps
 from impostarr.sonarr import SonarrClient
 from impostarr.worker import WorkerPool
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -132,9 +136,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        if worker_pool is not None:
-            await worker_pool.start()
         try:
+            # maparr has no fallback mode (see bootstrap.build_engine's
+            # docstring): every job needs it for episode numbering, so the
+            # pool only starts once it's confirmed reachable. A failing
+            # health check leaves the pool stopped rather than starting
+            # workers that would fail every job -- /status.maparr surfaces
+            # the outcome either way. Caught as MaparrError (not just
+            # MaparrUnavailable) so any health failure, not only the ones
+            # health() itself raises as MaparrUnavailable, is treated as
+            # "not reachable" rather than escaping and skipping cleanup.
+            try:
+                await parts.maparr.health()
+            except MaparrError as exc:
+                logger.error("maparr unreachable at startup, worker pool not started: %s", exc)
+                app.state.maparr_status = {
+                    "reachable": False,
+                    "checked_at": datetime.now(UTC).isoformat(),
+                    "error": str(exc),
+                }
+            else:
+                app.state.maparr_status = {
+                    "reachable": True,
+                    "checked_at": datetime.now(UTC).isoformat(),
+                    "error": None,
+                }
+                if worker_pool is not None:
+                    await worker_pool.start()
             yield
         finally:
             if worker_pool is not None:
@@ -142,6 +170,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for runtime in instances.values():
                 await runtime.client.close()
             await refsubs_http_client.aclose()
+            await parts.maparr_http_client.aclose()
             impostarr_logger.removeHandler(log_buffer)
 
     fastapi_app = FastAPI(lifespan=lifespan)
@@ -153,6 +182,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     fastapi_app.state.pool_size = settings.workers.pool_size if deps_per_instance else 0
     fastapi_app.state.log_buffer = log_buffer
     fastapi_app.state.refsub_service = refsub_service
+    fastapi_app.state.maparr = parts.maparr
 
     fastapi_app.add_middleware(AuthMiddleware, settings=settings)
     fastapi_app.include_router(router)

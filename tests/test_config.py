@@ -44,6 +44,10 @@ def test_defaults_applied_when_sections_omitted(tmp_path):
     assert settings.court == "default"
     assert settings.extensions.sources == []
     assert settings.experts == {}
+    assert settings.maparr.url == ""
+    assert settings.maparr.api_key == ""
+    assert settings.maparr.cache_ttl_s == 600
+    assert settings.maparr.timeout_s == 5.0
 
 
 def test_missing_file_returns_defaults_only_settings(tmp_path):
@@ -163,6 +167,32 @@ def test_court_extensions_experts_round_trip_from_yaml(tmp_path):
     assert settings.experts == {
         "subs-llm": {"base_url": "http://ollama:11434/v1", "model": "llama3"}
     }
+
+
+def test_maparr_round_trip_from_yaml(tmp_path):
+    config_path = tmp_path / "impostarr.yml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {"maparr": {"url": "http://maparr:8585", "api_key": "secret", "cache_ttl_s": 60}}
+        )
+    )
+
+    settings = load_settings(config_path)
+
+    assert settings.maparr.url == "http://maparr:8585"
+    assert settings.maparr.api_key == "secret"
+    assert settings.maparr.cache_ttl_s == 60
+    assert settings.maparr.timeout_s == 5.0
+
+
+def test_maparr_url_not_validated_by_load_settings(tmp_path):
+    """`load_settings` never refuses an empty `maparr.url` -- that's
+    `bootstrap.build_engine`'s job (there is no fallback mode), not the
+    config loader's; tests and tools building a bare `Settings` must not
+    need a maparr instance available."""
+    settings = load_settings(tmp_path / "missing.yml")
+
+    assert settings.maparr.url == ""
 
 
 def test_trash_config_round_trip_from_yaml(tmp_path):

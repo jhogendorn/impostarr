@@ -18,16 +18,25 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import sessionmaker
 
 from impostarr.bootstrap import EngineParts, build_engine
-from impostarr.config import Settings, SonarrInstance
+from impostarr.config import MaparrConfig, Settings, SonarrInstance
 from impostarr.dag.document import CourtDocument
 from impostarr.dag.loader import Registry
+from impostarr.maparr import MaparrClient
 from impostarr.pipeline import PipelineDeps
 from impostarr.refsubs import RefSubService
 from impostarr.sonarr import SonarrClient
 
+MAPARR_URL = "http://maparr.test"
+
+
+def _settings(tmp_path, **overrides) -> Settings:
+    defaults = {"state_dir": tmp_path, "maparr": MaparrConfig(url=MAPARR_URL)}
+    defaults.update(overrides)
+    return Settings(**defaults)
+
 
 def test_build_engine_loads_default_court_and_registry(tmp_path):
-    settings = Settings(state_dir=tmp_path)
+    settings = _settings(tmp_path)
 
     parts = build_engine(settings, install_extensions=False)
 
@@ -44,7 +53,7 @@ def test_build_engine_loads_default_court_and_registry(tmp_path):
 
 
 def test_build_engine_defaults_refsubs_cache_dir_under_state_dir(tmp_path):
-    settings = Settings(state_dir=tmp_path)
+    settings = _settings(tmp_path)
 
     parts = build_engine(settings, install_extensions=False)
 
@@ -72,7 +81,7 @@ def test_build_engine_court_path_wins_over_invalid_settings_court(tmp_path):
     doesn't correspond to any installed entry point at all."""
     court_path = tmp_path / "court.yml"
     court_path.write_text(_PATH_COURT_YML)
-    settings = Settings(state_dir=tmp_path, court="nonexistent-entry-point")
+    settings = _settings(tmp_path, court="nonexistent-entry-point")
 
     parts = build_engine(settings, install_extensions=False, court_path=court_path)
 
@@ -80,7 +89,7 @@ def test_build_engine_court_path_wins_over_invalid_settings_court(tmp_path):
 
 
 def test_build_engine_court_path_error_wrapped_as_runtime_error(tmp_path):
-    settings = Settings(state_dir=tmp_path)
+    settings = _settings(tmp_path)
 
     with pytest.raises(RuntimeError, match="missing.yml"):
         build_engine(settings, install_extensions=False, court_path=tmp_path / "missing.yml")
@@ -94,7 +103,7 @@ def test_build_engine_install_extensions_false_skips_overlay_install(tmp_path, m
     monkeypatch.setattr(
         "impostarr.bootstrap.activate_plugin_overlay", lambda *a, **k: calls.append("activate")
     )
-    settings = Settings(state_dir=tmp_path)
+    settings = _settings(tmp_path)
 
     build_engine(settings, install_extensions=False)
 
@@ -109,15 +118,34 @@ def test_build_engine_install_extensions_true_installs_and_activates_overlay(tmp
     monkeypatch.setattr(
         "impostarr.bootstrap.activate_plugin_overlay", lambda *a, **k: calls.append("activate")
     )
-    settings = Settings(state_dir=tmp_path)
+    settings = _settings(tmp_path)
 
     build_engine(settings, install_extensions=True)
 
     assert calls == ["ensure", "activate"]
 
 
-def test_make_deps_builds_pipeline_deps_from_engine_parts(tmp_path):
+def test_build_engine_refuses_empty_maparr_url(tmp_path):
     settings = Settings(state_dir=tmp_path)
+
+    with pytest.raises(RuntimeError, match="maparr.url is required"):
+        build_engine(settings, install_extensions=False)
+
+
+def test_build_engine_builds_maparr_client_and_http_client(tmp_path):
+    settings = _settings(tmp_path, maparr=MaparrConfig(url=MAPARR_URL, timeout_s=2.5))
+
+    parts = build_engine(settings, install_extensions=False)
+
+    assert isinstance(parts.maparr, MaparrClient)
+    assert parts.maparr.cfg is settings.maparr
+    assert isinstance(parts.maparr_http_client, httpx.AsyncClient)
+    assert parts.maparr_http_client.follow_redirects is True
+    assert parts.maparr_http_client.timeout.connect == 2.5
+
+
+def test_make_deps_builds_pipeline_deps_from_engine_parts(tmp_path):
+    settings = _settings(tmp_path)
     parts = build_engine(settings, install_extensions=False)
     instance_cfg = SonarrInstance(
         name="main", url="http://sonarr.test", api_key="key", staging_dir=str(tmp_path / "staging")
@@ -141,6 +169,7 @@ def test_make_deps_builds_pipeline_deps_from_engine_parts(tmp_path):
         "registry": parts.registry,
         "transcriber": parts.transcriber,
         "refsubs": parts.refsub_service,
+        "maparr": parts.maparr,
         "worker_id": "pool-main",
         "event_bus": None,
     }

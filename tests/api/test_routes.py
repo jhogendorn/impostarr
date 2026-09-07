@@ -17,6 +17,7 @@ from sqlalchemy import select
 from impostarr import jobs
 from impostarr.candidates import InSeriesCandidate
 from impostarr.config import (
+    MaparrConfig,
     RefSubsConfig,
     Settings,
     SonarrInstance,
@@ -28,6 +29,7 @@ from impostarr.dag.report import CandidateScore, NodeReport
 from impostarr.discovery import Discoverer, DiscoveryResult
 from impostarr.jobs import claim_next
 from impostarr.main import create_app
+from impostarr.maparr import MaparrUnavailable
 from impostarr.models import (
     Asset,
     File,
@@ -40,19 +42,42 @@ from impostarr.models import (
 )
 from impostarr.models import PluginResult as PluginResultRow
 from impostarr.refsubs import RefSubService
+from impostarr.worker import WorkerPool
 
 API_PREFIX = "/api/v1"
 BASE_URL = "http://sonarr.test:8989"
 API_URL = f"{BASE_URL}/api/v3"
 API_KEY = "test-api-key"
+MAPARR_URL = "http://maparr.test"
 
 
 # -- fixtures / helpers -----------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _stub_maparr_health(monkeypatch):
+    """Stubs the startup health gate (main.create_app's lifespan) so a
+    `with TestClient(app):` in this file doesn't need a real maparr
+    instance reachable -- see MaparrClient's contract in maparr.py.
+    Autouse: every test in this file that builds a `create_app` and enters
+    its lifespan gets this for free; a test that needs different health
+    behaviour (the lifespan tests below) overrides it explicitly with its
+    own `monkeypatch.setattr` after this fixture has already run."""
+    monkeypatch.setattr(
+        "impostarr.maparr.MaparrClient.health",
+        AsyncMock(return_value={"db": "ok", "instances": {}}),
+    )
+
+
+def _settings(tmp_path, **overrides) -> Settings:
+    defaults = {"state_dir": tmp_path / "state", "maparr": MaparrConfig(url=MAPARR_URL)}
+    defaults.update(overrides)
+    return Settings(**defaults)
+
+
 @pytest.fixture
 def app_no_instance(tmp_path):
-    return create_app(Settings(state_dir=tmp_path / "state"))
+    return create_app(_settings(tmp_path))
 
 
 @pytest.fixture
@@ -61,8 +86,8 @@ def app(tmp_path, monkeypatch):
     # no-op before create_app builds the Discoverer, and pool_size=0 keeps
     # the worker pool from racing our manually-created jobs.
     monkeypatch.setattr(Discoverer, "poll_once", AsyncMock(return_value=0))
-    settings = Settings(
-        state_dir=tmp_path / "state",
+    settings = _settings(
+        tmp_path,
         sonarr=[
             SonarrInstance(
                 name="main",
@@ -273,6 +298,83 @@ def test_status_system_fields_present(app):
     assert isinstance(body["system"]["mem_percent"], (int, float))
 
 
+def test_status_maparr_reflects_successful_health_check(app):
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/status")
+
+    body = response.json()["maparr"]
+    assert body["reachable"] is True
+    assert body["error"] is None
+    assert body["checked_at"] is not None
+
+
+def test_status_maparr_defaults_when_lifespan_never_ran(app):
+    # No `with TestClient(app):` -- the lifespan (and therefore the health
+    # check) never runs, exercising get_status's getattr default.
+    client = TestClient(app)
+    response = client.get(f"{API_PREFIX}/status")
+
+    assert response.json()["maparr"] == {
+        "reachable": False,
+        "checked_at": None,
+        "error": "not checked",
+    }
+
+
+def test_lifespan_skips_worker_pool_start_when_maparr_unhealthy(tmp_path, monkeypatch):
+    monkeypatch.setattr(Discoverer, "poll_once", AsyncMock(return_value=0))
+    start_mock = AsyncMock()
+    monkeypatch.setattr(WorkerPool, "start", start_mock)
+    # Opts out of the autouse success stub above -- this test needs the
+    # health check to fail.
+    monkeypatch.setattr(
+        "impostarr.maparr.MaparrClient.health",
+        AsyncMock(side_effect=MaparrUnavailable("503 service unavailable")),
+    )
+    settings = _settings(
+        tmp_path,
+        sonarr=[
+            SonarrInstance(
+                name="main", url=BASE_URL, api_key=API_KEY, staging_dir=str(tmp_path / "staging")
+            )
+        ],
+        workers=WorkersConfig(pool_size=1),
+        trash=TrashConfig(dir=tmp_path / "trash"),
+    )
+    app = create_app(settings)
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/status")
+
+    start_mock.assert_not_called()
+    body = response.json()["maparr"]
+    assert body["reachable"] is False
+    assert "503" in body["error"]
+
+
+def test_lifespan_starts_worker_pool_when_maparr_healthy(tmp_path, monkeypatch):
+    monkeypatch.setattr(Discoverer, "poll_once", AsyncMock(return_value=0))
+    start_mock = AsyncMock()
+    monkeypatch.setattr(WorkerPool, "start", start_mock)
+    settings = _settings(
+        tmp_path,
+        sonarr=[
+            SonarrInstance(
+                name="main", url=BASE_URL, api_key=API_KEY, staging_dir=str(tmp_path / "staging")
+            )
+        ],
+        workers=WorkersConfig(pool_size=1),
+        trash=TrashConfig(dir=tmp_path / "trash"),
+    )
+    app = create_app(settings)
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/status")
+
+    start_mock.assert_called_once()
+    assert response.json()["maparr"]["reachable"] is True
+
+
 def test_status_approval_required_defaults_false(app):
     with TestClient(app) as client:
         response = client.get(f"{API_PREFIX}/status")
@@ -281,7 +383,7 @@ def test_status_approval_required_defaults_false(app):
 
 def test_status_approval_required_reflects_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(Discoverer, "poll_once", AsyncMock(return_value=0))
-    settings = Settings(state_dir=tmp_path / "state", approval_required=True)
+    settings = _settings(tmp_path, approval_required=True)
     app = create_app(settings)
     with TestClient(app) as client:
         response = client.get(f"{API_PREFIX}/status")
@@ -326,7 +428,7 @@ def test_status_dry_run_defaults_false(app):
 
 def test_status_dry_run_reflects_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(Discoverer, "poll_once", AsyncMock(return_value=0))
-    settings = Settings(state_dir=tmp_path / "state", dry_run=True)
+    settings = _settings(tmp_path, dry_run=True)
     app = create_app(settings)
     with TestClient(app) as client:
         response = client.get(f"{API_PREFIX}/status")
@@ -341,7 +443,7 @@ def test_status_paused_defaults_false(app):
 
 def test_status_paused_reflects_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(Discoverer, "poll_once", AsyncMock(return_value=0))
-    settings = Settings(state_dir=tmp_path / "state", throttle=ThrottleConfig(paused=True))
+    settings = _settings(tmp_path, throttle=ThrottleConfig(paused=True))
     app = create_app(settings)
     with TestClient(app) as client:
         response = client.get(f"{API_PREFIX}/status")
@@ -362,7 +464,7 @@ def test_pause_endpoint_flips_runtime_flag_not_config(app):
 
 
 def test_resume_endpoint_clears_pause(tmp_path):
-    settings = Settings(state_dir=tmp_path / "state", throttle=ThrottleConfig(paused=True))
+    settings = _settings(tmp_path, throttle=ThrottleConfig(paused=True))
     with TestClient(create_app(settings)) as client:
         response = client.post(f"{API_PREFIX}/resume")
         assert response.status_code == 200
@@ -388,8 +490,8 @@ def test_status_refsubs_quota_reflects_usage(tmp_path, monkeypatch):
     (cache_dir / "quota.json").write_text(
         json.dumps({"date": datetime.now(UTC).date().isoformat(), "count": 4})
     )
-    settings = Settings(
-        state_dir=tmp_path / "state", refsubs=RefSubsConfig(cache_dir=str(cache_dir), daily_quota=20)
+    settings = _settings(
+        tmp_path, refsubs=RefSubsConfig(cache_dir=str(cache_dir), daily_quota=20)
     )
     app = create_app(settings)
     with TestClient(app) as client:
@@ -459,8 +561,8 @@ def test_create_app_wires_shared_refsubservice_into_every_instance_deps(tmp_path
     # No respx mocking needed: RefSubService/httpx.AsyncClient construction
     # makes no network calls.
     monkeypatch.setattr(Discoverer, "poll_once", AsyncMock(return_value=0))
-    settings = Settings(
-        state_dir=tmp_path / "state",
+    settings = _settings(
+        tmp_path,
         sonarr=[
             SonarrInstance(
                 name="one", url=BASE_URL, api_key=API_KEY, staging_dir=str(tmp_path / "staging1")
@@ -490,7 +592,7 @@ def test_static_mount_absent_api_still_up(tmp_path, monkeypatch):
     # app_no_instance fixture builds too early for that), to a path that
     # genuinely doesn't exist.
     monkeypatch.setattr("impostarr.main._resolve_web_dist", lambda: tmp_path / "nonexistent-dist")
-    app = create_app(Settings(state_dir=tmp_path / "state"))
+    app = create_app(_settings(tmp_path))
 
     with TestClient(app) as client:
         response = client.get(f"{API_PREFIX}/healthz")
@@ -504,7 +606,7 @@ def test_static_mount_present_serves_index(tmp_path, monkeypatch):
     dist_dir.mkdir()
     (dist_dir / "index.html").write_text("<html><body>hello from web/dist</body></html>")
     monkeypatch.setattr("impostarr.main._resolve_web_dist", lambda: dist_dir)
-    app = create_app(Settings(state_dir=tmp_path / "state"))
+    app = create_app(_settings(tmp_path))
 
     with TestClient(app) as client:
         response = client.get("/")
@@ -519,7 +621,7 @@ def test_static_mount_cache_headers(tmp_path, monkeypatch):
     (dist_dir / "index.html").write_text("<html><body>spa</body></html>")
     (dist_dir / "assets" / "index-abc123.js").write_text("console.log('x')")
     monkeypatch.setattr("impostarr.main._resolve_web_dist", lambda: dist_dir)
-    app = create_app(Settings(state_dir=tmp_path / "state"))
+    app = create_app(_settings(tmp_path))
 
     with TestClient(app) as client:
         index_response = client.get("/")

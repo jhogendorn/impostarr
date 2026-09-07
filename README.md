@@ -66,6 +66,21 @@ opinions are weighted, is now entirely a property of the installed court
 document. See [examples/impostarr.yml](examples/impostarr.yml) for the
 full annotated shape.
 
+## maparr
+
+Impostarr delegates episode numbering (tvdb/tvmaze/scene/addic7ed/sonarr/...)
+to maparr, an external service — there is no fallback mode. `maparr.url` is
+required: Impostarr refuses to start with it unset, and `GET /api/v1/status`
+exposes whether the configured instance was reachable at startup
+(`maparr: {reachable, checked_at, error}`).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `url` | `""` (required) | Base URL of the maparr service, e.g. `http://maparr:8585`. |
+| `api_key` | `""` | Sent as `X-Api-Key` on every maparr request except health. |
+| `cache_ttl_s` | `600` | How long a successful document lookup is memoised in-process before re-fetching. |
+| `timeout_s` | `5.0` | Per-request HTTP timeout. |
+
 ## Dry run
 
 `dry_run: true` (top-level in `impostarr.yml`) is strongly recommended for
@@ -435,6 +450,10 @@ and not a second deployment:
 - `assets_dir` defaults to `<state_dir>/assets` whenever the config leaves
   it at the packaged default (`/assets`, which doesn't exist outside the
   container image); an explicit `assets_dir` is left alone.
+- `maparr.url` is required, same as production — the CLI shares
+  `bootstrap.build_engine` with `main.create_app`, which refuses an empty
+  url. The evaluate preflight (below) does not yet check maparr reachability
+  itself; that health check is a later task.
 - **`path_mappings` must cover every media path you evaluate.** The
   harness resolves a local file to what Sonarr claims it is by
   translating the local path to its Sonarr-side path via the instance's

@@ -199,6 +199,7 @@ async def test_evaluate_e2e_single_file_pass_then_second_run_cached(
                     }
                 ],
                 "workers": {"transcriber": "none"},
+                "maparr": {"url": "http://maparr.test"},
             }
         )
     )
