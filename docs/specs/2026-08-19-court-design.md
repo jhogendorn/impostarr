@@ -216,8 +216,12 @@ evidence fuses into the ruling.
   registered entry point; unknown names/cycles fail with the path to the
   offending node.
 - **Named instances are call sites.** Config lives at every use; a node's
-  identity for caching and `plugin_results` is its tree path + config
-  fingerprint. The former "named instances" backlog concept is subsumed.
+  identity for `plugin_results` rows is its tree path + config
+  fingerprint. Cache *reuse* is keyed on config (plus job inputs), not
+  path: two call sites asking the same question share the cached answer
+  (`dag/executor.py`'s `_lookup_cache`; clarified by
+  `docs/specs/2026-09-03-court-vocabulary-design.md`). The former "named
+  instances" backlog concept is subsumed.
 
 ### Initial judges
 

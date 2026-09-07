@@ -110,7 +110,14 @@ every existing producer and consumer is unaffected:
   identification evidence". Experts declare `advisory = True` as a class
   attribute and the executor stamps it onto their reports (experts return
   `PluginResult`, never a `NodeReport`, so the stamp is executor-owned).
-  The `retriever` is the one advisory expert in this spec.
+  The `retriever` is the one advisory expert in this spec. Only `feed`
+  reads an advisory child's candidates, as its source; every other
+  shipped judge (`linear`, `logodds`, `consensus`, `calibrate`, `tier`'s
+  running fusion through them, `fallback`, `gate`, `check`) treats an
+  advisory child exactly as it treats an abstaining one — not an answer,
+  never pooled or adopted — and records it in
+  `evidence["advisory_ignored"]`, so an advisory expert placed under a
+  fusion judge can never reach routing.
 
 `dag/adapter.py`'s `applicable_count` changes from "every `ok` expert
 anywhere in the tree" to "every `ok`, non-advisory expert whose every
@@ -125,7 +132,9 @@ other abstain-shaped interior node therefore hide their subtree from
 All are ordinary judge packages under `src/impostarr_judge_*/`, registered
 via `impostarr.judges`, importing only `impostarr.plugins.*` and
 `impostarr.dag`'s public exports (`NodeReport`, `CandidateScore`,
-`dedupe_candidates` — exactly what the shipped judges import today).
+`dedupe_candidates` — exactly what the shipped judges import today;
+`CLAUDE.md`'s "Plugins" paragraph, which names only `impostarr.plugins.*`
+plus `impostarr.llm`, is corrected to say so in the same change).
 Every judge report below keeps every child it *evaluated* in `children`,
 in evaluation order. Children it never asked for are the executor's
 business, and this spec closes a gap there: today the skipped sweep
@@ -138,7 +147,14 @@ child handle that was never started and appends those reports, in
 document order, after the judge's own `children`. Nodes *below* a skipped
 node stay rows only (a `skipped` report carries no children, by
 `NodeReport`'s validator); the end-of-run sweep still covers them. This
-applies to `tier`/`fallback` as much as to the judges here. A judge that
+applies to `tier`/`fallback` as much as to the judges here. The
+canonical-tree invariant is thereby stated precisely, in `CLAUDE.md` and
+the 2026-08-19 spec's "API shape" section in the same change:
+`verdict.ruling` holds every node the executor made a decision about —
+evaluated, errored, or skipped at the point a judge stopped; the shape
+below a skipped node is static document structure, reconstructible from
+the court document and its `skipped` rows, and carries no run-specific
+information the ruling could lose. A judge that
 adopts a child's answer copies `status`/`candidates`/`stats` the way
 `fallback` copies its winner, never returns the child's report object as
 its own.
@@ -261,7 +277,14 @@ line; a full correlation-aware judge remains that spike's deliverable.
   reference court never routes on them directly. The two `feed` nodes in
   the reference court each name a retriever node; same fingerprint, so
   the second is a cache hit when the first has committed, and cheap pure
-  code when both run concurrently.
+  code when both run concurrently. That reuse is how the executor's
+  cache has always worked: `_lookup_cache` keys on `(job, plugin,
+  input_fingerprint, ok)` and `input_fingerprint` folds in the node's
+  *config*, never its `node_path` — two call sites asking the same
+  question share the answer, while their `plugin_results` rows stay
+  distinct by path. The 2026-08-19 spec's "tree path + config
+  fingerprint" sentence described row identity, not cache identity, and
+  is amended alongside this spec.
 
 ## Expert fixes (measured individually)
 
