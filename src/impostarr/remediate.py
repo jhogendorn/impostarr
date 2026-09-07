@@ -2,6 +2,30 @@
 (manual-import into the correct episode slot) per the spec's "Remediation
 mechanics" section.
 
+`remap`'s `target_episode_ids` are maparr ids (per the "episode is a maparr
+id" invariant elsewhere in this repo); Sonarr's manual-import API and
+episode rows only know Sonarr ids. `remap` translates every target through
+`maparr.episode()` -> `sonarr_episode_id()` (keyed by
+`self.instance_cfg.name`) before making any Sonarr call. A target that
+maparr doesn't know or that has no Sonarr entry for this instance produces
+a non-mutating `remap_refused_no_sonarr_id` log step naming the offending
+id(s); two targets that collapse onto the same Sonarr episode id produce a
+distinct `remap_refused_ambiguous_sonarr_id` step naming both; a
+`MaparrError` during any lookup produces a distinct
+`remap_refused_maparr_error` step instead — the missing-mapping case needs
+a human to add it in maparr, the outage case needs a retry, and operators
+triage by step name. All three quarantine with zero Sonarr calls, the same
+refusal shape as `episode_resolution`/`occupied_check` below.
+The staged filename's numbering comes from each target's maparr document,
+not the Sonarr episode row; a document missing tvdb season or episode
+falls back to that target's Sonarr row numbers instead, logged as a
+non-mutating `filename_numbering_fallback` step (`self._log`, not a bare
+log line, so the fact lands on `verdict.remediation_log` next to
+`hardlink`) — and a multi-episode remap sorts by the numbers it actually
+prints (falling back per-target as needed), never by the Sonarr row's
+numbers, so the two numbering systems can't disagree on episode order.
+`replace` takes no episode ids and is unaffected.
+
 Both methods run under a worker's claim on `job` (already `active`) and
 require a verdict row to already exist (pipeline guarantees this). Each step
 is appended to the verdict's `remediation_log` and committed before the next
@@ -26,7 +50,9 @@ Interruption guard, precisely (see `MUTATING_STEPS`/`_is_mutating_entry`):
 the guard keys on whether the log contains an entry that actually touched
 Sonarr or the filesystem, not on mere non-emptiness. A log can be
 non-empty without anything having been mutated — `remap`'s refusal steps
-(`occupied_check`, `episode_resolution`), `replace`'s "no download
+(`remap_refused_no_sonarr_id`, `remap_refused_ambiguous_sonarr_id`,
+`remap_refused_maparr_error`, `occupied_check`, `episode_resolution`),
+`remap`'s `filename_numbering_fallback` note, `replace`'s "no download
 history" note (logged under the `mark_history_failed` step name but making
 no API call), a previous guard trip itself (`interruption_guard`), or an
 entirely DRY-RUN-prefixed log from a prior dry-run pass — and blocking a
@@ -56,6 +82,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from impostarr import jobs
 from impostarr.config import SonarrInstance, TrashConfig
+from impostarr.maparr import MaparrClient, MaparrError, label_from_document, sonarr_episode_id
 from impostarr.models import File, Job, TrashItem, Verdict
 from impostarr.sonarr import SonarrClient, SonarrError
 
@@ -63,7 +90,9 @@ logger = logging.getLogger(__name__)
 
 # Step names that represent an action able to actually touch Sonarr state
 # or the filesystem — the closed set the interruption guard checks
-# against. Refusal/note steps (`occupied_check`, `episode_resolution`,
+# against. Refusal/note steps (`remap_refused_no_sonarr_id`,
+# `remap_refused_ambiguous_sonarr_id`, `remap_refused_maparr_error`,
+# `occupied_check`, `episode_resolution`, `filename_numbering_fallback`,
 # `interruption_guard`) are deliberately absent: they never call Sonarr or
 # touch a file, so their presence in a log must never block a retry.
 # `manual_import` (the single combined step `remap` logs only in dry-run)
@@ -145,12 +174,14 @@ class Remediator:
         client: SonarrClient,
         instance_cfg: SonarrInstance,
         session_factory: sessionmaker[Session],
+        maparr: MaparrClient,
         dry_run: bool = False,
         trash_cfg: TrashConfig | None = None,
     ) -> None:
         self.client = client
         self.instance_cfg = instance_cfg
         self.session_factory = session_factory
+        self.maparr = maparr
         self.dry_run = dry_run
         # None (the default) behaves like a disabled TrashConfig: callers
         # that don't pass one (e.g. existing tests) get the pre-trash
@@ -314,9 +345,27 @@ class Remediator:
     async def remap(
         self, job: Job, target_episode_ids: frozenset[int], worker_id: str
     ) -> None:
-        """Hardlink into staging under the corrected name, delete the
-        original episodeFile, then manual-import the staged copy into
-        `target_episode_ids`.
+        """Translate every `target_episode_ids` maparr id to a Sonarr
+        episode id, hardlink into staging under the corrected name, delete
+        the original episodeFile, then manual-import the staged copy into
+        the translated Sonarr ids.
+
+        Translation runs first: each target's maparr document supplies the
+        Sonarr episode id (`sonarr_episode_id()`, keyed by
+        `self.instance_cfg.name`) via a non-mutating
+        `remap_refused_no_sonarr_id` refusal step if any target's document
+        is unknown to maparr or lacks a Sonarr entry for this instance; two
+        targets that collapse onto the same Sonarr episode id instead
+        produce a distinct `remap_refused_ambiguous_sonarr_id` step; a
+        `MaparrError` during any lookup produces a distinct
+        `remap_refused_maparr_error` step. All three refuse with quarantine
+        and zero Sonarr calls, the same shape as the other refusals below.
+        The staged filename reuses each target's maparr document numbering
+        (`label_from_document`) rather than the Sonarr episode row's, and
+        sorts multi-episode targets by that same printed numbering; a
+        document missing tvdb season or episode falls back to that
+        target's Sonarr row numbers instead, logged as a non-mutating
+        `filename_numbering_fallback` step.
 
         Defense-in-depth: refuses (quarantine, no mutating calls) if any
         target episode already has a file — routing should have prevented
@@ -340,26 +389,71 @@ class Remediator:
                 jobs.release(session, db_job, "quarantine", worker_id)
                 return
 
+            docs_by_sonarr_id: dict[int, dict] = {}
+            missing_target_ids: list[int] = []
+            for target_id in sorted(target_episode_ids):
+                try:
+                    doc = await self.maparr.episode(target_id)
+                except MaparrError as exc:
+                    self._log(
+                        session,
+                        verdict,
+                        "remap_refused_maparr_error",
+                        False,
+                        f"refusing remap: maparr lookup failed for target {target_id}: {exc}",
+                    )
+                    jobs.release(session, db_job, "quarantine", worker_id)
+                    return
+                sonarr_id = sonarr_episode_id(doc, self.instance_cfg.name) if doc else None
+                if sonarr_id is None:
+                    missing_target_ids.append(target_id)
+                else:
+                    docs_by_sonarr_id[sonarr_id] = doc
+
+            if missing_target_ids:
+                self._log(
+                    session,
+                    verdict,
+                    "remap_refused_no_sonarr_id",
+                    False,
+                    f"refusing remap: no Sonarr episode id for target maparr episode(s) "
+                    f"{missing_target_ids} on instance {self.instance_cfg.name!r}",
+                )
+                jobs.release(session, db_job, "quarantine", worker_id)
+                return
+
+            if len(docs_by_sonarr_id) != len(target_episode_ids):
+                self._log(
+                    session,
+                    verdict,
+                    "remap_refused_ambiguous_sonarr_id",
+                    False,
+                    f"refusing remap: target maparr episode(s) {sorted(target_episode_ids)} "
+                    f"collapse onto {len(docs_by_sonarr_id)} distinct Sonarr episode id(s) "
+                    f"{sorted(docs_by_sonarr_id)}",
+                )
+                jobs.release(session, db_job, "quarantine", worker_id)
+                return
+
+            sonarr_target_ids = frozenset(docs_by_sonarr_id)
+
             episodes = await self.client.episodes(file.series_id)
-            target_episodes = sorted(
-                (ep for ep in episodes if ep.id in target_episode_ids),
-                key=lambda ep: ep.episode_number,
-            )
-            resolved_ids = {ep.id for ep in target_episodes}
-            missing_ids = target_episode_ids - resolved_ids
+            matched_episodes = [ep for ep in episodes if ep.id in sonarr_target_ids]
+            resolved_ids = {ep.id for ep in matched_episodes}
+            missing_ids = sonarr_target_ids - resolved_ids
             if missing_ids:
                 self._log(
                     session,
                     verdict,
                     "episode_resolution",
                     False,
-                    f"refusing remap: target episode ids not found in series "
+                    f"refusing remap: target Sonarr episode ids not found in series "
                     f"{file.series_id}: {sorted(missing_ids)}",
                 )
                 jobs.release(session, db_job, "quarantine", worker_id)
                 return
 
-            occupied = [ep for ep in target_episodes if ep.has_file]
+            occupied = [ep for ep in matched_episodes if ep.has_file]
             if occupied:
                 occupied_labels = ", ".join(
                     f"S{ep.season_number:02d}E{ep.episode_number:02d}" for ep in occupied
@@ -369,7 +463,7 @@ class Remediator:
                     verdict,
                     "occupied_check",
                     False,
-                    f"refusing remap: target episode(s) already have a file: "
+                    f"refusing remap: target Sonarr episode(s) already have a file: "
                     f"{occupied_labels} (ids={[ep.id for ep in occupied]})",
                 )
                 # Routing already decided this remap was worth attempting
@@ -387,8 +481,36 @@ class Remediator:
                 return
 
             local_path = Path(file.local_path)
-            season = target_episodes[0].season_number
-            ep_numbers = [ep.episode_number for ep in target_episodes]
+            # Numbered by the maparr document, not the Sonarr row -- a
+            # target whose document has no tvdb season/episode falls back
+            # to its own Sonarr row's numbers (logged below), but the sort
+            # key for every target is always the number the filename will
+            # print, so a multi-episode remap can't end up ordered by one
+            # numbering while printing another.
+            numbered_episodes = []
+            for ep in matched_episodes:
+                label = label_from_document(docs_by_sonarr_id[ep.id])
+                ep_season = label.season if label.season is not None else ep.season_number
+                ep_episode = label.episode if label.episode is not None else ep.episode_number
+                if label.season is None or label.episode is None:
+                    missing_parts = [
+                        part
+                        for part, value in (("season", label.season), ("episode", label.episode))
+                        if value is None
+                    ]
+                    self._log(
+                        session,
+                        verdict,
+                        "filename_numbering_fallback",
+                        True,
+                        f"maparr document {label.id} has no tvdb {' or '.join(missing_parts)}; "
+                        f"falling back to Sonarr numbering S{ep.season_number:02d}"
+                        f"E{ep.episode_number:02d} for staging",
+                    )
+                numbered_episodes.append((ep_season, ep_episode, ep))
+            numbered_episodes.sort(key=lambda t: (t[0], t[1]))
+            season = numbered_episodes[0][0]
+            ep_numbers = [t[1] for t in numbered_episodes]
             ep_part = "-".join(f"E{n:02d}" for n in ep_numbers)
             sxxeyy = f"S{season:02d}{ep_part}"
             staged_name = f"{sxxeyy}{local_path.suffix}"

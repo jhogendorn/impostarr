@@ -1145,7 +1145,7 @@ async def approve_job(job_id: int, request: Request) -> dict:
     runtime = _instance_runtime_for_file(request, file)
     dry_run = request.app.state.settings.dry_run
     remediator = Remediator(
-        runtime.client, runtime.cfg, session_factory,
+        runtime.client, runtime.cfg, session_factory, request.app.state.maparr,
         dry_run=dry_run, trash_cfg=request.app.state.settings.trash,
     )
     if action["kind"] == "remap":
@@ -1209,7 +1209,7 @@ async def replace_job(job_id: int, request: Request) -> dict:
     runtime = _instance_runtime_for_file(request, file)
     dry_run = request.app.state.settings.dry_run
     remediator = Remediator(
-        runtime.client, runtime.cfg, session_factory,
+        runtime.client, runtime.cfg, session_factory, request.app.state.maparr,
         dry_run=dry_run, trash_cfg=request.app.state.settings.trash,
     )
     await remediator.replace(job, worker_id)

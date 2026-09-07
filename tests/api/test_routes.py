@@ -2032,7 +2032,9 @@ def test_verdict_double_submission_second_409s_single_verdict_row(app):
 class FakeRemediator:
     calls: ClassVar[list[tuple]] = []
 
-    def __init__(self, client, cfg, session_factory, dry_run: bool = False, trash_cfg=None) -> None:
+    def __init__(
+        self, client, cfg, session_factory, maparr, dry_run: bool = False, trash_cfg=None
+    ) -> None:
         self.session_factory = session_factory
 
     async def replace(self, job, worker_id) -> None:
