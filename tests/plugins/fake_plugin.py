@@ -29,6 +29,7 @@ class FakePluginConfig(BaseModel):
 class FakePlugin(IdentifierPlugin):
     name = "fake"
     version = "1.0.0"
+    contract_version = 2
     config_model = FakePluginConfig
 
     async def identify(
@@ -41,8 +42,8 @@ class FakePlugin(IdentifierPlugin):
                 Candidate(
                     confidence=0.9,
                     ident=CandidateIdent(
-                        series="claimed", season=claimed.season, episodes=claimed.episodes
-                    , source="tvdb"),
+                        series="claimed", episode_ids=list(claimed.episode_ids)
+                    ),
                     evidence={},
                 )
             ],
@@ -55,6 +56,7 @@ class NoConfigFakePlugin(IdentifierPlugin):
 
     name = "no-config-fake"
     version = "1.0.0"
+    contract_version = 2
 
     async def identify(
         self, claimed: ClaimedIdent, assets: AssetBundle, ctx: SeriesContext
@@ -66,8 +68,8 @@ class NoConfigFakePlugin(IdentifierPlugin):
                 Candidate(
                     confidence=0.5,
                     ident=CandidateIdent(
-                        series="claimed", season=claimed.season, episodes=claimed.episodes
-                    , source="tvdb"),
+                        series="claimed", episode_ids=list(claimed.episode_ids)
+                    ),
                     evidence={},
                 )
             ],

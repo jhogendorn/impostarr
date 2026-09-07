@@ -15,33 +15,27 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from impostarr.llm.client import LlmAttempt, LlmClient, LlmProvider
-from impostarr.numbering import EpisodeNumbering
 from impostarr.plugins.base import Candidate, CandidateIdent, ClaimedIdent
 
 logger = logging.getLogger(__name__)
 
 
 class RosterEntry(BaseModel):
-    """One roster episode's identity: the Sonarr episode id plus its real
-    (season, episode) numbering. The numbering is carried here -- not just
-    the id -- because Task 2's ref-vs-number cross-check needs it: the
-    model is also asked to declare a season/episode/numbering-convention
-    alongside its ref pick, and disagreement between that declaration and
-    the ref's *actual* numbering is a measurable confusion signal (see
-    `docs/llm-identification.md` experiment 4 -- models pick the right
-    episode and then emit the wrong number for it). The ref stays the
-    authoritative answer; numbering here is only ever the cross-check."""
+    """One roster episode's identity: its maparr episode id, and nothing
+    else. Contract v2 dropped the season/episode this used to carry for a
+    ref-vs-declaration cross-check -- a maparr document has a number under
+    every system it maps, so "the ref's real numbering" is not one pair to
+    put here, and the model's own declaration is recorded as
+    `"declared"`-source evidence regardless (see `identify_episode`)."""
 
     episode_id: int
-    season: int
-    episode: int
 
 
 class Roster(BaseModel):
     """Whole-series episode roster for LLM prompts.
 
-    Each episode gets an opaque ref (`e<episode_id>`) so the model answers
-    with our own token instead of season/episode numbers -- see
+    Each episode gets an opaque ref (`e<maparr episode id>`) so the model
+    answers with our own token instead of season/episode numbers -- see
     `docs/llm-identification.md`: models reliably pick the right episode but
     emit the wrong number for it, so the ref (never the number) is the
     authoritative answer channel. `lines` render as title (+ synopsis when
@@ -63,56 +57,55 @@ class Roster(BaseModel):
         return ref
 
     def resolve(self, ref: str) -> int | None:
-        """Maps a ref the model returned back to a Sonarr episode id, or
+        """Maps a ref the model returned back to a maparr episode id, or
         `None` if it doesn't match any ref we issued -- never a guess.
         Tolerates the ref being wrapped in brackets (e.g. `"[e688]"`), as
         observed from real providers under `json_object` mode."""
         entry = self.entries.get(self._strip_brackets(ref))
         return entry.episode_id if entry is not None else None
 
-    def numbering(self, ref: str) -> EpisodeNumbering | None:
-        """Maps a ref to its real numbering under the roster's source
-        (Sonarr/TVDB) -- or `None` if the ref is unknown. Bracket-tolerant
-        like `resolve`."""
-        entry = self.entries.get(self._strip_brackets(ref))
-        if entry is None:
-            return None
-        return EpisodeNumbering(season=entry.season, episode=entry.episode, source="tvdb")
-
 
 def build_episode_roster(episodes: list[dict[str, Any]]) -> Roster:
     """Builds a `Roster` covering the whole series -- never scoped to the
     claimed season, since scoping hides cross-season misplacement (see
     `docs/llm-identification.md`). `episodes` is `SeriesContext.episodes`:
-    Sonarr-shaped dicts. `id`, `season_number`, and `episode_number` are
-    required and direct-indexed -- a malformed dict fails loudly (KeyError)
-    rather than silently producing a bogus entry. `title` and `overview`
-    (the synopsis) are optional and may be present-but-`None` (Sonarr sends
-    `null` for unaired/untitled episodes and missing synopses); both are
-    defaulted by value, not by key, so a `None` never leaks into the
-    rendered line. A missing synopsis renders a title-only line rather than
-    dropping the episode."""
+    maparr episode documents. `id` is required and direct-indexed -- a
+    malformed document fails loudly (KeyError) rather than silently
+    producing a bogus entry. `title` and `synopsis` are optional and may be
+    present-but-`None` (an episode the show's lane system doesn't describe);
+    both are defaulted by value, not by key, so a `None` never leaks into
+    the rendered line. A missing synopsis renders a title-only line rather
+    than dropping the episode.
+
+    Ordering is the lane's own `(season, episode)`, with `None` sorting
+    last within each position -- a document whose lane doesn't number it
+    still gets a roster line, at the end, rather than crashing the sort."""
     lines = []
     entries: dict[str, RosterEntry] = {}
-    for ep in sorted(episodes, key=lambda e: (e["season_number"], e["episode_number"])):
+    ordered = sorted(
+        episodes,
+        key=lambda e: (
+            e.get("season") is None, e.get("season") or 0,
+            e.get("episode") is None, e.get("episode") or 0,
+        ),
+    )
+    for ep in ordered:
         episode_id = ep["id"]
         ref = f"e{episode_id}"
-        entries[ref] = RosterEntry(
-            episode_id=episode_id, season=ep["season_number"], episode=ep["episode_number"]
-        )
+        entries[ref] = RosterEntry(episode_id=episode_id)
         line = f"[{ref}] {ep.get('title') or ''}"
-        overview = ep.get("overview")
-        if overview:
-            line += f" — {overview}"
+        synopsis = ep.get("synopsis")
+        if synopsis:
+            line += f" — {synopsis}"
         lines.append(line)
     return Roster(lines=lines, entries=entries)
 
 
 # There is deliberately no confidence penalty on declared-number
 # "disagreement" any more. The model's declared season/episode is a
-# `"declared"`-source number (`impostarr.numbering`): its convention is
-# whatever the model happened to use, so comparing it against the ref's
-# tvdb numbering is a cross-source comparison -- exactly the operation the
+# self-reported number: its convention is whatever the model happened to
+# use, so comparing it against any one system's numbering on the ref's
+# maparr document is a cross-system comparison -- exactly the operation the
 # numbering invariant forbids acting on. The ground-truth benchmark
 # (`docs/american-dad-s05-ground-truth.md`) measured the old 0.8x penalty
 # firing on *correct* identifications throughout (a numbering-confused
@@ -139,24 +132,18 @@ the nearest anchor."""
 class IdentifiedCandidate(BaseModel):
     """One resolved candidate from `identify_episode`. `episode_ids` is
     resolved from `refs` via `Roster.resolve` (one entry per ref, same
-    order) -- the declared season/episode is NEVER used to resolve it, only
-    to cross-check it (see `evidence["numbering_disagreement"]`). A
-    candidate is normally single-ref; more than one ref means the model
-    judged the evidence to span multiple episodes (e.g. a combined
-    multi-episode file) -- if ANY of its refs is unresolvable the whole
-    candidate is dropped upstream rather than resolving a *different* span
-    than what the model meant. `numbering` is the ref's real
-    `(season, episode)` from `Roster.numbering`, populated only for
-    single-ref candidates: one season/episode pair cannot describe a
-    multi-episode span, so `numbering` stays `None` for multi-ref
-    candidates. The model's own declared numbers live in
-    `evidence["declared"]` as a `"declared"`-source record -- never
-    compared against `numbering`, never an input to `confidence`."""
+    order) -- maparr episode ids, and the declared season/episode is NEVER
+    used to resolve them. A candidate is normally single-ref; more than one
+    ref means the model judged the evidence to span multiple episodes (e.g.
+    a combined multi-episode file) -- if ANY of its refs is unresolvable the
+    whole candidate is dropped upstream rather than resolving a *different*
+    span than what the model meant. The model's own declared numbers live in
+    `evidence["declared"]` as a self-reported record -- never compared
+    against anything, never an input to `confidence`."""
 
     episode_ids: list[int] = Field(min_length=1)
     refs: list[str] = Field(min_length=1)
     confidence: float
-    numbering: EpisodeNumbering | None
     evidence: dict[str, Any]
 
 
@@ -295,12 +282,11 @@ async def identify_episode(
 ) -> IdentificationResult:
     """Shared LLM identification engine: builds the refs-based prompt +
     strict schema, calls `client`, resolves each candidate's `refs` to
-    episode ids via `roster.resolve` (never via the declared season/episode
-    -- see `Roster.numbering`'s docstring and
-    `docs/llm-identification.md`), records the model's declared numbers as
-    `"declared"`-source evidence (never compared, never a confidence
-    input), and returns an `IdentificationResult` for `subs-llm`/`transcript-llm`
-    (Tasks 3/4) to map onto their `Candidate` contract.
+    maparr episode ids via `roster.resolve` (never via the declared
+    season/episode -- see `docs/llm-identification.md`), records the model's
+    declared numbers as self-reported evidence (never compared, never a
+    confidence input), and returns an `IdentificationResult` for
+    `subs-llm`/`transcript-llm` to map onto their `Candidate` contract.
 
     A single malformed candidate entry never aborts the whole response: a
     non-dict entry, a candidate with no/empty refs, one where ANY ref is
@@ -372,17 +358,10 @@ async def identify_episode(
             )
             continue
 
-        # `numbering` is OUR roster's fact about the ref (tvdb-sourced),
-        # populated for single-ref candidates only -- one season/episode
-        # pair can't describe a multi-episode span. The model's declared
-        # numbers are recorded beside it as a `"declared"`-source value:
-        # data for a human reading the evidence, never an input to
+        # The model's declared numbers are recorded as a self-reported
+        # value: data for a human reading the evidence, never an input to
         # confidence (see the module comment above on why the old
         # disagreement penalty is gone).
-        numbering: EpisodeNumbering | None = None
-        if len(refs) == 1:
-            numbering = roster.numbering(refs[0])
-
         declared: dict[str, Any] | None = None
         if declared_season is not None and declared_episode is not None:
             declared = {
@@ -397,11 +376,9 @@ async def identify_episode(
                 episode_ids=episode_ids,
                 refs=refs,
                 confidence=confidence,
-                numbering=numbering,
                 evidence={
                     "evidence_quotes": list(raw.get("evidence_quotes") or []),
                     "declared": declared,
-                    "ref_numbering": numbering.model_dump() if numbering is not None else None,
                 },
             )
         )
@@ -415,42 +392,31 @@ async def identify_episode(
     )
 
 
-def same_season(identified: IdentifiedCandidate, roster: Roster) -> bool:
-    """True unless a multi-ref candidate's refs resolve to more than one
-    season. `CandidateIdent` can only represent a single season per
-    candidate, so a genuinely cross-season span (reachable now that the
-    roster covers the whole series) would silently misnormalize into a
-    real-but-wrong episode -- e.g. [S1E10, S2E01] naively collapsed to
-    season=1, episodes=[10, 1] resolves to the real S1E01, not the model's
-    intent. Dropped rather than fabricated, mirroring `identify_episode`'s
-    own drop-don't-fabricate handling of unresolvable refs. Shared by
-    subs-llm and transcript-llm via `filter_usable_candidates`."""
-    seasons = {roster.numbering(ref).season for ref in identified.refs}
-    return len(seasons) == 1
-
-
 def filter_usable_candidates(
     result: IdentificationResult, roster: Roster
 ) -> tuple[list[IdentifiedCandidate], str | None]:
-    """Filters `result.candidates` down to same-season-only candidates (see
-    `same_season`) and computes the shared abstain reason when none remain
-    usable, so subs-llm and transcript-llm emit identical abstain reasons
-    for identical LLM outcomes. Returns `(usable, abstain_reason)`:
+    """Computes the shared abstain reason when no candidate is usable, so
+    subs-llm and transcript-llm emit identical abstain reasons for
+    identical LLM outcomes. Returns `(usable, abstain_reason)`:
     `abstain_reason` is `None` when `usable` is non-empty -- the caller
     should proceed to `build_identified_candidates` -- and otherwise one of
     `"LLM: none of these episodes"` (the model set `none_of_these`) or
-    `"LLM returned no candidates"`, chosen from `result.none_of_these`
-    regardless of whether the emptiness came from a genuinely empty
-    response or the cross-season drop emptying an otherwise non-empty one.
-    No decision was rendered either way: a derived dispute needs a real
-    asserted alternative to anchor its confidence on (`docs/scoring.md`
-    "Evidence integrity"), and there isn't one here."""
-    usable = [c for c in result.candidates if same_season(c, roster)]
-    if len(usable) != len(result.candidates):
-        logger.debug(
-            "identify_episode: dropped %d cross-season multi-ref candidate(s)",
-            len(result.candidates) - len(usable),
-        )
+    `"LLM returned no candidates"`. No decision was rendered either way: a
+    derived dispute needs a real asserted alternative to anchor its
+    confidence on (`docs/scoring.md` "Evidence integrity"), and there isn't
+    one here.
+
+    The only drop left is `identify_episode`'s own: a candidate with an
+    unresolvable ref never reaches here. There used to be a second one --
+    a multi-ref candidate spanning two seasons was dropped, because
+    `CandidateIdent` could carry only one season and collapsing the span
+    would have named a real-but-wrong episode. Contract v2's ids have no
+    season to collapse, so a cross-season span now travels intact.
+    `roster` is now unused, and is kept in the signature only so the
+    contract flip left both experts' call sites untouched; the maparr
+    plan's Task 9 drops it."""
+    del roster
+    usable = list(result.candidates)
     if not usable:
         reason = "LLM: none of these episodes" if result.none_of_these else "LLM returned no candidates"
         return usable, reason
@@ -464,13 +430,13 @@ def build_identified_candidates(
     claimed: ClaimedIdent,
     extra_evidence: dict[str, Any],
 ) -> list[Candidate]:
-    """Maps a non-empty, already season-filtered list of `IdentifiedCandidate`
-    (`usable`, from `filter_usable_candidates`) onto the expert `Candidate`
-    contract, then appends the derived claimed-dispute candidate if none of
-    them resolved to the claimed episode. Season/episode numbers come from
-    `roster.numbering` -- the same roster `identify_episode` resolved refs
-    against -- never from the model's declared (untrusted) season/episode.
-    The derived dispute anchors on the actual highest confidence among
+    """Maps a non-empty list of `IdentifiedCandidate` (`usable`, from
+    `filter_usable_candidates`) onto the expert `Candidate` contract, then
+    appends the derived claimed-dispute candidate if none of them resolved
+    to the claimed episode. Episode ids come from `identify_episode`'s ref
+    resolution against `roster` -- never from the model's declared
+    (untrusted) season/episode, which is recorded as evidence only. The
+    derived dispute anchors on the actual highest confidence among
     `usable`, not whichever one is listed first -- the model's ranking is
     unverified self-report, same reasoning as trusting refs over declared
     numbers. `model`/`provider`/`attempts` provenance comes from `result`
@@ -479,15 +445,16 @@ def build_identified_candidates(
     expert (`cue_count` for subs-llm, `segment_count` for transcript-llm).
     The derived dispute's evidence always uses `{"derived": True, ...}` --
     the sole convention for "this candidate wasn't asserted by the LLM,
-    it's a bookkeeping stand-in for the claimed episode"."""
+    it's a bookkeeping stand-in for the claimed episode". `roster` is
+    unused now that ids travel straight through, and is kept in the
+    signature only so the contract flip left both experts' call sites
+    untouched; the maparr plan's Task 9 drops it."""
+    del roster
     candidates: list[Candidate] = []
     claimed_ids = set(claimed.episode_ids)
     found_claimed = False
 
     for identified in usable:
-        numbering = [roster.numbering(ref) for ref in identified.refs]
-        season = numbering[0].season
-        episodes = [n.episode for n in numbering]
         evidence = {
             **identified.evidence,
             "source": "llm",
@@ -500,7 +467,7 @@ def build_identified_candidates(
             Candidate(
                 confidence=identified.confidence,
                 ident=CandidateIdent(
-                    series="claimed", season=season, episodes=episodes, source="tvdb"
+                    series="claimed", episode_ids=list(identified.episode_ids)
                 ),
                 evidence=evidence,
             )
@@ -514,10 +481,7 @@ def build_identified_candidates(
             Candidate(
                 confidence=clamp01(1 - top_confidence),
                 ident=CandidateIdent(
-                    series="claimed",
-                    season=claimed.season,
-                    episodes=list(claimed.episodes),
-                    source="tvdb",
+                    series="claimed", episode_ids=list(claimed.episode_ids)
                 ),
                 evidence={
                     "derived": True,

@@ -300,7 +300,9 @@ This is the one task that cannot be split without leaving the suite red. Give it
 
 - [ ] Migration in SQLite batch mode: drop `phash_corpus.season`, `episodes`, `numbering_source`; set `episode_ids = '[]'` where NULL; make `episode_ids` non-null.
 - [ ] `grep -rn "numbering\.\|normalize\.\|ResolvableSource\|EpisodeNumbering\|_season_and_numbers\|SxxEyy" src/ docs/ CLAUDE.md README.md` returns only the spec, the plan, and history docs.
-- [ ] CLAUDE.md: the "episode numbering is a type" invariant paragraph becomes the spec § 7 wording; the Plugins section names contract version 2; the Architecture list's `normalize.py` entry is removed and `maparr.py` is added. `docs/ROADMAP.md` § Numbering atlas deleted.
+- [ ] CLAUDE.md: the "episode numbering is a type" invariant paragraph becomes the spec § 7 wording; the Plugins section names contract version 2; the Architecture list's `normalize.py` entry is removed and `maparr.py` is added. `docs/ROADMAP.md` § Numbering atlas deleted. (Task 2 already reworded the invariant paragraph and repointed the Architecture entry, because the old text was false once contract v2 landed — this is the wording pass over what it left, not a rewrite from the pre-maparr text.)
+- [ ] `impostarr/llm/identify.py`: drop the now-dead `roster` parameter from `filter_usable_candidates` and `build_identified_candidates` (both `del roster` today, kept only so Task 2 left the two experts' call sites untouched), and update `impostarr_expert_subs_llm`/`impostarr_expert_transcript_llm` accordingly.
+- [ ] `tests/plugins/conftest.py`: remove the `make_series`/`make_episode` aliases (thin wrappers over `maparr_show`/`maparr_episode` whose `season * 1000 + episode` id convention exists only so the LLM-expert suites migrated mechanically in Task 2) and point those suites at the maparr helpers directly.
 - [ ] Green + clean. Commit: `chore: remove in-process numbering; maparr is the conversion point`.
 
 ### Task 10: Live verification (manual, documented)

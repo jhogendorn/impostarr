@@ -226,12 +226,16 @@ def build_engine(
     # aren't in canonical (alphabetical) order -- an un-followed redirect
     # surfaces as a JSONDecodeError on the empty 301 body.
     refsubs_http_client = httpx.AsyncClient(follow_redirects=True)
-    refsub_service = RefSubService(refsubs_cfg, refsubs_http_client)
 
     maparr_http_client = httpx.AsyncClient(
         follow_redirects=True, timeout=settings.maparr.timeout_s
     )
     maparr_client = MaparrClient(settings.maparr, maparr_http_client)
+
+    # Built after the maparr client because it reads through it: a refsub
+    # lookup is keyed by a maparr episode id and recovers the tvdb numbers
+    # OpenSubtitles still wants from maparr's documents (see refsubs.py).
+    refsub_service = RefSubService(refsubs_cfg, refsubs_http_client, maparr_client)
 
     return EngineParts(
         engine=engine,

@@ -49,6 +49,7 @@ from impostarr.plugins.loader import LoadedPlugin
 class FakeExpertPlugin(IdentifierPlugin):
     name = "fake-expert"
     version = "1.0.0"
+    contract_version = 2
     config_model = None
 
     async def identify(
@@ -65,6 +66,7 @@ class FakeConfigurableExpertConfig(BaseModel):
 class FakeConfigurableExpertPlugin(IdentifierPlugin):
     name = "fake-configurable-expert"
     version = "1.0.0"
+    contract_version = 2
     config_model = FakeConfigurableExpertConfig
 
     async def identify(

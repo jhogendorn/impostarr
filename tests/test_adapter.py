@@ -1,9 +1,13 @@
 from __future__ import annotations
 
-from impostarr.candidates import candidate_key
+from impostarr.candidates import (
+    CrossSeriesCandidate,
+    InSeriesCandidate,
+    JunkCandidate,
+    candidate_key,
+)
 from impostarr.dag.adapter import sheet_from_ruling
 from impostarr.dag.report import CandidateScore, NodeReport
-from impostarr.normalize import CrossSeriesCandidate, InSeriesCandidate, JunkCandidate
 
 CLAIMED = frozenset({10})
 CLAIMED_KEY = CLAIMED

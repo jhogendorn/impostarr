@@ -1,4 +1,5 @@
 from .base import (
+    CONTRACT_VERSION,
     AssetBundle,
     Candidate,
     CandidateIdent,
@@ -11,6 +12,7 @@ from .base import (
 from .judge import ChildHandle, JudgeContext, JudgePlugin
 from .loader import (
     LoadedPlugin,
+    PluginLoadError,
     activate_plugin_overlay,
     ensure_external_plugins,
     load_judges,
@@ -18,6 +20,7 @@ from .loader import (
 )
 
 __all__ = [
+    "CONTRACT_VERSION",
     "AssetBundle",
     "Candidate",
     "CandidateIdent",
@@ -28,6 +31,7 @@ __all__ = [
     "JudgeContext",
     "JudgePlugin",
     "LoadedPlugin",
+    "PluginLoadError",
     "PluginResult",
     "SeriesContext",
     "activate_plugin_overlay",

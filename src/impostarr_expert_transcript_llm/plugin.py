@@ -3,11 +3,11 @@
 Sibling of `impostarr_expert_subs_llm`: same shared LLM identification
 engine (`impostarr.llm.identify_episode` -- whole-series opaque-ref roster,
 strict schema, ref-authoritative resolution -- plus the hoisted candidate-
-assembly helpers `same_season`/`filter_usable_candidates`/
-`build_identified_candidates`) -- but the evidence fed to the model is the
-job's *whisper transcript* (`AssetBundle.transcript`) instead of embedded
-subtitles, so it also works for files with no burned-in/embedded subs, as
-long as whisper transcription ran.
+assembly helpers `filter_usable_candidates`/`build_identified_candidates`)
+-- but the evidence fed to the model is the job's *whisper transcript*
+(`AssetBundle.transcript`) instead of embedded subtitles, so it also works
+for files with no burned-in/embedded subs, as long as whisper
+transcription ran.
 
 ASR-tuned evidence text: a whisper transcript is machine-generated and
 noisier than an authored subtitle track (misheard words, run-on segments,
@@ -94,7 +94,8 @@ class TranscriptLlmConfig(BaseModel):
 
 class TranscriptLlmPlugin(IdentifierPlugin):
     name = "transcript-llm"
-    version = "2.0.0"
+    version = "3.0.0"
+    contract_version = 2
     config_model = TranscriptLlmConfig
 
     def __init__(
@@ -131,7 +132,7 @@ class TranscriptLlmPlugin(IdentifierPlugin):
 
         try:
             # `build_episode_roster` fails loudly (KeyError) on a malformed
-            # Sonarr episode dict -- kept inside this try so identify()'s
+            # maparr episode document -- kept inside this try so identify()'s
             # never-raises contract holds even then.
             roster = build_episode_roster(ctx.episodes)
             result = await identify_episode(

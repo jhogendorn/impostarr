@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from impostarr.candidates import candidate_key
+from impostarr.candidates import CrossSeriesCandidate, candidate_key
 from impostarr.config import Thresholds
-from impostarr.normalize import CrossSeriesCandidate
 from impostarr.scoring import InstanceFlags, Remap, Replace, ScoreSheet, route
 
 CLAIMED = frozenset({10})

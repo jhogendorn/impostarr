@@ -8,6 +8,19 @@ Never raises to callers: any failure (network, auth, quota, missing tvdb id,
 no results) is logged and yields `None` so dependent plugins abstain instead
 of crashing.
 
+**Transitional maparr adapter.** `get()` now takes a maparr episode id --
+the only episode identity contract v2 experts have (`plugins/base.py`) --
+and reads the episode and show documents off the injected `MaparrClient` to
+recover the tvdb numbers OpenSubtitles and the `v2` cache are still keyed
+by: `alt.tvdb.season`/`alt.tvdb.episode` from the episode document, and
+`alt.tvdb.id`/`alt.imdb.id`/`alt.tmdb.id`/`title` from the show's. That
+tvdb dependency is the *provider's*, not ours -- OpenSubtitles has no
+concept of a maparr id -- so it survives here until the search itself is
+replaced by the episode document's own `resources.subtitles` links (maparr
+plan Task 8). An episode or show with no `alt.tvdb` entry is therefore
+simply unservable by this generation of the lookup: logged, `None`, never
+raised, exactly like every other miss.
+
 Language awareness: `get()` accepts an optional `language` (ISO 639-1, e.g.
 a transcript's detected language). Languages are tried in order: `language`
 first (if given), then `RefSubsConfig.languages` (deduped against
@@ -55,7 +68,7 @@ import httpx
 
 from . import __version__
 from .config import RefSubsConfig
-from .numbering import EpisodeNumbering
+from .maparr import MaparrError
 
 logger = logging.getLogger(__name__)
 
@@ -93,9 +106,14 @@ class RefSubService:
     and refreshed once on a 401.
     """
 
-    def __init__(self, cfg: RefSubsConfig, http: httpx.AsyncClient) -> None:
+    def __init__(self, cfg: RefSubsConfig, http: httpx.AsyncClient, maparr: Any) -> None:
         self.cfg = cfg
         self.http = http
+        # `impostarr.maparr.MaparrClient`; typed `Any` rather than the
+        # concrete class so a test can hand in any object with the same
+        # method names (`MaparrError` is imported for the except clauses
+        # below, which is the module's only real edge into maparr).
+        self.maparr = maparr
         self._token: str | None = None
         # Guards check-and-reserve of the daily quota so two concurrent
         # get() calls near the limit can't both pass the check before
@@ -154,37 +172,90 @@ class RefSubService:
         data = self._load_quota(Path(self.cfg.cache_dir))
         return {"used": data.get("count", 0), "limit": self.cfg.daily_quota}
 
+    async def _tvdb_coordinates(
+        self, episode_id: int
+    ) -> tuple[int, int, dict[str, Any]] | None:
+        """`(season, episode, series_ext_ids)` in tvdb terms for a maparr
+        episode id, or `None` (logged) when maparr doesn't have that
+        episode, its show, or a tvdb mapping for either. `series_ext_ids`
+        is the `{tvdb, imdb, tmdb, title}` shape `_search` already
+        consumes. A `MaparrError` is logged and treated as a miss too --
+        `get()` never raises, and the caller (whisper-subs) already treats
+        "no reference subtitle" as an abstain rather than an error. Only
+        `MaparrError`, deliberately: a bug in this module should surface as
+        a plugin error, not disappear into a silent abstain that reads as
+        "the provider had nothing"."""
+        try:
+            doc = await self.maparr.episode(episode_id)
+        except MaparrError:
+            logger.exception("maparr lookup failed for episode %s", episode_id)
+            return None
+        if doc is None:
+            logger.warning("maparr has no episode %s, cannot fetch reference subtitle", episode_id)
+            return None
+        ep_tvdb = (doc.get("alt") or {}).get("tvdb") or {}
+        season, episode = ep_tvdb.get("season"), ep_tvdb.get("episode")
+        if season is None or episode is None:
+            logger.warning(
+                "maparr episode %s has no alt.tvdb season/episode; OpenSubtitles "
+                "search and the v2 cache are tvdb-keyed, so it cannot be served",
+                episode_id,
+            )
+            return None
+
+        show_id = doc.get("show")
+        try:
+            show = await self.maparr.show(show_id)
+        except MaparrError:
+            logger.exception("maparr lookup failed for show %s", show_id)
+            return None
+        if show is None:
+            logger.warning(
+                "maparr has no show %s (episode %s), cannot fetch reference subtitle",
+                show_id, episode_id,
+            )
+            return None
+        show_alt = show.get("alt") or {}
+        tvdb_id = (show_alt.get("tvdb") or {}).get("id")
+        if not tvdb_id:
+            logger.warning(
+                "maparr show %s has no alt.tvdb id; the manual dir and v2 cache are "
+                "keyed by it, so episode %s cannot be served",
+                show_id, episode_id,
+            )
+            return None
+
+        series_ext_ids: dict[str, Any] = {"tvdb": tvdb_id}
+        for system in ("imdb", "tmdb"):
+            value = (show_alt.get(system) or {}).get("id")
+            if value is not None:
+                series_ext_ids[system] = value
+        if show.get("title"):
+            series_ext_ids["title"] = show["title"]
+        return season, episode, series_ext_ids
+
     async def get(
         self,
-        series_ext_ids: dict[str, Any],
-        number: EpisodeNumbering,
+        episode_id: int,
         language: str | None = None,
         episode_title: str | None = None,
         series_episode_titles: list[str] | None = None,
     ) -> Path | None:
-        """`number` is the requested episode under a named numbering source
-        (`impostarr.numbering`); provider queries and cache keys are
-        expressed in tvdb numbering, so any other source is refused (None,
-        logged -- this service never raises). The numbers are search hints
-        only: `episode_title` is what actually verifies a result, and
-        `series_episode_titles` (every title in the series) is what
-        recognises results naming a *different* episode. Without
-        `episode_title` the title-verification of search results (module
-        docstring) cannot run and selection falls back to
+        """`episode_id` is a maparr episode id; the tvdb numbers and show
+        ids this lookup is still keyed by are read off maparr's own
+        documents (see `_tvdb_coordinates` and the module docstring). Those
+        numbers are search hints only: `episode_title` is what actually
+        verifies a result, and `series_episode_titles` (every title in the
+        series) is what recognises results naming a *different* episode.
+        Without `episode_title` the title-verification of search results
+        (module docstring) cannot run and selection falls back to
         best-by-download-count -- callers should pass it whenever they
         have it."""
-        if number.source != "tvdb":
-            logger.warning(
-                "refsubs.get: %s-source numbering refused; provider queries and "
-                "cache keys are tvdb-only",
-                number.source,
-            )
+        coordinates = await self._tvdb_coordinates(episode_id)
+        if coordinates is None:
             return None
-        season, episode = number.season, number.episode
-        tvdb_id = series_ext_ids.get("tvdb")
-        if not tvdb_id:
-            logger.warning("series_ext_ids has no tvdb id, cannot fetch reference subtitle")
-            return None
+        season, episode, series_ext_ids = coordinates
+        tvdb_id = series_ext_ids["tvdb"]
 
         langs = self._language_order(language)
 

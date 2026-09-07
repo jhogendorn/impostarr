@@ -1,5 +1,12 @@
 """Normalize plugin candidates to Sonarr episode ids.
 
+Superseded, not yet deletable. Expert contract v2 moved identification onto
+maparr episode ids (`plugins/base.py`), so the executor no longer calls
+`normalize()` -- but `evaluate/answers.py` still drives `_MATCHERS` to
+resolve an `--expect source:SxxEyy` expectation, and cannot stop until the
+maparr plan's Task 6 replaces that with a maparr `find_episodes` query.
+Nothing else in `src/` imports this module; do not add a caller.
+
 This is the one sanctioned conversion point between numbering sources
 (`impostarr.numbering`): a candidate's numbers arrive bound to an
 `ident.source`, get mapped through that source's own matcher against

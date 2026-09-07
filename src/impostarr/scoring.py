@@ -26,6 +26,14 @@ outright) because `route()` itself needs `_kind_of_key`'s Literal shape for
 helpers; the canonical *grouping* key itself (what used to be this module's
 private `_key_for`) now lives publicly as `impostarr.candidates.
 candidate_key()`, shared by the adapter and every pooling judge.
+Id space: every episode id reaching this module -- the `frozenset[int]`
+inside an `in_series` key, and therefore `Remap.target_episode_ids` -- is a
+**maparr** episode id, not Sonarr's (contract v2; see `plugins/base.py` and
+`pipeline.py`'s "Two id spaces" note). Nothing here converts or compares
+across the two; `route()` is pure key arithmetic and never needed to know
+which space it was in, which is exactly why the flip cost this module a
+docstring and no code.
+
 `_key_repr()` has a second consumer beyond the adapter:
 `evaluate.scorecard` reuses it both for the per-expert top-pick tie-break
 (the exact same "deterministic, ascending key-repr order" reason

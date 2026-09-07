@@ -48,8 +48,8 @@ Sonarr instance, starts the `WorkerPool`, mounts `web/dist` at `/`.
    `assets.extract.fingerprint()` in `assets`), dupe detection, then `dag.executor.run_court()` → `NodeReport`,
    `dag.adapter.sheet_from_ruling()` → `ScoreSheet`, `route()` → verdict; persistence, remediation, phash corpus. DB
    access is synchronous inside the coroutine.
-5. **`normalize.py`** — pure mapping of expert candidates to Sonarr episode ids (tvdb/tmdb/absolute/scene,
-   multi-episode all-or-nothing); called by the executor at leaves.
+5. **`candidates.py`** — `candidate_key_from_ident()`: the executor keys each expert candidate from its ident alone
+   (maparr episode ids); nothing normalises.
 6. **`scoring.py`** — `route()` only (thresholds + per-instance auto flags → `matched`/`quarantine`/`inconclusive`/
    `remediate`); pure. Confidence fusion lives in judges (`docs/scoring.md`).
 7. **`remediate.py`** — `remap` (hardlink to staging + Sonarr manual import) or `replace` (blocklist + delete +
@@ -69,9 +69,10 @@ Sonarr instance, starts the `WorkerPool`, mounts `web/dist` at `/`.
 - `dry_run` suppresses only Sonarr mutations and media-library writes; DB, assets and phash corpus still written,
   jobs still reach `remediated`, actions log `DRY-RUN: would ...`.
 - Remediation re-entry is blocked only by a successful, non-DRY-RUN step in `MUTATING_STEPS`.
-- Episode numbering is typed (season, episode, source) in `impostarr.numbering`; Sonarr episode-ids are the only
-  cross-source currency and `normalize.py` the only conversion. `"declared"` sources are record-only and excluded from
-  `ResolvableSource` (`docs/integrations.md` § OpenSubtitles).
+- An episode is a maparr id; a number is an `alt.<system>` entry read from a maparr document. Expert contract v2
+  (`plugins/base.py` `CONTRACT_VERSION`): idents, `verdicts.claimed_episode_ids`, ruling keys, `proposed_action`
+  targets and `phash_corpus.episode_ids` carry maparr ids. `files.*` keep Sonarr ids; `pipeline.py` is where the two
+  meet and it fails the job rather than guessing. maparr (`impostarr.maparr`) is the only place numbers convert.
 - Module docstrings in `jobs.py`, `pipeline.py`, `worker.py`, `remediate.py`, `scoring.py` are the primary spec for
   these invariants.
 

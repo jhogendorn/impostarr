@@ -14,6 +14,14 @@ so nothing here reads operator settings anymore; `load_plugins` takes no
 (import error, bad class, wrong type) is logged and skipped, never crashes
 the loader.
 
+A discovered expert's `contract_version` is the one failure `load_plugins`
+does NOT swallow: a plugin written against contract v1 (season/episode
+numbers) that is handed contract v2's maparr documents doesn't fail, it
+quietly identifies the wrong episodes -- so a mismatch raises
+`PluginLoadError` naming the plugin and both versions, and the process
+refuses to start rather than running a court whose leaves silently misread
+their input.
+
 `ensure_external_plugins` installs pinned external plugin distributions
 (`Settings.extensions.sources`) into a dedicated venv overlay (spec:
 "installed at container boot into a dedicated venv overlay persisted under
@@ -63,10 +71,17 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from .base import IdentifierPlugin
+from .base import CONTRACT_VERSION, IdentifierPlugin
 from .judge import JudgePlugin
 
 logger = logging.getLogger(__name__)
+
+
+class PluginLoadError(Exception):
+    """A discovered expert cannot be loaded safely (today: a
+    `contract_version` mismatch). Unlike every other failure in this
+    module, this one propagates."""
+
 
 ENTRY_POINT_GROUP = "impostarr.experts"
 JUDGE_ENTRY_POINT_GROUP = "impostarr.judges"
@@ -104,6 +119,15 @@ def load_plugins() -> list[LoadedPlugin]:
                 "entry point %r did not produce an IdentifierPlugin instance: %r", ep.name, plugin
             )
             continue
+
+        # `IdentifierPlugin` declares `contract_version = 1`, and the
+        # isinstance check above already passed, so the attribute is there.
+        if plugin.contract_version != CONTRACT_VERSION:
+            raise PluginLoadError(
+                f"expert {plugin.name!r} (version {plugin.version}) declares "
+                f"contract_version={plugin.contract_version}, but this Impostarr "
+                f"speaks contract version {CONTRACT_VERSION}"
+            )
 
         loaded.append(LoadedPlugin(plugin=plugin, config=config))
 

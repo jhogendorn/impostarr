@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -27,6 +28,7 @@ from impostarr.dag.loader import Registry
 from impostarr.dag.report import NodeReport
 from impostarr.db import init_db, make_session_factory
 from impostarr.jobs import LeaseLost, claim_next, reap_stale, release
+from impostarr.maparr import MaparrError, MaparrUnavailable
 from impostarr.models import (
     Asset,
     File,
@@ -52,6 +54,7 @@ from impostarr.plugins.loader import LoadedPlugin
 from impostarr.sonarr import SonarrClient
 from impostarr.worker import WorkerPool, _mint_worker_id
 from impostarr_judge_logodds import LogoddsJudge
+from tests.plugins.conftest import StubMaparr, maparr_episode, maparr_show
 
 BASE_URL = "http://sonarr.test:8989"
 API_URL = f"{BASE_URL}/api/v3"
@@ -90,6 +93,7 @@ def make_deps(
     transcriber: Transcriber | None = None,
     approval_required: bool = False,
     throttle: ThrottleConfig | None = None,
+    maparr: StubMaparr | None = None,
 ) -> PipelineDeps:
     cfg = instance_cfg or make_instance_cfg(tmp_path)
     settings = Settings(
@@ -118,7 +122,26 @@ def make_deps(
         transcriber=transcriber if transcriber is not None else NullTranscriber(),
         refsubs=None,
         worker_id=WORKER_ID,
+        maparr=maparr if maparr is not None else make_maparr(),
     )
+
+
+def make_maparr(series_id: int = 42, episodes=((555, 1, 2), (556, 1, 3))) -> StubMaparr:
+    """StubMaparr for the pipeline tests' fake show. A maparr episode id is
+    deliberately made equal to its Sonarr id here (555 stays 555): the two
+    id spaces are genuinely distinct in production, but pinning them
+    together in these fixtures keeps every existing assertion about which
+    episode a verdict names readable, and the id-space boundary itself is
+    pinned by its own tests below."""
+    show = maparr_show(
+        id=series_id,
+        alt={"tvdb": {"id": 1000}, "sonarr": {"main": {"id": series_id}}},
+    )
+    docs = [
+        maparr_episode(eid, season, episode, sonarr_id=eid, show=series_id)
+        for eid, season, episode in episodes
+    ]
+    return StubMaparr(show, docs)
 
 
 def make_pending_job(
@@ -384,8 +407,8 @@ def claimed_only(confidence: float) -> Callable[..., PluginResult]:
                 Candidate(
                     confidence=confidence,
                     ident=CandidateIdent(
-                        series="claimed", season=claimed.season, episodes=claimed.episodes
-                    , source="tvdb"),
+                        series="claimed", episode_ids=list(claimed.episode_ids)
+                    ),
                     evidence={},
                 )
             ],
@@ -395,7 +418,7 @@ def claimed_only(confidence: float) -> Callable[..., PluginResult]:
 
 
 def claimed_and_alt(
-    claimed_confidence: float, alt_season: int, alt_episodes: list[int], alt_confidence: float
+    claimed_confidence: float, alt_episode_ids: list[int], alt_confidence: float
 ) -> Callable[..., PluginResult]:
     def _fn(claimed: ClaimedIdent, assets: AssetBundle, ctx: SeriesContext) -> PluginResult:
         return PluginResult(
@@ -404,13 +427,13 @@ def claimed_and_alt(
                 Candidate(
                     confidence=claimed_confidence,
                     ident=CandidateIdent(
-                        series="claimed", season=claimed.season, episodes=claimed.episodes
-                    , source="tvdb"),
+                        series="claimed", episode_ids=list(claimed.episode_ids)
+                    ),
                     evidence={},
                 ),
                 Candidate(
                     confidence=alt_confidence,
-                    ident=CandidateIdent(series="claimed", season=alt_season, episodes=alt_episodes, source="tvdb"),
+                    ident=CandidateIdent(series="claimed", episode_ids=alt_episode_ids),
                     evidence={},
                 ),
             ],
@@ -441,8 +464,8 @@ def abstain_then_ok(confidence: float) -> Callable[..., PluginResult]:
                 Candidate(
                     confidence=confidence,
                     ident=CandidateIdent(
-                        series="claimed", season=claimed.season, episodes=claimed.episodes
-                    , source="tvdb"),
+                        series="claimed", episode_ids=list(claimed.episode_ids)
+                    ),
                     evidence={},
                 )
             ],
@@ -466,14 +489,161 @@ def raise_then_ok(confidence: float) -> Callable[..., PluginResult]:
                 Candidate(
                     confidence=confidence,
                     ident=CandidateIdent(
-                        series="claimed", season=claimed.season, episodes=claimed.episodes
-                    , source="tvdb"),
+                        series="claimed", episode_ids=list(claimed.episode_ids)
+                    ),
                     evidence={},
                 )
             ],
         )
 
     return _fn
+
+
+# -- the Sonarr/maparr id-space boundary ---------------------------------
+
+
+@respx.mock
+async def test_claim_resolves_sonarr_ids_into_maparr_ids(tmp_path, session_factory):
+    """`files.episode_ids` stay Sonarr's; everything the court sees is
+    maparr's. This pins the translation happening at all, by giving the two
+    spaces different numbers for once."""
+    maparr = make_maparr(series_id=7, episodes=())
+    maparr.show_doc = maparr_show(
+        id=7, alt={"tvdb": {"id": 1000}, "sonarr": {"main": {"id": 42}}}
+    )
+    maparr.episode_docs = [maparr_episode(9001, 1, 2, sonarr_id=555, show=7)]
+
+    job_id, _ = make_pending_job(session_factory, tmp_path)
+    seen = {}
+
+    def _capture(claimed, assets, ctx):
+        seen["claimed"] = claimed
+        seen["series_id"] = ctx.series["id"]
+        return PluginResult(
+            status="ok",
+            candidates=[
+                Candidate(
+                    confidence=0.9,
+                    ident=CandidateIdent(series="claimed", episode_ids=list(claimed.episode_ids)),
+                    evidence={},
+                )
+            ],
+        )
+
+    plugin = register(_capture)
+    deps = make_deps(session_factory, tmp_path, [plugin], maparr=maparr)
+
+    await process_job(job_id, deps)
+    await deps.sonarr_client.close()
+
+    assert seen["claimed"].episode_ids == [9001]
+    assert seen["claimed"].show == 7
+    assert seen["series_id"] == 7
+    verdict = get_verdicts(session_factory, job_id)[0]
+    assert verdict.claimed_episode_ids == [9001]
+    with session_factory() as session:
+        file = session.get(File, session.get(Job, job_id).file_id)
+    assert file.episode_ids == [555]
+
+
+@respx.mock
+async def test_verdict_records_the_claimed_maparr_episode_ids(tmp_path, session_factory):
+    job_id, _ = make_pending_job(session_factory, tmp_path)
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin])
+
+    await process_job(job_id, deps)
+    await deps.sonarr_client.close()
+
+    assert get_verdicts(session_factory, job_id)[0].claimed_episode_ids == [555]
+
+
+@respx.mock
+async def test_unknown_series_fails_the_job_to_error(tmp_path, session_factory, caplog):
+    """A Sonarr series maparr doesn't know is not something to guess at:
+    the job errors, and the ERROR log names the instance and the Sonarr id
+    so an operator can go add the mapping. That log line is the only place
+    the detail lands -- `Job` has no error column (see
+    `pipeline.ClaimUnresolvable`) -- so it is asserted, not assumed."""
+    maparr = make_maparr()
+    maparr.show_doc = maparr_show(id=42, alt={"sonarr": {"main": {"id": 999}}})
+    job_id, _ = make_pending_job(session_factory, tmp_path)
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin], maparr=maparr)
+
+    with caplog.at_level(logging.ERROR, logger="impostarr.pipeline"):
+        await process_job(job_id, deps)
+    await deps.sonarr_client.close()
+
+    assert get_job(session_factory, job_id).status == "error"
+    assert get_verdicts(session_factory, job_id) == []
+    assert plugin.call_count == 0
+    [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "Sonarr series 42" in record.getMessage()
+    assert "'main'" in record.getMessage()
+
+
+@respx.mock
+async def test_unknown_episode_error_log_names_the_sonarr_episode_id(
+    tmp_path, session_factory, caplog
+):
+    maparr = make_maparr(episodes=((556, 1, 3),))  # 555 is missing
+    job_id, _ = make_pending_job(session_factory, tmp_path)
+    deps = make_deps(session_factory, tmp_path, [register(claimed_only(0.9))], maparr=maparr)
+
+    with caplog.at_level(logging.ERROR, logger="impostarr.pipeline"):
+        await process_job(job_id, deps)
+    await deps.sonarr_client.close()
+
+    [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "[555]" in record.getMessage()
+    assert "'main'" in record.getMessage()
+
+
+@respx.mock
+async def test_unknown_episode_fails_the_job_to_error(tmp_path, session_factory):
+    maparr = make_maparr(episodes=((556, 1, 3),))  # 555 is missing
+    job_id, _ = make_pending_job(session_factory, tmp_path)
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin], maparr=maparr)
+
+    await process_job(job_id, deps)
+    await deps.sonarr_client.close()
+
+    assert get_job(session_factory, job_id).status == "error"
+    assert plugin.call_count == 0
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "error",
+    [
+        MaparrUnavailable("maparr request failed"),
+        # A 5xx or a malformed body is a MaparrError but not an outage; it
+        # must take the same path rather than falling through to
+        # process_job's catch-all as an "unexpected pipeline error".
+        MaparrError("maparr response malformed"),
+    ],
+    ids=["unavailable", "malformed"],
+)
+async def test_maparr_error_fails_the_job_to_error(tmp_path, session_factory, error):
+    """No offline mode: a maparr that cannot answer fails the job rather
+    than letting a court run against a claim nobody could state."""
+    maparr = make_maparr()
+
+    async def boom(instance, sonarr_series_id):
+        raise error
+
+    maparr.show_by_sonarr = boom
+    job_id, _ = make_pending_job(session_factory, tmp_path)
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin], maparr=maparr)
+
+    await process_job(job_id, deps)
+    await deps.sonarr_client.close()
+
+    assert get_job(session_factory, job_id).status == "error"
+    assert plugin.call_count == 0
 
 
 # -- end-to-end terminal outcomes ----------------------------------------
@@ -765,7 +935,7 @@ async def test_proposed_remap_when_auto_remap_disabled(tmp_path, session_factory
     )
     job_id, _ = make_pending_job(session_factory, tmp_path)
 
-    plugin = register(claimed_and_alt(0.05, 1, [3], 0.9))
+    plugin = register(claimed_and_alt(0.05, [556], 0.9))
     cfg = make_instance_cfg(tmp_path, auto_remap=False, auto_replace=False)
     deps = make_deps(session_factory, tmp_path, [plugin], instance_cfg=cfg)
 
@@ -931,7 +1101,8 @@ async def test_phash_corpus_written_on_matched_above_threshold(tmp_path, session
         entries = session.execute(select(PhashCorpusEntry)).scalars().all()
     assert len(entries) == 1
     assert entries[0].confidence == pytest.approx(0.9)
-    assert entries[0].episodes == [2]
+    assert entries[0].episode_ids == [555]
+    assert entries[0].external_ids == {"tvdb": 500555}
 
 
 @respx.mock

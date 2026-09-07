@@ -26,9 +26,12 @@ reopens the cycle and breaks those tests first.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:  # import-graph leaf: see the module docstring above.
+    from .plugins.base import CandidateIdent
 
 EpisodeDict = dict[str, Any]
 
@@ -52,6 +55,29 @@ NormalizedCandidate = InSeriesCandidate | CrossSeriesCandidate | JunkCandidate
 
 class Unnormalizable(BaseModel):
     reason: str
+
+
+def candidate_key_from_ident(ident: CandidateIdent | None) -> NormalizedCandidate:
+    """The candidate's key, derived from its ident alone.
+
+    Contract v2 replaced `normalize.normalize()` here: an expert names
+    episodes by maparr id, so there is nothing left to resolve -- no
+    per-source matcher, no `Unnormalizable` outcome, no `SeriesContext`
+    needed. `None` (negative evidence, no ident) is junk; an `ExternalIds`
+    series is cross-series (episode ids, if any, are deliberately dropped:
+    a cross-series key is show-level, exactly as it was before); `"claimed"`
+    is in-series over the ident's own ids.
+
+    `ident.series` is tested against the literal `"claimed"` rather than
+    `isinstance(..., ExternalIds)` so this module needs no import of
+    `plugins.base` at all -- keeping it the dependency-free leaf the
+    docstring above depends on it being.
+    """
+    if ident is None:
+        return JunkCandidate()
+    if ident.series != "claimed":
+        return CrossSeriesCandidate(external_ids=ident.series.model_dump(exclude_none=True))
+    return InSeriesCandidate(episode_ids=frozenset(ident.episode_ids))
 
 
 def candidate_key(candidate: NormalizedCandidate) -> Any:

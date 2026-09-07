@@ -36,9 +36,8 @@ from typing import get_args
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..normalize import InSeriesCandidate, normalize
+from ..normalize import _MATCHERS
 from ..numbering import ResolvableSource
-from ..plugins.base import Candidate, CandidateIdent, ClaimedIdent, SeriesContext
 
 _RESOLVABLE_SOURCES = set(get_args(ResolvableSource))
 
@@ -132,30 +131,26 @@ def resolve_expectation(exp: Expectation, episodes: list[dict]) -> frozenset[int
     """Resolve `exp` to the Sonarr episode-id set it names, given the
     series' episode rows (`impostarr.sonarr.types.Episode.model_dump()`
     shape -- see `normalize.py`'s docstring). Raises `ValueError` if any
-    number in `exp.episodes` doesn't resolve (all-or-nothing)."""
-    ident = CandidateIdent(
-        series="claimed", season=exp.season, episodes=exp.episodes, source=exp.source
-    )
-    candidate = Candidate(confidence=1.0, ident=ident, evidence={})
-    ctx = SeriesContext(series={}, episodes=episodes, refsubs=None)
-    # `claimed` is unused by normalize() (kept for interface symmetry there);
-    # any well-formed ClaimedIdent satisfies the call. `source="tvdb"` here
-    # is a placeholder, not an assertion about exp.source -- ClaimedIdent's
-    # source is documented as "always tvdb in practice" (Sonarr's own
-    # numbering), so labeling it with exp.source would misrepresent it.
-    # `episode_ids=[-1]` is a deliberately out-of-range sentinel: no real
-    # Sonarr episode id is negative, and the field is unread by normalize().
-    claimed = ClaimedIdent(
-        season=exp.season, episodes=exp.episodes, episode_ids=[-1], source="tvdb"
-    )
+    number in `exp.episodes` doesn't resolve (all-or-nothing).
 
-    result = normalize(candidate, ctx, claimed)
-    # ident.series == "claimed" and ident is never None here, so
-    # InSeriesCandidate is the only other outcome normalize() can produce
-    # (the alternative is Unnormalizable, whose .reason explains the miss).
-    if isinstance(result, InSeriesCandidate):
-        return result.episode_ids
-    raise ValueError(f"expectation {exp} does not resolve: {result.reason}")
+    Drives `normalize.py`'s per-source matchers directly rather than
+    building the `Candidate`/`SeriesContext` shapes `normalize()` wants:
+    those models are contract v2 now (maparr ids, no numbers), and an
+    expectation is still expressed in numbers under a named source. The
+    whole function is replaced by a maparr `find_episodes` query in the
+    maparr plan's Task 6; until then the matchers are the thing worth
+    reusing, not the wrapper."""
+    matcher = _MATCHERS[exp.source]
+    episode_ids: set[int] = set()
+    for epnum in exp.episodes:
+        matched = matcher(episodes, exp.season, epnum)
+        if matched is None:
+            raise ValueError(
+                f"expectation {exp} does not resolve: no episode found for "
+                f"season={exp.season} episode={epnum} source={exp.source!r}"
+            )
+        episode_ids.add(matched)
+    return frozenset(episode_ids)
 
 
 def load_answers(path: Path) -> list[AnswerEntry]:

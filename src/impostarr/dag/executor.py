@@ -18,21 +18,25 @@ judge reports without re-executing anything or creating a second
 `plugin_results` row for the same work.
 
 **Claimed-key rule and claimed-flag contract.** An expert's raw candidates
-are normalized once, here, at the leaf boundary (`normalize.normalize()`),
-exactly as `aggregate()` used to. Every candidate that normalizes to the
-job's claimed episode-id set gets `evidence["claimed"] = True` stamped on it
--- this is the flag `impostarr_judge_tier` (and any future tiering judge)
-reads off a fused report to decide whether "the claimed key" has been
-measured yet. If NONE of an `ok` expert's candidates land on the claimed
-key, a derived `CandidateScore(confidence=0.0, derived=True,
-evidence={"claimed": True})` is appended -- ported from `aggregate()`'s old
+are keyed once, here, at the leaf boundary
+(`candidates.candidate_key_from_ident()`). Under contract v2 that is a pure
+read of the candidate's own ident -- experts name episodes by maparr id, so
+there is no numbering left to resolve and no `Unnormalizable` outcome to
+drop (this used to call `normalize.normalize()` against the Sonarr episode
+list; see `plugins/base.py` on why the numbers went away). Every candidate
+whose key equals the job's claimed episode-id set gets
+`evidence["claimed"] = True` stamped on it -- this is the flag
+`impostarr_judge_tier` (and any future tiering judge) reads off a fused
+report to decide whether "the claimed key" has been measured yet. If NONE
+of an `ok` expert's candidates land on the claimed key, a derived
+`CandidateScore(confidence=0.0, derived=True, evidence={"claimed": True})`
+is appended -- ported from `aggregate()`'s old
 `per_plugin.setdefault(claimed_key, 0.0)`, now a visible node in the
-evidence tree instead of a silent injection. `Unnormalizable` candidates are
-dropped, matching `aggregate()`'s prior behaviour. No expert-level dedupe
-happens here: two of an expert's own raw candidates that normalize to the
-same key both survive as separate `CandidateScore`s -- deduping one child's
-own repeated key is `dag/pooling.py`'s job (pooling judges call
-`dedupe_candidates()`), not the executor's.
+evidence tree instead of a silent injection. No expert-level dedupe happens
+here: two of an expert's own raw candidates that key to the same set both
+survive as separate `CandidateScore`s -- deduping one child's own repeated
+key is `dag/pooling.py`'s job (pooling judges call `dedupe_candidates()`),
+not the executor's.
 
 **Per-node expert construction.** A node's `config:` is a call-site value,
 not the shared `Settings`-driven config a `LoadedPlugin` was built with, so
@@ -53,10 +57,14 @@ payload with `node_config_fingerprint` (a hash of the node's own `config:`
 dict) in place of the shared `loaded.config` dump, since the config that
 can invalidate the cache is now call-site config, not settings config. A
 cache hit reconstructs the raw `PluginResult` from the stored row (so
-`identify()` is skipped) but *still* re-runs `normalize()` and the
-claimed-key rule against it, unconditionally -- exactly mirroring
-`_run_plugin_stage`'s shape, and necessary because those derivations are
-node-report concerns, not something worth caching separately.
+`identify()` is skipped) but *still* re-runs the keying and the claimed-key
+rule against it, unconditionally -- exactly mirroring `_run_plugin_stage`'s
+shape, and necessary because those derivations are node-report concerns,
+not something worth caching separately. `series_digest` is a hash of the
+maparr episode documents' `id` list rather than of the whole
+`SeriesContext` dump: the roster's *membership* is what can change an
+expert's answer, whereas a synopsis edit upstream in maparr is not worth
+invalidating every cached result in the database for.
 
 `stats.cached` on the returned report is the evaluate harness's scorecard
 signal for "computed this run" vs "cache-served", and is deliberately
@@ -208,9 +216,8 @@ import xxhash
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..candidates import InSeriesCandidate, Unnormalizable, candidate_key
+from ..candidates import InSeriesCandidate, candidate_key, candidate_key_from_ident
 from ..models import PluginResult as PluginResultRow
-from ..normalize import normalize
 from ..plugins.base import (
     AssetBundle,
     Candidate,
@@ -383,7 +390,9 @@ class _Executor:
     # -- expert leaves -----------------------------------------------------
 
     def _expert_fingerprint(self, plugin_name: str, plugin_version: str, node_config_fp: str) -> str:
-        series_digest = _hash_json(self.job_ctx.series_ctx.model_dump(mode="json"))
+        series_digest = _hash_json(
+            [doc.get("id") for doc in self.job_ctx.series_ctx.episodes]
+        )
         payload = {
             "plugin_name": plugin_name,
             "plugin_version": plugin_version,
@@ -416,8 +425,8 @@ class _Executor:
         )
 
     def _score_candidates(self, result: PluginResult) -> list[CandidateScore]:
-        """Normalize at the leaf boundary and apply the claimed-key rule:
-        every candidate normalizing to the claimed key is flagged
+        """Key each candidate at the leaf boundary and apply the claimed-key
+        rule: every candidate keying to the claimed key is flagged
         `evidence["claimed"] = True`; if none do, a derived 0.0 claimed-key
         candidate is appended (ported from `aggregate()`'s
         `per_plugin.setdefault(claimed_key, 0.0)`)."""
@@ -426,9 +435,7 @@ class _Executor:
         scores: list[CandidateScore] = []
         saw_claimed = False
         for cand in result.candidates:
-            norm = normalize(cand, self.job_ctx.series_ctx, self.job_ctx.claimed)
-            if isinstance(norm, Unnormalizable):
-                continue
+            norm = candidate_key_from_ident(cand.ident)
             evidence = dict(cand.evidence)
             if candidate_key(norm) == claimed_ck:
                 evidence["claimed"] = True
@@ -599,11 +606,11 @@ class _Executor:
         if raw_candidates is not None:
             candidates_json = [c.model_dump(mode="json") for c in raw_candidates]
             # Pre-existing duplication, acknowledged not fixed here: this
-            # normalize() call re-derives what _score_candidates() already
-            # computed for report.candidates -- change both together if
-            # normalize()'s semantics ever change.
+            # re-derives what _score_candidates() already computed for
+            # report.candidates -- change both together if the keying
+            # semantics ever change.
             normalized_json = [
-                normalize(c, self.job_ctx.series_ctx, self.job_ctx.claimed).model_dump(mode="json")
+                candidate_key_from_ident(c.ident).model_dump(mode="json")
                 for c in raw_candidates
             ]
         else:

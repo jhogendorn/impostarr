@@ -71,10 +71,19 @@ if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
 
 BASE_URL = "http://sonarr.test:8989"
 API_URL = f"{BASE_URL}/api/v3"
+MAPARR_URL = "http://maparr.test"
+MAPARR_API = f"{MAPARR_URL}/api/v1"
 
 SERIES_ID = 42
 EPISODE_FILE_ID = 9001
 EPISODE_ID = 555
+# The fake maparr gives this show/episode the same ids Sonarr does. The two
+# id spaces are genuinely distinct (see pipeline.py), but the evaluate
+# harness still resolves its `--expect` against Sonarr episode rows until
+# the maparr plan's Task 6 moves it over; pinning the ids together keeps
+# this end-to-end test honest about everything else in the meantime.
+MAPARR_SHOW_ID = SERIES_ID
+MAPARR_EPISODE_ID = EPISODE_ID
 
 
 class FakeEvalExpert(IdentifierPlugin):
@@ -87,6 +96,7 @@ class FakeEvalExpert(IdentifierPlugin):
 
     name = "eval-fake-expert"
     version = "1.0.0"
+    contract_version = 2
     config_model = None
 
     async def identify(
@@ -99,10 +109,7 @@ class FakeEvalExpert(IdentifierPlugin):
                 Candidate(
                     confidence=0.95,
                     ident=CandidateIdent(
-                        series="claimed",
-                        season=claimed.season,
-                        episodes=claimed.episodes,
-                        source="tvdb",
+                        series="claimed", episode_ids=list(claimed.episode_ids)
                     ),
                     evidence={},
                 )
@@ -165,6 +172,51 @@ def _register_fake_sonarr(media_path: Path) -> None:
     respx.get(f"{API_URL}/episode").mock(return_value=httpx.Response(200, json=[episode_json]))
 
 
+def _register_fake_maparr() -> None:
+    """Spec-shaped show/episode documents for the same show the fake Sonarr
+    serves, mapped back to it through `alt.sonarr.main`."""
+    show_doc = {
+        "id": MAPARR_SHOW_ID,
+        "numbering": "tvdb",
+        "title": "Show",
+        "synopsis": None,
+        "episodes": 1,
+        "alt": {
+            "tvdb": {"id": 1, "join": "spine"},
+            "sonarr": {"main": {"id": SERIES_ID, "join": "spine"}},
+        },
+    }
+    episode_doc = {
+        "id": MAPARR_EPISODE_ID,
+        "show": MAPARR_SHOW_ID,
+        "numbering": "tvdb",
+        "season": 1,
+        "episode": 1,
+        "title": "Pilot",
+        "synopsis": None,
+        "aka": [],
+        "alt": {
+            "tvdb": {"id": 501, "season": 1, "episode": 1, "join": "spine"},
+            "sonarr": {"main": {"id": EPISODE_ID, "join": "spine"}},
+        },
+        "resources": {},
+    }
+    respx.get(f"{MAPARR_API}/health").mock(return_value=httpx.Response(200, json={"ok": True}))
+    respx.get(f"{MAPARR_API}/show/").mock(return_value=httpx.Response(200, json=[show_doc]))
+    respx.get(f"{MAPARR_API}/show/{MAPARR_SHOW_ID}").mock(
+        return_value=httpx.Response(200, json=show_doc)
+    )
+    respx.get(f"{MAPARR_API}/show/{MAPARR_SHOW_ID}/episode/").mock(
+        return_value=httpx.Response(200, json=[episode_doc])
+    )
+    respx.get(f"{MAPARR_API}/episode/").mock(
+        return_value=httpx.Response(200, json=[episode_doc])
+    )
+    respx.get(f"{MAPARR_API}/episode/{MAPARR_EPISODE_ID}").mock(
+        return_value=httpx.Response(200, json=episode_doc)
+    )
+
+
 @respx.mock
 async def test_evaluate_e2e_single_file_pass_then_second_run_cached(
     tmp_path, monkeypatch, capsys
@@ -175,6 +227,7 @@ async def test_evaluate_e2e_single_file_pass_then_second_run_cached(
     _make_fixture_video(media_path)
 
     _register_fake_sonarr(media_path)
+    _register_fake_maparr()
 
     court_path = tmp_path / "court.yml"
     court_path.write_text("name: eval-e2e-court\ncourt:\n  - expert: eval-fake-expert\n")
@@ -199,7 +252,7 @@ async def test_evaluate_e2e_single_file_pass_then_second_run_cached(
                     }
                 ],
                 "workers": {"transcriber": "none"},
-                "maparr": {"url": "http://maparr.test"},
+                "maparr": {"url": MAPARR_URL},
             }
         )
     )

@@ -26,6 +26,21 @@ context/asset-fingerprints it already assembled, and derives the routing
 The full ruling tree is also serialized onto the verdict's `ruling` column
 (`NodeReport.model_dump(mode="json")`) for the inspect panel's evidence view.
 
+Two id spaces, one boundary. `files.*` carry Sonarr's ids; everything the
+court sees carries maparr's (`ClaimedIdent`, `CandidateIdent`,
+`verdicts.claimed_episode_ids`, `verdicts.ruling`'s keys,
+`proposed_action.target_episode_ids`, `phash_corpus.episode_ids`). This
+module is where the two meet, in exactly two places: `_get_series_context`
+(`maparr.show_by_sonarr` + `episodes_for_show`) and `_build_claimed_ident`
+(`maparr.episodes_by_sonarr`). Neither guesses -- a Sonarr series or
+episode maparr doesn't know raises `ClaimUnresolvable`, and `process_job`
+fails the job to `error` with that message rather than running a court
+against a claim it couldn't state. `MaparrError` takes the same path --
+the base class, so an outage (`MaparrUnavailable`), a 5xx and a malformed
+body all fail the job rather than falling through to the catch-all as an
+"unexpected pipeline error". The pipeline has no offline mode, per
+`maparr.py`.
+
 Dupe detection (spec: "Dupe check"): frame-hash similarity against other
 files' stored `frame_hashes` is computed and logged (`log.warning`) for
 every other file scoring `hamming_similarity >= 0.9`; the best (highest
@@ -53,6 +68,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -70,6 +86,7 @@ from impostarr.dag.adapter import sheet_from_ruling
 from impostarr.dag.document import CourtDocument
 from impostarr.dag.executor import JobContext, run_court
 from impostarr.dag.loader import Registry
+from impostarr.maparr import MaparrError, external_ids_snapshot
 from impostarr.models import Asset, File, FrameHash, Job, PhashCorpusEntry, Verdict
 from impostarr.plugins.base import AssetBundle, ClaimedIdent, SeriesContext
 from impostarr.remediate import Remediator
@@ -103,10 +120,10 @@ class PipelineDeps:
     # terminal point in `process_job` (Task 15). None in existing tests and
     # any caller that doesn't need live updates (default, no behavior change).
     event_bus: EventBus | None = None
-    # maparr client (impostarr.maparr.MaparrClient); Any + default None so
-    # existing test constructions of PipelineDeps keep working. Unused by
-    # the pipeline itself until Task 2 flips the expert contract to
-    # maparr-owned numbering.
+    # maparr client (impostarr.maparr.MaparrClient); Any rather than the
+    # concrete type to keep `PipelineDeps` free of an import edge into the
+    # client module. Required in practice -- `_get_series_context` calls it
+    # for every job -- but defaulted so test constructions stay terse.
     maparr: Any = None
 
 
@@ -118,44 +135,58 @@ def _publish(deps: PipelineDeps, job_id: int, status: str) -> None:
 # -- series context / claimed ident -----------------------------------------
 
 
+class ClaimUnresolvable(Exception):
+    """Sonarr's claim could not be stated in maparr's id space: the series
+    or one of its episodes is unknown to maparr. The message names the
+    instance, the Sonarr ids, and which of those two it was; `process_job`
+    logs it at ERROR and moves the job to `error` through the ordinary
+    `jobs.release` path. There is no per-job error text today -- `Job` has
+    no column for one -- so the log line is the only place an operator can
+    read *which* mapping to go add in maparr."""
+
+
 async def _get_series_context(deps: PipelineDeps, series_id: int) -> SeriesContext:
+    """maparr documents for the Sonarr series `series_id`. Cached per
+    `(instance, sonarr series id)` for the process's lifetime, exactly as
+    the Sonarr-backed version was."""
     key = (deps.instance_cfg.name, series_id)
     async with deps.series_cache_lock:
         cached = deps.series_cache.get(key)
         if cached is not None:
             return cached
-        series = await deps.sonarr_client.series(series_id)
-        episodes = await deps.sonarr_client.episodes(series_id)
+        instance = deps.instance_cfg.name
+        show = await deps.maparr.show_by_sonarr(instance, series_id)
+        if show is None:
+            raise ClaimUnresolvable(
+                f"maparr does not know Sonarr series {series_id} on instance {instance!r}"
+            )
+        episodes = await deps.maparr.episodes_for_show(show["id"], specials=True)
         ctx = SeriesContext(
-            series=series.model_dump(),
-            episodes=[ep.model_dump() for ep in episodes],
+            series=show,
+            episodes=episodes,
             refsubs=deps.refsubs,
+            maparr=deps.maparr,
         )
         deps.series_cache[key] = ctx
         return ctx
 
 
-def _season_and_numbers(
-    episode_ids: list[int] | frozenset[int], episodes: list[dict[str, Any]]
-) -> tuple[int, list[int]] | None:
-    ids = set(episode_ids)
-    matched = [ep for ep in episodes if ep.get("id") in ids]
-    if not matched:
-        return None
-    season = matched[0]["season_number"]
-    numbers = sorted(ep["episode_number"] for ep in matched)
-    return season, numbers
-
-
-def _build_claimed_ident(file: File, episodes: list[dict[str, Any]]) -> ClaimedIdent | None:
-    resolved = _season_and_numbers(file.episode_ids, episodes)
-    if resolved is None:
-        return None
-    season, numbers = resolved
-    # Sonarr numbers by TVDB; the claim's numbers are source-bound like
-    # everyone else's (impostarr.numbering).
+async def _build_claimed_ident(
+    deps: PipelineDeps, file: File, ctx: SeriesContext
+) -> ClaimedIdent:
+    """Translate `file.episode_ids` (Sonarr) into maparr episode ids.
+    All-or-nothing: one unmapped episode raises rather than producing a
+    claim that silently covers fewer episodes than the file does."""
+    instance = deps.instance_cfg.name
+    docs = await deps.maparr.episodes_by_sonarr(instance, list(file.episode_ids))
+    missing = sorted(sonarr_id for sonarr_id, doc in docs.items() if doc is None)
+    if missing:
+        raise ClaimUnresolvable(
+            f"maparr does not know Sonarr episode(s) {missing} on instance {instance!r}"
+        )
     return ClaimedIdent(
-        season=season, episodes=numbers, episode_ids=list(file.episode_ids), source="tvdb"
+        show=ctx.series["id"],
+        episode_ids=[docs[sonarr_id]["id"] for sonarr_id in file.episode_ids],
     )
 
 
@@ -444,41 +475,57 @@ def _check_duplicates(
 # -- phash corpus --------------------------------------------------------
 
 
-def _external_ids_from_series(series: dict[str, Any]) -> dict[str, Any]:
-    ids: dict[str, Any] = {}
-    if series.get("tvdb_id") is not None:
-        ids["tvdb"] = series["tvdb_id"]
-    if series.get("tmdb_id") is not None:
-        ids["tmdb"] = series["tmdb_id"]
-    if series.get("imdb_id") is not None:
-        ids["imdb"] = series["imdb_id"]
-    return ids
+def _episode_docs(
+    ctx: SeriesContext, episode_ids: Iterable[int], *, job_id: int
+) -> list[dict[str, Any]]:
+    """The maparr documents in `ctx.episodes` for `episode_ids`, in the
+    context's own (aired) order.
+
+    An id with no document is warned about individually rather than folded
+    into a single "nothing matched": it means the show listing and whatever
+    produced the id (the claim, or a judge's winning key) disagree about
+    which episodes the show has, and knowing *which* id is the whole value
+    of the log line."""
+    wanted = set(episode_ids)
+    docs = [doc for doc in ctx.episodes if doc.get("id") in wanted]
+    missing = sorted(wanted - {doc.get("id") for doc in docs})
+    if missing:
+        logger.warning(
+            "job %s: maparr episode(s) %s are not in show %s's episode listing",
+            job_id, missing, ctx.series.get("id"),
+        )
+    return docs
 
 
 def _write_phash_corpus(
     session: Session,
     frame_hash_row: FrameHash,
-    series: dict[str, Any],
-    episode_ids: Any,
-    episodes: list[dict[str, Any]],
+    episode_docs: list[dict[str, Any]],
     confidence: float,
+    source: str,
 ) -> None:
-    resolved = _season_and_numbers(episode_ids, episodes)
-    if resolved is None:
-        logger.warning(
-            "phash corpus: could not resolve season/episode numbers for ids %s",
-            sorted(episode_ids),
-        )
+    """One corpus row for the maparr episodes `episode_docs` names.
+
+    `external_ids` is every non-Sonarr `alt` id on those documents, merged
+    (`maparr.external_ids_snapshot`) -- a portability snapshot, so a row
+    that travels to another library is still identifiable there without
+    that library sharing our maparr instance's ids. A merge across a
+    multi-episode set is deliberate and lossy in the same way the row
+    itself is: the row describes one frame-hash sequence covering all of
+    them, not one episode."""
+    if not episode_docs:
+        # `_episode_docs` already named the job and the unmatched ids.
+        logger.warning("phash corpus: no episode documents, skipping the row")
         return
-    season, numbers = resolved
+    external_ids: dict[str, Any] = {}
+    for doc in episode_docs:
+        external_ids.update(external_ids_snapshot(doc))
     entry = PhashCorpusEntry(
         frame_hash_id=frame_hash_row.id,
-        external_ids=_external_ids_from_series(series),
-        season=season,
-        episodes=numbers,
-        numbering_source="tvdb",
+        external_ids=external_ids,
+        episode_ids=[doc["id"] for doc in episode_docs],
         confidence=confidence,
-        source="auto",
+        source=source,
     )
     session.add(entry)
     session.commit()
@@ -503,13 +550,11 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
         file = session.get(File, job.file_id)
 
         try:
-            ctx = await _get_series_context(deps, file.series_id)
-            claimed = _build_claimed_ident(file, ctx.episodes)
-            if claimed is None:
-                logger.error(
-                    "job %s: none of file.episode_ids=%s matched series %s episodes",
-                    job_id, file.episode_ids, file.series_id,
-                )
+            try:
+                ctx = await _get_series_context(deps, file.series_id)
+                claimed = await _build_claimed_ident(deps, file, ctx)
+            except (ClaimUnresolvable, MaparrError) as exc:
+                logger.error("job %s: cannot resolve the claim: %s", job_id, exc)
                 jobs.release(session, job, "error", deps.worker_id)
                 _publish(deps, job_id, "error")
                 return
@@ -583,6 +628,7 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
                 source="auto",
                 dupe_info=dupe_info,
                 ruling=ruling.model_dump(mode="json"),
+                claimed_episode_ids=list(claimed.episode_ids),
             )
             session.add(verdict)
             session.commit()
@@ -613,8 +659,9 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
                     and sheet.s_claimed >= threshold
                 ):
                     _write_phash_corpus(
-                        session, frame_hash_row, ctx.series, claimed.episode_ids, ctx.episodes,
-                        sheet.s_claimed,
+                        session, frame_hash_row,
+                        _episode_docs(ctx, claimed.episode_ids, job_id=job_id),
+                        sheet.s_claimed, "auto",
                     )
                 elif (
                     final_status == "remediated"
@@ -623,8 +670,11 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
                     and sheet.s_alt >= threshold
                 ):
                     _write_phash_corpus(
-                        session, frame_hash_row, ctx.series, decision.action.target_episode_ids,
-                        ctx.episodes, sheet.s_alt,
+                        session, frame_hash_row,
+                        _episode_docs(
+                            ctx, decision.action.target_episode_ids, job_id=job_id
+                        ),
+                        sheet.s_alt, "auto",
                     )
         except jobs.LeaseLost:
             raise

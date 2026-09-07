@@ -1,5 +1,5 @@
 """Tests for `impostarr.dag.executor.run_court`: handles, expert-leaf
-evaluation (normalize + claimed-key rule), caching, persistence, node_path
+evaluation (candidate keying + claimed-key rule), caching, persistence, node_path
 stamping, concurrency, skipped-stamping, purity verification, timing, and
 defensive fail-safety around a raising judge.
 
@@ -31,12 +31,14 @@ from impostarr.plugins.base import (
     Candidate,
     CandidateIdent,
     ClaimedIdent,
+    ExternalIds,
     IdentifierPlugin,
     PluginResult,
     SeriesContext,
 )
 from impostarr.plugins.judge import ChildHandle, JudgeContext, JudgePlugin
 from impostarr.plugins.loader import LoadedPlugin
+from tests.plugins.conftest import maparr_episode, maparr_show
 
 CALL_LOG: list[str] = []
 
@@ -87,13 +89,10 @@ def make_job_ctx(job_id: int, **overrides: Any) -> JobContext:
     defaults: dict[str, Any] = {
         "job_id": job_id,
         "assets": AssetBundle(),
-        "claimed": ClaimedIdent(season=1, episodes=[1], episode_ids=[100], source="tvdb"),
+        "claimed": ClaimedIdent(show=1, episode_ids=[100]),
         "series_ctx": SeriesContext(
-            series={"id": 1, "title": "Show"},
-            episodes=[
-                {"id": 100, "season_number": 1, "episode_number": 1},
-                {"id": 200, "season_number": 1, "episode_number": 2},
-            ],
+            series=maparr_show(),
+            episodes=[maparr_episode(100, 1, 1), maparr_episode(200, 1, 2)],
         ),
         "asset_fingerprints": {"probe": "fp-probe"},
     }
@@ -137,7 +136,9 @@ class FakeExpertConfig(BaseModel):
     tag: str = "expert"
     confidence: float = 0.9
     status: str = "ok"
-    normalizes_to_claimed: bool = True
+    # Whether the candidate ident names the claimed episode id (100) or the
+    # other one (200) -- the input to the executor's claimed-key rule.
+    names_claimed: bool = True
     delay: float = 0.0
     raises: bool = False
 
@@ -158,8 +159,8 @@ class FakeExpert(IdentifierPlugin):
             raise RuntimeError("expert boom")
         if cfg.status != "ok":
             return PluginResult(status=cfg.status, reason="fake")
-        episode = 1 if cfg.normalizes_to_claimed else 2
-        ident = CandidateIdent(series="claimed", season=1, episodes=[episode], source="tvdb")
+        episode_id = 100 if cfg.names_claimed else 200
+        ident = CandidateIdent(series="claimed", episode_ids=[episode_id])
         return PluginResult(
             status="ok",
             candidates=[Candidate(confidence=cfg.confidence, ident=ident)],
@@ -249,7 +250,7 @@ async def test_judge_context_resolve_and_handle_for(session_factory):
 # -- behaviour 2: expert leaf evaluation, claimed-key rule, node_path -----
 
 
-async def test_expert_leaf_normalizes_and_flags_claimed(session_factory):
+async def test_expert_leaf_keys_candidates_and_flags_claimed(session_factory):
     from impostarr.dag.document import CourtDocument
 
     job_id = make_job(session_factory)
@@ -257,7 +258,7 @@ async def test_expert_leaf_normalizes_and_flags_claimed(session_factory):
         name="test",
         root=_node(
             "court[0]", "expert", "fake-expert",
-            config={"tag": "solo", "confidence": 0.77, "normalizes_to_claimed": True},
+            config={"tag": "solo", "confidence": 0.77, "names_claimed": True},
         ),
     )
     report = await run_court(doc, _registry({}), make_job_ctx(job_id), session_factory)
@@ -281,7 +282,7 @@ async def test_expert_leaf_claimed_key_rule_derives_zero_when_no_match(session_f
         name="test",
         root=_node(
             "court[0]", "expert", "fake-expert",
-            config={"tag": "disputer", "confidence": 0.9, "normalizes_to_claimed": False},
+            config={"tag": "disputer", "confidence": 0.9, "names_claimed": False},
         ),
     )
     report = await run_court(doc, _registry({}), make_job_ctx(job_id), session_factory)
@@ -330,6 +331,106 @@ async def test_stamped_report_round_trips_losslessly(session_factory):
     assert round_tripped.model_dump(mode="json") == dumped
 
 
+async def test_normalized_column_holds_the_key_derived_from_the_ident(session_factory):
+    """The `normalized` JSON keeps its pre-contract-v2 `{kind, episode_ids}`
+    shape -- what changed is where it comes from (the candidate's own ident,
+    not a lookup against a Sonarr episode list)."""
+    from impostarr.dag.document import CourtDocument
+
+    job_id = make_job(session_factory)
+    doc = CourtDocument(
+        name="test",
+        root=_node(
+            "court[0]", "expert", "fake-expert",
+            config={"tag": "normalized-shape", "names_claimed": False},
+        ),
+    )
+    await run_court(doc, _registry({}), make_job_ctx(job_id), session_factory)
+
+    with session_factory() as session:
+        [row] = session.execute(select(PluginResultRow)).scalars().all()
+    assert row.normalized == [{"kind": "in_series", "episode_ids": [200]}]
+
+
+async def test_cross_series_and_junk_candidates_key_from_the_ident_alone(session_factory):
+    """No episode list is consulted: a cross-series ident keys to its show
+    ids, a `None` ident to junk, and the claimed key is still derived."""
+    from impostarr.dag.document import CourtDocument
+
+    class MixedExpert(IdentifierPlugin):
+        name = "mixed-expert"
+        version = "1.0.0"
+        contract_version = 2
+        config_model = None
+
+        async def identify(self, claimed, assets, ctx):
+            return PluginResult(
+                status="ok",
+                candidates=[
+                    Candidate(
+                        confidence=0.5,
+                        ident=CandidateIdent(series=ExternalIds(tvdb=99)),
+                    ),
+                    Candidate(confidence=0.1, ident=None),
+                    Candidate(
+                        confidence=0.8,
+                        ident=CandidateIdent(series="claimed", episode_ids=[100]),
+                    ),
+                ],
+            )
+
+    job_id = make_job(session_factory)
+    doc = CourtDocument(
+        name="test", root=_node("court[0]", "expert", "mixed-expert"),
+    )
+    registry = Registry(
+        experts={"mixed-expert": LoadedPlugin(plugin=MixedExpert(), config=None)}, judges={}
+    )
+    report = await run_court(doc, registry, make_job_ctx(job_id), session_factory)
+
+    kinds = [c.key.kind for c in report.candidates]
+    assert kinds == ["cross_series", "junk", "in_series"]
+    assert report.candidates[0].key.external_ids == {"tvdb": 99}
+    assert report.candidates[2].evidence.get("claimed") is True
+
+
+async def test_series_digest_tracks_the_episode_id_list_not_the_whole_document(
+    session_factory,
+):
+    """A synopsis edit upstream in maparr must not invalidate every cached
+    expert result; an episode joining or leaving the show must."""
+    from impostarr.dag.document import CourtDocument
+
+    job_id = make_job(session_factory)
+    doc = CourtDocument(
+        name="test",
+        root=_node("court[0]", "expert", "fake-expert", config={"tag": "digest"}),
+    )
+
+    await run_court(doc, _registry({}), make_job_ctx(job_id), session_factory)
+
+    retitled = SeriesContext(
+        series=maparr_show(),
+        episodes=[
+            maparr_episode(100, 1, 1, synopsis="Rewritten upstream."),
+            maparr_episode(200, 1, 2),
+        ],
+    )
+    await run_court(
+        doc, _registry({}), make_job_ctx(job_id, series_ctx=retitled), session_factory
+    )
+    assert CALL_LOG.count("digest") == 1
+
+    extended = SeriesContext(
+        series=maparr_show(),
+        episodes=[maparr_episode(100, 1, 1), maparr_episode(200, 1, 2), maparr_episode(300, 1, 3)],
+    )
+    await run_court(
+        doc, _registry({}), make_job_ctx(job_id, series_ctx=extended), session_factory
+    )
+    assert CALL_LOG.count("digest") == 2
+
+
 # -- behaviour 3: caching --------------------------------------------------
 
 
@@ -353,7 +454,7 @@ async def test_expert_result_cached_across_runs(session_factory):
 
 async def test_expert_result_cached_candidates_match_exactly(session_factory):
     """A cache hit reconstructs the raw `PluginResult` and re-derives
-    `CandidateScore`s from it (normalize() + the claimed-key rule run fresh
+    `CandidateScore`s from it (keying + the claimed-key rule run fresh
     every time, see the module docstring) -- this pins that the *whole*
     per-candidate shape survives a cache hit unchanged, not just status and
     the first candidate's confidence: confidence, `derived`,
@@ -366,7 +467,7 @@ async def test_expert_result_cached_candidates_match_exactly(session_factory):
         name="test",
         root=_node(
             "court[0]", "expert", "fake-expert",
-            config={"tag": "cache-candidates", "confidence": 0.63, "normalizes_to_claimed": False},
+            config={"tag": "cache-candidates", "confidence": 0.63, "names_claimed": False},
         ),
     )
     ctx = make_job_ctx(job_id)

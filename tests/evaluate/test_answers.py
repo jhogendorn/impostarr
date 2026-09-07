@@ -1,9 +1,10 @@
 """Tests for `impostarr.evaluate.answers`: expectation-tuple parsing,
 resolution to Sonarr episode ids, and answers-file loading.
 
-Fixture episode dicts reuse `tests/test_normalize.py`'s `ep()` shape (that
-module is `normalize.py`'s own test suite and already exercises every
-`ResolvableSource` matcher) rather than re-deriving the field names here.
+Fixture episode dicts are Sonarr `Episode.model_dump()`-shaped, the shape
+`normalize.py`'s matchers (which `resolve_expectation` still drives) read.
+The helper lived in `tests/test_normalize.py` until contract v2 retired
+that module's subject.
 """
 
 from __future__ import annotations
@@ -20,7 +21,27 @@ from impostarr.evaluate.answers import (
     parse_expectation,
     resolve_expectation,
 )
-from tests.test_normalize import ep
+
+
+def ep(
+    id: int,
+    season_number: int,
+    episode_number: int,
+    *,
+    absolute_episode_number: int | None = None,
+    scene_season_number: int | None = None,
+    scene_episode_number: int | None = None,
+    scene_absolute_episode_number: int | None = None,
+) -> dict:
+    return {
+        "id": id,
+        "season_number": season_number,
+        "episode_number": episode_number,
+        "absolute_episode_number": absolute_episode_number,
+        "scene_season_number": scene_season_number,
+        "scene_episode_number": scene_episode_number,
+        "scene_absolute_episode_number": scene_absolute_episode_number,
+    }
 
 
 def test_parse_tvdb_single_episode():

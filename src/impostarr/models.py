@@ -225,6 +225,14 @@ class Verdict(Base):
     # verdicts, which never ran a court. See dag/adapter.py's
     # sheet_from_ruling() for how the two relate.
     ruling: Mapped[dict | None] = mapped_column(MutableDict.as_mutable(JSON), default=None)
+    # The maparr episode ids this verdict's claim resolved to -- the id
+    # space `ruling`'s candidate keys and `proposed_action.
+    # target_episode_ids` are also expressed in. `files.episode_ids` stays
+    # Sonarr's ids; the two never mix (see CLAUDE.md's numbering
+    # invariant). Nullable: rows written before contract v2 have none.
+    claimed_episode_ids: Mapped[list | None] = mapped_column(
+        MutableList.as_mutable(JSON), default=None
+    )
     apply_at: Mapped[str | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
@@ -284,15 +292,27 @@ class PhashCorpusEntry(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     frame_hash_id: Mapped[int] = mapped_column(ForeignKey("frame_hashes.id"))
+    # A snapshot of the episode's non-Sonarr `alt` ids ({system: id}), so a
+    # corpus row stays meaningful in a library whose maparr instance
+    # numbers differently -- see `maparr.external_ids_snapshot`.
     external_ids: Mapped[dict] = mapped_column(MutableDict.as_mutable(JSON))
-    season: Mapped[int] = mapped_column()
-    episodes: Mapped[list] = mapped_column(MutableList.as_mutable(JSON))
+    # The maparr episode ids this frame-hash sequence was identified as.
+    # Nullable only because rows written before contract v2 have none; every
+    # new row sets it.
+    episode_ids: Mapped[list | None] = mapped_column(
+        MutableList.as_mutable(JSON), default=None
+    )
+    # Legacy: season/episodes/numbering_source were the pre-maparr key,
+    # dropped in the cleanup migration (maparr plan Task 9). Nothing reads
+    # them, and the pipeline writer leaves them at their defaults -- but
+    # `api/routes.py`'s `_write_phash_corpus_for_verdict` (the human-verdict
+    # path) still writes them and leaves `episode_ids` NULL until Task 3
+    # moves it over.
+    season: Mapped[int] = mapped_column(default=0)
+    episodes: Mapped[list] = mapped_column(MutableList.as_mutable(JSON), default=list)
     confidence: Mapped[float] = mapped_column()
-    # Verdict provenance (auto/human...), NOT the numbering source below.
+    # Verdict provenance (auto/human...), NOT the legacy numbering source.
     source: Mapped[str] = mapped_column()
-    # The database season/episodes number against (impostarr.numbering) --
-    # corpus rows travel between libraries, so it's a column, not an
-    # assumption. Always "tvdb" for locally-written rows (Sonarr data).
     numbering_source: Mapped[str] = mapped_column(server_default="tvdb")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
