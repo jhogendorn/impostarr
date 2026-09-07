@@ -127,13 +127,21 @@ via `impostarr.judges`, importing only `impostarr.plugins.*` and
 `impostarr.dag`'s public exports (`NodeReport`, `CandidateScore`,
 `dedupe_candidates` — exactly what the shipped judges import today).
 Every judge report below keeps every child it *evaluated* in `children`,
-in evaluation order; a child it never asked for is not in `children` at
-all — it exists only as the executor's `skipped` row, exactly as an
-unheard `tier`/`fallback` child does today (the skipped sweep persists
-rows; it never nests into the in-memory tree that becomes
-`verdict.ruling`). A judge that adopts a child's answer copies
-`status`/`candidates`/`stats` the way `fallback` copies its winner, never
-returns the child's report object as its own.
+in evaluation order. Children it never asked for are the executor's
+business, and this spec closes a gap there: today the skipped sweep
+persists a `skipped` row for an unheard node but never nests it into the
+in-memory tree, so `verdict.ruling` — which `CLAUDE.md` names as the one
+artifact that reconstructs the whole run — cannot show that a tier never
+ran. Change (`dag/executor.py`, `_run_judge`): after `weigh()` returns,
+the executor builds and persists the `skipped` report for each direct
+child handle that was never started and appends those reports, in
+document order, after the judge's own `children`. Nodes *below* a skipped
+node stay rows only (a `skipped` report carries no children, by
+`NodeReport`'s validator); the end-of-run sweep still covers them. This
+applies to `tier`/`fallback` as much as to the judges here. A judge that
+adopts a child's answer copies `status`/`candidates`/`stats` the way
+`fallback` copies its winner, never returns the child's report object as
+its own.
 
 Shared vocabulary: a report's **claimed-key confidence** is the max
 confidence among its candidates whose `evidence["claimed"] is True` —
@@ -153,8 +161,8 @@ report's **top candidate** is its highest-confidence non-derived
   `status`/`candidates`/`stats` copied from the consumer, `evidence:
   {shortlist: [...ids...], k}`. If the source is not `ok` or yields no
   usable candidate, `on_empty: abstain | unscoped` (default `abstain`)
-  decides: `abstain` leaves the consumer unheard (the executor stamps it
-  `skipped`) and returns an abstain report whose `reason`/`evidence` say
+  decides: `abstain` leaves the consumer unheard (the executor appends its
+  `skipped` report) and returns an abstain report whose `reason`/`evidence` say
   why; `unscoped` runs the consumer as today (the full-roster prompt —
   never the default, and never used by the reference court).
 - **`check`** — `order_sensitive`, not `pure`, `scoped_children = (1,)`.
@@ -168,8 +176,9 @@ report's **top candidate** is its highest-confidence non-derived
   verdict: "corroborated"}}`. Every other outcome is *not corroborated*,
   with `evidence.checked.verdict` naming which: `under_threshold` (the
   subject is not `ok`, has no top candidate, or its top confidence is
-  below `min_confidence`; the checker is never evaluated, so
-  `children=[subject]`), `refuted` (the checker scored the candidate
+  below `min_confidence`; the checker is never evaluated, so the judge
+  returns `children=[subject]` and the executor appends the checker's
+  `skipped` report), `refuted` (the checker scored the candidate
   below `corroborate_at`), `unscored` (the checker is `ok` but reported
   no score for that candidate — the claimed-key rule guarantees a
   claimed-key entry, not a scoped one), `checker_abstained`, and
@@ -282,8 +291,12 @@ line; a full correlation-aware judge remains that spike's deliverable.
   onto the node's `NodeStats`; the LLM experts fill it from the
   response's usage block. A cache hit carries zero spend this run
   (`cached=True` says why), so a scorecard's token total is what the run
-  actually spent. Price tables, budgets, and the aggregates endpoint
-  stay in backlog item 5.
+  actually spent. Spend lives on expert nodes only: judges that adopt a
+  child's `stats` verbatim (`tier`, `fallback`, `feed`, `check`, `gate`)
+  would otherwise be counted twice by the scorecard's tree walk, so
+  `evaluate/scorecard.py`'s token/cost totals sum `kind == "expert"`
+  nodes only (its `duration_s` total is unchanged by this spec). Price
+  tables, budgets, and the aggregates endpoint stay in backlog item 5.
 - Expert version bumps per the cache rules (changed behavior must not
   replay cached rows).
 
