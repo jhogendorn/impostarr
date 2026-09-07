@@ -126,10 +126,14 @@ All are ordinary judge packages under `src/impostarr_judge_*/`, registered
 via `impostarr.judges`, importing only `impostarr.plugins.*` and
 `impostarr.dag`'s public exports (`NodeReport`, `CandidateScore`,
 `dedupe_candidates` — exactly what the shipped judges import today).
-Every judge report below keeps every child it evaluated in `children`,
-so `verdict.ruling` always shows the whole subtree; a judge that adopts
-a child's answer copies `status`/`candidates`/`stats` the way `fallback`
-copies its winner, never returns the child's report object as its own.
+Every judge report below keeps every child it *evaluated* in `children`,
+in evaluation order; a child it never asked for is not in `children` at
+all — it exists only as the executor's `skipped` row, exactly as an
+unheard `tier`/`fallback` child does today (the skipped sweep persists
+rows; it never nests into the in-memory tree that becomes
+`verdict.ruling`). A judge that adopts a child's answer copies
+`status`/`candidates`/`stats` the way `fallback` copies its winner, never
+returns the child's report object as its own.
 
 Shared vocabulary: a report's **claimed-key confidence** is the max
 confidence among its candidates whose `evidence["claimed"] is True` —
@@ -161,22 +165,31 @@ report's **top candidate** is its highest-confidence non-derived
   `corroborate_at`, config, default 0.8): a judge report with
   `children=[subject, checker]`, `status`/`candidates`/`stats` from the
   subject, `evidence: {checked: {candidate, checker_confidence,
-  verdict: "corroborated"}}`. Refuted, or subject under threshold (the
-  checker is then left unheard): per `on_fail: discard | pass-through`
-  (default `discard`): `discard` is an abstain report, both evaluated
-  children kept, `evidence.checked.verdict` = `"refuted"` /
-  `"under_threshold"` — the surrounding `tier`/`fallback` then
-  continues; `pass-through` is the corroborated shape with the failed
-  verdict recorded.
+  verdict: "corroborated"}}`. Every other outcome is *not corroborated*,
+  with `evidence.checked.verdict` naming which: `under_threshold` (the
+  subject is not `ok`, has no top candidate, or its top confidence is
+  below `min_confidence`; the checker is never evaluated, so
+  `children=[subject]`), `refuted` (the checker scored the candidate
+  below `corroborate_at`), `unscored` (the checker is `ok` but reported
+  no score for that candidate — the claimed-key rule guarantees a
+  claimed-key entry, not a scoped one), `checker_abstained`, and
+  `checker_error`; the last four keep `children=[subject, checker]`.
+  Not corroborated resolves per `on_fail: discard | pass-through`
+  (default `discard`): `discard` is an abstain report with those children
+  and evidence — the surrounding `tier`/`fallback` then continues;
+  `pass-through` is the corroborated shape (subject's answer adopted)
+  with the failed verdict recorded.
 - **`gate`** — unary, `pure`, not `order_sensitive`. Reads the child's
-  claimed-key confidence (config `on: claimed | top`, default `claimed`)
-  and passes the child's report through — `children=[child]`,
+  claimed-key confidence (v1 gates on the claimed key only — a top-pick
+  gate has no coherent low-pass meaning and no use in this spec) and
+  passes the child's report through — `children=[child]`,
   `status`/`candidates`/`stats` copied — iff that confidence is
   **decisive**: ≥ `pass_above` (required) or ≤ `pass_below` (optional;
-  unset means a low answer never passes). Otherwise an abstain report,
-  `children=[child]`, `reason="gated: claimed 0.42 in (0.15, 0.85)"`,
-  `evidence: {gated: {on, confidence, pass_above, pass_below}}`, which
-  sequencing judges treat as not-an-answer. `pass_below` exists for
+  unset means a low answer never passes). Otherwise — including a child
+  that is not `ok` or carries no claimed-flagged candidate — an abstain
+  report, `children=[child]`, `reason="gated: claimed 0.42 in (0.15,
+  0.85)"`, `evidence: {gated: {confidence, pass_above, pass_below}}`,
+  which sequencing judges treat as not-an-answer. `pass_below` exists for
   verifiers: a refutation is evidence and must reach fusion, so the
   claimed key ends low even when the identify tier hedges; only an
   *undecided* verifier is silenced. This puts thresholds *inside* the
@@ -190,15 +203,19 @@ confidently-wrong alternate:
   per-key pooling, when ≥ 2 children are `ok`, a non-claimed key reported
   by exactly one of them is *uncorroborated*: its fused confidence is
   multiplied by the discount, annotated `evidence["uncorroborated"] =
-  {reporter, discount}`. And because that reporter's claimed-key entry is
-  the executor's *derived* zero — a disputation implied only by the
-  uncorroborated pick — that derived zero is excluded from the claimed
-  key's pool, annotated `evidence["uncorroborated_disputes_excluded"]`
-  on the claimed candidate. A *measured* claimed-key confidence (not
-  derived) always stays in the pool, whatever the reporter's alternates
-  did. Worked baseline case: A says claimed 0.9; B says X 0.9, claimed
-  derived 0. Today: claimed = logodds(0.9, 0.02) ≈ 0.30 → quarantine.
-  With the discount: claimed = 0.9, X = 0.45 → matched, X shown as the
+  {reporter, discount}`. And that reporter's claimed-key entry, when it
+  is a *derived dispute* — `CandidateScore.derived` (the executor's zero)
+  or `evidence["derived"] is True` (the LLM experts' own
+  `1 - top_confidence` stand-in, `impostarr.llm.identify.
+  build_identified_candidates`), either provenance — is excluded from the
+  claimed key's pool, annotated `evidence["uncorroborated_disputes_
+  excluded"]` on the claimed candidate: a disputation implied only by an
+  uncorroborated pick inherits that pick's credibility. A claimed-key
+  confidence carrying neither derived mark was measured and always stays
+  in the pool, whatever the reporter's alternates did. Worked baseline
+  case: A says claimed 0.9; B says X 0.9 and claimed 0.1 (derived
+  dispute). Today: claimed = logodds(0.9, 0.1) = 0.5 → quarantine. With
+  the discount: claimed = 0.9, X = 0.45 → matched, X shown as the
   discounted alternate.
 - No new outlier machinery. The spec's earlier `discard-outliers` judge
   is dropped: `logodds`'s existing `reject_outliers` rule is a per-key
@@ -284,7 +301,7 @@ court:
     hears:
       - label: verify
         judge: gate
-        config: {on: claimed, pass_above: 0.85, pass_below: 0.15}
+        config: {pass_above: 0.85, pass_below: 0.15}
         hears:
           - expert: claim-verifier
       - label: identify
