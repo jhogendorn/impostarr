@@ -23,14 +23,20 @@ Derivation (mirrors `scoring.aggregate()`, which this replaces):
   the highest-scoring non-claimed key wins, tie-broken by ascending
   `_key_repr()` (see `scoring.py`).
 - `applicable_count` = the number of `status="ok"` `kind="expert"` reports
-  ANYWHERE in the ruling tree (a genuine recursive walk, unlike
-  `s_claimed`/`s_alt` above) -- this is the one field that legitimately
-  needs the whole tree, since a fusing judge's own `status`/`candidates`
-  don't tell you how many leaves actually measured something.
-- `alt_support` = the `ok` experts anywhere in the tree whose own top
-  pick (highest-confidence candidate) is `alt_key` -- what `route()` counts
-  against `auto_min_evidence` before auto-applying a remap.
-- Zero `ok` experts anywhere in the tree -> the all-`None` sheet, matching
+  whose every ancestor is also `ok` (a genuine recursive walk, unlike
+  `s_claimed`/`s_alt` above) -- the one field that legitimately needs the
+  whole tree, since a fusing judge's own `status`/`candidates` don't tell
+  you how many leaves actually measured something. A non-`ok` interior node
+  hides its subtree: a `gate` that abstained, a `check` that discarded its
+  subject, an errored judge -- the experts below were heard, but their
+  answers never reached the ruling. Outlier exclusions inside `logodds`
+  still count (the judge is `ok`; the excluded expert did measure).
+- `alt_support` = the distinct experts (by plugin name), under the same
+  ancestor rule, whose own top pick (highest-confidence candidate) is
+  `alt_key` -- what `route()` counts against `auto_min_evidence` before
+  auto-applying a remap. By plugin name so one checker heard under two
+  `check` nodes backs the alternate once, not twice.
+- Zero applicable experts -> the all-`None` sheet, matching
   today's `aggregate()`'s `applicable_count == 0` branch exactly (inconclusive
   routing, no candidates).
 - `outliers_excluded` is always `[]` here: outlier exclusions are now
@@ -63,19 +69,23 @@ from ..scoring import CandidateKey, ScoreSheet, _key_repr, _kind_of_key
 from .report import NodeReport
 
 
-def _count_ok_experts(report: NodeReport) -> int:
-    count = 1 if report.kind == "expert" and report.status == "ok" else 0
-    for child in report.children:
-        count += _count_ok_experts(child)
-    return count
+def _applicable_experts(report: NodeReport) -> list[NodeReport]:
+    """`ok` expert reports reached through `ok` nodes only."""
+    if report.status != "ok":
+        return []
+    if report.kind == "expert":
+        return [report]
+    return [expert for child in report.children for expert in _applicable_experts(child)]
 
 
-def _count_backers(report: NodeReport, alt_key: CandidateKey) -> int:
-    count = 0
-    if report.kind == "expert" and report.status == "ok" and report.candidates:
-        top = max(report.candidates, key=lambda c: c.confidence)
-        count = 1 if candidate_key(top.key) == alt_key else 0
-    return count + sum(_count_backers(child, alt_key) for child in report.children)
+def _count_backers(experts: list[NodeReport], alt_key: CandidateKey) -> int:
+    backers = {
+        expert.plugin
+        for expert in experts
+        if expert.candidates
+        and candidate_key(max(expert.candidates, key=lambda c: c.confidence).key) == alt_key
+    }
+    return len(backers)
 
 
 def _pool_keys(report: NodeReport) -> dict[CandidateKey, float]:
@@ -87,7 +97,8 @@ def _pool_keys(report: NodeReport) -> dict[CandidateKey, float]:
 
 
 def sheet_from_ruling(ruling: NodeReport, claimed_key: CandidateKey) -> ScoreSheet:
-    applicable_count = _count_ok_experts(ruling)
+    experts = _applicable_experts(ruling)
+    applicable_count = len(experts)
     if applicable_count == 0:
         return ScoreSheet(
             s_claimed=None,
@@ -124,7 +135,7 @@ def sheet_from_ruling(ruling: NodeReport, claimed_key: CandidateKey) -> ScoreShe
         alt_key=alt_key,
         alt_kind=alt_kind,
         applicable_count=applicable_count,
-        alt_support=_count_backers(ruling, alt_key) if alt_key is not None else 0,
+        alt_support=_count_backers(experts, alt_key) if alt_key is not None else 0,
         per_candidate=per_candidate,
         outliers_excluded=[],
     )
