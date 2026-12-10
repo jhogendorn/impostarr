@@ -1542,6 +1542,7 @@ def test_job_detail_episode_labels_resolves_claimed_proposed_and_candidate_ids(a
     _make_verdict(
         session_factory, job_id, s_claimed=0.1, s_alt=0.9, outcome="quarantine",
         proposed_action={"kind": "remap", "target_episode_ids": [9102]},
+        claimed_episode_ids=[9101],
     )
 
     with TestClient(app) as client:
@@ -1558,6 +1559,24 @@ def test_job_detail_episode_labels_resolves_claimed_proposed_and_candidate_ids(a
     assert labels["9102"] == {
         "id": 9102, "season": 1, "episode": 2, "title": "Second", "tvdb_id": 509102
     }
+
+
+def test_job_detail_does_not_label_a_pre_v2_proposals_sonarr_ids(app):
+    """No `claimed_episode_ids` means the proposal's targets are Sonarr ids;
+    9102 here would collide with a maparr id and label the wrong episode."""
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id, episode_ids=[101])
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+    _make_verdict(
+        session_factory, job_id,
+        proposed_action={"kind": "remap", "target_episode_ids": [9102]},
+    )
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_PREFIX}/jobs/{job_id}")
+
+    assert "9102" not in response.json()["episode_labels"]
 
 
 def test_job_detail_episode_labels_empty_when_maparr_lacks_the_show(app):
@@ -2144,6 +2163,26 @@ def test_approve_legacy_human_ident_409s_rather_than_guessing(app):
 
     assert response.status_code == 409
     assert response.json()["detail"] == "verdict predates maparr ids; re-submit the verdict"
+    assert _get_job(session_factory, job_id).status == "quarantine"
+
+
+def test_approve_pre_v2_remap_proposal_409s_rather_than_misreading_sonarr_ids(app):
+    """A verdict with no `claimed_episode_ids` predates maparr ids, so its
+    remap targets are Sonarr ids; approving would hand them over as maparr ids."""
+    session_factory = _session_factory(app)
+    instance_id = _make_instance(session_factory)
+    file_id = _make_file(session_factory, instance_id)
+    job_id = _make_job(session_factory, file_id, status="quarantine")
+    _make_verdict(
+        session_factory, job_id,
+        proposed_action={"kind": "remap", "target_episode_ids": [9102]},
+    )
+
+    with TestClient(app) as client:
+        response = client.post(f"{API_PREFIX}/jobs/{job_id}/approve")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "verdict predates maparr ids; requeue the job"
     assert _get_job(session_factory, job_id).status == "quarantine"
 
 

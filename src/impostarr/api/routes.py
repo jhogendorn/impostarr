@@ -586,7 +586,13 @@ def _referenced_episode_ids(
     inputs `_episode_labels` resolves to `{id, season, episode, title,
     tvdb_id}` so the UI never has to render a bare episode id (P0.5)."""
     ids: set[int] = set(claimed_episode_ids)
-    if verdict is not None and isinstance(verdict.proposed_action, dict):
+    # A verdict without `claimed_episode_ids` predates maparr ids: its targets
+    # are Sonarr ids, and labelling them here could silently hit another episode.
+    if (
+        verdict is not None
+        and verdict.claimed_episode_ids is not None
+        and isinstance(verdict.proposed_action, dict)
+    ):
         targets = verdict.proposed_action.get("target_episode_ids")
         if isinstance(targets, list):
             ids.update(i for i in targets if isinstance(i, int))
@@ -1117,6 +1123,11 @@ async def approve_job(job_id: int, request: Request) -> dict:
         action: dict[str, Any] | None = None
         if verdict is not None and verdict.proposed_action is not None:
             action = verdict.proposed_action
+            # `claimed_episode_ids` is NULL only on rows written before
+            # contract v2, whose remap targets are Sonarr ids; the remediator
+            # would read them as maparr ids and could remap to another episode.
+            if action.get("kind") == "remap" and verdict.claimed_episode_ids is None:
+                raise HTTPException(409, "verdict predates maparr ids; requeue the job")
         elif verdict is not None and verdict.source == "human" and verdict.human_ident is not None:
             # Already maparr ids the human picked out of `series_episodes`
             # — nothing to resolve. Translating them back to Sonarr's ids
