@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 from unittest.mock import AsyncMock
@@ -400,6 +401,45 @@ def test_lifespan_skips_worker_pool_start_when_maparr_unhealthy(tmp_path, monkey
     body = response.json()["maparr"]
     assert body["reachable"] is False
     assert "503" in body["error"]
+
+
+def test_lifespan_retries_maparr_health_and_starts_pool_once_healthy(tmp_path, monkeypatch):
+    """maparr's health is 503 for minutes after its own restart: the gate
+    must keep polling and start the pool on the first healthy answer, with
+    /status.maparr following each poll, rather than staying shut for the
+    life of the process."""
+    monkeypatch.setattr(Discoverer, "poll_once", AsyncMock(return_value=0))
+    monkeypatch.setattr("impostarr.main.MAPARR_RETRY_MIN_S", 0.01)
+    started = threading.Event()
+    monkeypatch.setattr(WorkerPool, "start", AsyncMock(side_effect=lambda: started.set()))
+    health = AsyncMock(
+        side_effect=[
+            MaparrUnavailable("503 starting"),
+            MaparrUnavailable("503 starting"),
+            {"db": "ok"},
+        ]
+    )
+    monkeypatch.setattr("impostarr.maparr.MaparrClient.health", health)
+    settings = _settings(
+        tmp_path,
+        sonarr=[
+            SonarrInstance(
+                name="main", url=BASE_URL, api_key=API_KEY, staging_dir=str(tmp_path / "staging")
+            )
+        ],
+        workers=WorkersConfig(pool_size=1),
+        trash=TrashConfig(dir=tmp_path / "trash"),
+    )
+    app = create_app(settings)
+
+    with TestClient(app) as client:
+        assert client.get(f"{API_PREFIX}/status").json()["maparr"]["reachable"] is False
+        assert started.wait(timeout=5)
+        body = client.get(f"{API_PREFIX}/status").json()["maparr"]
+
+    assert health.await_count == 3
+    assert body["reachable"] is True
+    assert body["error"] is None
 
 
 def test_lifespan_starts_worker_pool_when_maparr_healthy(tmp_path, monkeypatch):

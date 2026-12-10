@@ -34,7 +34,8 @@ CI (`.github/workflows/build.yml`): ruff, pytest, vitest, `npm run build`, struc
 Single FastAPI process. `main.py` is the composition root (no module-level `app`): loads `Settings`, runs Alembic to
 head, activates the external-plugin venv overlay, loads plugins and the transcriber, builds one `PipelineDeps` per
 Sonarr instance, starts the `WorkerPool`, mounts `web/dist` at `/`. `maparr.py` is the client for the external maparr
-service; startup fails closed on its health check (no workers start; the API stays up and `/status.maparr` says why).
+service; the worker pool fails closed on its health check (no workers until it has answered healthy once; the
+lifespan re-polls with a capped backoff, the API stays up and `/status.maparr` shows the latest poll).
 
 1. **`discovery.py`** — polls Sonarr history (`poll_once`) or walks the library (`backfill_step`), creating `files` +
    `jobs` rows; batch and watermark/cursor commit once together (so it builds `Job` objects rather than calling

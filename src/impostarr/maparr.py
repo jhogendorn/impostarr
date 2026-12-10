@@ -4,8 +4,8 @@ maparr is the single source of truth for how one episode's identity maps
 across numbering systems (tvdb/tvmaze/scene/addic7ed/sonarr/...) -- see
 `docs/specs/2026-09-03-maparr-design.md`. Impostarr has no fallback mode:
 `bootstrap.build_engine` refuses to start with an empty `maparr.url`
-(`config.MaparrConfig`), and `main.create_app`'s lifespan checks `health()`
-before starting the worker pool, because every job downstream depends on
+(`config.MaparrConfig`), and `main.create_app`'s lifespan polls `health()`
+(retrying with backoff) before starting the worker pool, because every job downstream depends on
 maparr being reachable to resolve numbering.
 
 One `MaparrClient` per process, sharing one `httpx.AsyncClient` (mirrors

@@ -70,8 +70,10 @@ full annotated shape.
 
 Impostarr delegates episode numbering (tvdb/tvmaze/scene/addic7ed/sonarr/...)
 to maparr, an external service — there is no fallback mode. `maparr.url` is
-required: Impostarr refuses to start with it unset, and `GET /api/v1/status`
-exposes whether the configured instance was reachable at startup
+required: Impostarr refuses to start with it unset. The worker pool waits
+until maparr's health endpoint has answered healthy once, re-polling with a
+capped backoff (5s doubling to 60s) while the API keeps serving;
+`GET /api/v1/status` exposes the latest poll
 (`maparr: {reachable, checked_at, error}`).
 
 | Option | Default | Meaning |

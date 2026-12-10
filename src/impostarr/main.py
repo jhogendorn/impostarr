@@ -17,6 +17,7 @@ concerns only: logging, per-instance `SonarrClient`/`Discoverer`/
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -40,6 +41,10 @@ from impostarr.sonarr import SonarrClient
 from impostarr.worker import WorkerPool
 
 logger = logging.getLogger(__name__)
+
+# Backoff for re-polling maparr health while the worker pool waits on it.
+MAPARR_RETRY_MIN_S = 5.0
+MAPARR_RETRY_MAX_S = 60.0
 
 
 @dataclass
@@ -134,37 +139,62 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else None
     )
 
+    async def check_maparr(app: FastAPI) -> bool:
+        """One health poll; records the outcome as `/status.maparr`.
+        Caught as MaparrError (not just MaparrUnavailable) so any health
+        failure counts as "not reachable" rather than escaping the gate."""
+        try:
+            await parts.maparr.health()
+        except MaparrError as exc:
+            app.state.maparr_status = {
+                "reachable": False,
+                "checked_at": datetime.now(UTC).isoformat(),
+                "error": str(exc),
+            }
+            return False
+        app.state.maparr_status = {
+            "reachable": True,
+            "checked_at": datetime.now(UTC).isoformat(),
+            "error": None,
+        }
+        return True
+
+    async def start_when_maparr_healthy(app: FastAPI) -> None:
+        # maparr's health is 503 for minutes after its own restart, so the
+        # gate re-polls with a capped backoff until the first healthy answer.
+        delay = MAPARR_RETRY_MIN_S
+        while True:
+            await asyncio.sleep(delay)
+            if await check_maparr(app):
+                break
+            delay = min(delay * 2, MAPARR_RETRY_MAX_S)
+        logger.info("maparr reachable, starting worker pool")
+        if worker_pool is not None:
+            await worker_pool.start()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        gate: asyncio.Task | None = None
         try:
             # maparr has no fallback mode (see bootstrap.build_engine's
             # docstring): every job needs it for episode numbering, so the
-            # pool only starts once it's confirmed reachable. A failing
-            # health check leaves the pool stopped rather than starting
-            # workers that would fail every job -- /status.maparr surfaces
-            # the outcome either way. Caught as MaparrError (not just
-            # MaparrUnavailable) so any health failure, not only the ones
-            # health() itself raises as MaparrUnavailable, is treated as
-            # "not reachable" rather than escaping and skipping cleanup.
-            try:
-                await parts.maparr.health()
-            except MaparrError as exc:
-                logger.error("maparr unreachable at startup, worker pool not started: %s", exc)
-                app.state.maparr_status = {
-                    "reachable": False,
-                    "checked_at": datetime.now(UTC).isoformat(),
-                    "error": str(exc),
-                }
-            else:
-                app.state.maparr_status = {
-                    "reachable": True,
-                    "checked_at": datetime.now(UTC).isoformat(),
-                    "error": None,
-                }
+            # pool (workers, discovery, reaper) only starts once maparr has
+            # answered healthy. Until then a background task keeps polling;
+            # /status.maparr shows the latest outcome.
+            if await check_maparr(app):
                 if worker_pool is not None:
                     await worker_pool.start()
+            else:
+                logger.error(
+                    "maparr unreachable at startup, worker pool waits for it: %s",
+                    app.state.maparr_status["error"],
+                )
+                gate = asyncio.create_task(start_when_maparr_healthy(app))
             yield
         finally:
+            if gate is not None:
+                gate.cancel()
+                await asyncio.gather(gate, return_exceptions=True)
             if worker_pool is not None:
                 await worker_pool.stop()
             for runtime in instances.values():
