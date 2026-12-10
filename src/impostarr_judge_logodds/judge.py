@@ -170,6 +170,33 @@ def _uncorroborated(
     return out
 
 
+def _outranked(
+    pooled: dict[Any, list],
+    reporters: dict[str, tuple[bool, Any, bool]],
+    cfg: LogoddsConfig,
+    ok_count: int,
+) -> dict[Any, str]:
+    """Non-claimed key -> the reporter whose measured match on *another* key
+    outranks it. A file is one episode: once a reporter that measured the
+    claim also measured an alternate at `corroborate_at`, alternates nobody
+    measured are opinions, however many reporters share them."""
+    if ok_count < 2 or cfg.uncorroborated_alt_discount >= 1.0:
+        return {}
+    measured: dict[Any, tuple[str, float]] = {}
+    for key, (key_reports, _rep, claimed) in pooled.items():
+        hits = [r for r in key_reports if reporters[r[0]][0] and r[1] >= cfg.corroborate_at]
+        if hits and not claimed:
+            measured[key] = max(hits, key=lambda r: r[1])
+    if not measured:
+        return {}
+    by = max(measured.values(), key=lambda r: r[1])[0]
+    return {
+        key: by
+        for key, (_reports, _rep, claimed) in pooled.items()
+        if not claimed and key not in measured
+    }
+
+
 class LogoddsJudge(JudgePlugin):
     name = "logodds"
     version = "1.0.0"
@@ -217,6 +244,7 @@ class LogoddsJudge(JudgePlugin):
                 reporters[identity] = (claim is not None and not derived_claim, top, derived_claim)
 
             uncorroborated = _uncorroborated(pooled, reporters, config, len(ok_pairs))
+            outranked = _outranked(pooled, reporters, config, len(ok_pairs))
 
             candidates = []
             for key, (key_reports, rep_key, claimed) in pooled.items():
@@ -226,7 +254,11 @@ class LogoddsJudge(JudgePlugin):
                     evidence["claimed"] = True
                     disputes = [
                         identity for identity, _ in pool
-                        if reporters[identity][2] and reporters[identity][1] in uncorroborated
+                        if reporters[identity][2]
+                        and (
+                            reporters[identity][1] in uncorroborated
+                            or reporters[identity][1] in outranked
+                        )
                     ]
                     kept = [r for r in pool if r[0] not in disputes]
                     # Nothing but disputes measured the claim: they are all there is.
@@ -245,6 +277,12 @@ class LogoddsJudge(JudgePlugin):
                     confidence *= config.uncorroborated_alt_discount
                     evidence["uncorroborated"] = {
                         "reporter": uncorroborated[key],
+                        "discount": config.uncorroborated_alt_discount,
+                    }
+                elif key in outranked:
+                    confidence *= config.uncorroborated_alt_discount
+                    evidence["outranked"] = {
+                        "by": outranked[key],
                         "discount": config.uncorroborated_alt_discount,
                     }
                 if excluded:
