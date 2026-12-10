@@ -75,6 +75,10 @@ class RefSubsConfig(BaseModel):
     # producing 429s in production once whisper-subs started gathering
     # several episodes' worth of lookups at once.
     min_request_interval_s: float = 1.1
+    # Provider order; each is fed the maparr episode's `resources.subtitles`
+    # links of the same name. gestdown (keyless, no quota) before the
+    # quota-limited OpenSubtitles.
+    providers: list[str] = Field(default_factory=lambda: ["gestdown", "opensubtitles"])
 
 
 class MaparrConfig(BaseModel):

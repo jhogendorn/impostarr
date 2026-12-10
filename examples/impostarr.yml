@@ -149,6 +149,11 @@ refsubs:
   # detected language first) -- so a Japanese-audio file is compared
   # against Japanese subs instead of always assuming English.
   languages: ["en"]
+  # Providers tried in this order, fed the subtitle links maparr puts on each
+  # episode document. gestdown (an addic7ed proxy) needs no key and has no
+  # quota; opensubtitles needs api_key/username/password above and is skipped
+  # silently without them, so a gestdown-only deployment just leaves them null.
+  providers: ["gestdown", "opensubtitles"]
 
 # maparr owns episode numbering (tvdb/tvmaze/scene/addic7ed/sonarr/...) for
 # every downstream expert. Required: Impostarr has no fallback mode -- an

@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import hashlib
 import json
 import time
 from itertools import pairwise
@@ -17,6 +18,8 @@ from impostarr.refsubs import RefSubService
 from tests.plugins.conftest import StubMaparr, maparr_episode, maparr_show
 
 BASE_URL = "https://api.opensubtitles.com/api/v1"
+GESTDOWN = "https://api.gestdown.info"
+GD_SHOW = "03252928-d96f-4daa-a37c-5f250a677022"
 EXPECTED_USER_AGENT = f"Impostarr/{__version__} (github.com/jhogendorn/impostarr)"
 
 # The lookup is keyed by a maparr episode id and recovers the tvdb numbers
@@ -63,9 +66,39 @@ def make_maparr(
         alt["tmdb"] = {"id": tmdb, "join": "title"}
     show = maparr_show(alt=alt, title=title)
     if episodes is None:
-        episodes = [maparr_episode(1000 + n, 1, n) for n in range(1, 11)]
-        episodes += [maparr_episode(5000 + n, 5, n) for n in range(1, 21)]
+        episodes = [_with_links(maparr_episode(1000 + n, 1, n)) for n in range(1, 11)]
+        episodes += [_with_links(maparr_episode(5000 + n, 5, n)) for n in range(1, 21)]
     return StubMaparr(show, episodes)
+
+
+def os_link(season: int, episode: int, lang: str = "en") -> dict:
+    """The OpenSubtitles link shape maparr emits (documents.py `_OPENSUBTITLES_URL`)."""
+    return {
+        "language": lang,
+        "url": f"{BASE_URL}/subtitles?parent_imdb_id=397306&season_number={season}"
+        f"&episode_number={episode}&languages={lang}",
+    }
+
+
+def gd_link(season: int, episode: int, lang: str = "en") -> dict:
+    """The gestdown link shape maparr emits (documents.py `_GESTDOWN_URL`)."""
+    name = {"en": "English", "ja": "Japanese"}[lang]
+    return {"language": lang, "url": f"{GESTDOWN}/subtitles/get/{GD_SHOW}/{season}/{episode}/{name}"}
+
+
+def _with_links(doc: dict, gestdown: bool = False) -> dict:
+    """Episode doc with OpenSubtitles links for en and ja (and gestdown ones
+    when asked), numbered by the doc's own season/episode."""
+    s, e = doc["season"], doc["episode"]
+    subs = {"opensubtitles": [os_link(s, e, "en"), os_link(s, e, "ja")]}
+    if gestdown:
+        subs["addic7ed"] = [gd_link(s, e, "en"), gd_link(s, e, "ja")]
+    doc["resources"] = {"subtitles": subs}
+    return doc
+
+
+def cached(cfg: RefSubsConfig, episode_id: int, lang: str = "en") -> Path:
+    return Path(cfg.cache_dir) / "v3" / str(episode_id) / lang
 
 
 async def make_service(cfg: RefSubsConfig, maparr: StubMaparr | None = None, **maparr_kwargs) -> RefSubService:
@@ -84,7 +117,7 @@ def write_srt(path: Path, text: str = "1\n00:00:00,000 --> 00:00:01,000\nhi\n") 
 async def test_manual_dir_takes_precedence_over_cache(tmp_path):
     cfg = make_cfg(tmp_path)
     manual_path = Path(cfg.manual_dir) / "123456" / "S01E02.srt"
-    cache_path = Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.srt"
+    cache_path = cached(cfg, 1002) / "abc.srt"
     write_srt(manual_path, "manual content")
     write_srt(cache_path, "cache content")
 
@@ -99,7 +132,7 @@ async def test_manual_dir_takes_precedence_over_cache(tmp_path):
 @respx.mock
 async def test_cache_hit_skips_network(tmp_path):
     cfg = make_cfg(tmp_path)
-    cache_path = Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.en.srt"
+    cache_path = cached(cfg, 1002) / "abc.srt"
     write_srt(cache_path, "cache content")
 
     service = await make_service(cfg)
@@ -111,17 +144,19 @@ async def test_cache_hit_skips_network(tmp_path):
 
 
 @respx.mock
-async def test_show_without_tvdb_mapping_returns_none_with_no_http_calls(tmp_path):
-    """OpenSubtitles search and the v2 cache are tvdb-keyed, so a show
-    maparr has no `alt.tvdb` entry for is simply unservable by this
-    generation of the lookup -- logged and None, never raised."""
+async def test_show_without_tvdb_mapping_skips_manual_but_still_serves_links(tmp_path):
+    """Only the manual drop-in is tvdb-keyed now; the links are not."""
     cfg = make_cfg(tmp_path)
-    service = await make_service(cfg, tvdb=None, imdb="tt1234567")
+    write_srt(Path(cfg.manual_dir) / "123456" / "S01E02.srt", "manual content")
+    respx.post(f"{BASE_URL}/login").mock(return_value=httpx.Response(200, json={"token": "jwt"}))
+    respx.get(f"{BASE_URL}/subtitles").mock(return_value=httpx.Response(200, json=_mock_search_hit()))
+    _mock_download_and_file()
+    service = await make_service(cfg, tvdb=None)
 
     result = await service.get(1002)
 
-    assert result is None
-    assert len(respx.calls) == 0
+    assert result is not None
+    assert result.parent == cached(cfg, 1002)
 
 
 @respx.mock
@@ -165,8 +200,9 @@ async def test_api_success_path_caches_file_and_increments_quota(tmp_path):
     service = await make_service(cfg)
     result = await service.get(1002)
 
-    expected_path = Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.en.srt"
-    assert result == expected_path
+    expected_dir = cached(cfg, 1002)
+    assert result.parent == expected_dir
+    assert result.name == f"{hashlib.sha256(result.read_bytes()).hexdigest()[:16]}.srt"
     assert result.read_text() == "1\n00:00:00,000 --> 00:00:01,000\nhello\n"
 
     assert login_route.called
@@ -178,7 +214,7 @@ async def test_api_success_path_caches_file_and_increments_quota(tmp_path):
     assert sent_download == {"file_id": 222}
     assert login_route.calls.last.request.headers["Api-Key"] == "test-api-key"
     assert search_route.calls.last.request.headers["Authorization"] == "Bearer jwt-token"
-    assert search_route.calls.last.request.url.params["parent_tvdb_id"] == "123456"
+    assert search_route.calls.last.request.url.params["parent_imdb_id"] == "397306"
     assert search_route.calls.last.request.url.params["season_number"] == "1"
     assert search_route.calls.last.request.url.params["episode_number"] == "2"
     assert search_route.calls.last.request.url.params["languages"] == "en"
@@ -248,7 +284,7 @@ async def test_search_5xx_returns_none_without_crash(tmp_path):
     result = await service.get(1002)
 
     assert result is None
-    assert not (Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.en.srt").exists()
+    assert not list(cached(cfg, 1002).glob("*.srt"))
 
 
 @respx.mock
@@ -565,83 +601,31 @@ async def test_search_without_redirect_following_swallows_json_decode_error(tmp_
 
 
 @respx.mock
-async def test_search_imdb_success_short_circuits_tvdb_and_query(tmp_path):
-    cfg = make_cfg(tmp_path)
-    respx.post(f"{BASE_URL}/login").mock(return_value=httpx.Response(200, json={"token": "jwt"}))
-    search_route = respx.get(f"{BASE_URL}/subtitles").mock(return_value=httpx.Response(200, json=_mock_search_hit()))
-    _mock_download_and_file()
-
-    service = await make_service(cfg, imdb="tt1086788", title="No Heroics")
-    result = await service.get(1002
-    )
-
-    assert result is not None
-    assert search_route.call_count == 1
-    sent_params = search_route.calls.last.request.url.params
-    assert sent_params["parent_imdb_id"] == "1086788"
-    assert "parent_tvdb_id" not in sent_params
-    assert "query" not in sent_params
-
-
-@respx.mock
-async def test_search_imdb_400_falls_back_to_tvdb(tmp_path):
+async def test_opensubtitles_fetches_the_link_url_not_a_numbered_search(tmp_path):
+    """The maparr link *is* the search: its own params are sent verbatim
+    (alphabetical), and the show's imdb id / numbers are not recomputed."""
     cfg = make_cfg(tmp_path)
     respx.post(f"{BASE_URL}/login").mock(return_value=httpx.Response(200, json={"token": "jwt"}))
     search_route = respx.get(f"{BASE_URL}/subtitles").mock(
-        side_effect=[
-            httpx.Response(400, json={"errors": ["Not enough parameters"]}),
-            httpx.Response(200, json=_mock_search_hit()),
-        ]
+        return_value=httpx.Response(200, json=_mock_search_hit())
     )
     _mock_download_and_file()
+    episode = _with_links(maparr_episode(5016, 5, 16))
+    # maparr numbers the link by the uploader's scheme, not tvdb's.
+    episode["resources"]["subtitles"]["opensubtitles"] = [os_link(4, 9)]
+    service = await make_service(cfg, maparr=make_maparr(episodes=[episode]))
 
-    service = await make_service(cfg, imdb="tt1086788", title="No Heroics")
-    result = await service.get(1002
-    )
-
-    assert result is not None
-    assert search_route.call_count == 2
-    assert search_route.calls[0].request.url.params["parent_imdb_id"] == "1086788"
-    assert search_route.calls[1].request.url.params["parent_tvdb_id"] == "123456"
-
-
-@respx.mock
-async def test_search_imdb_and_tvdb_dead_falls_back_to_query(tmp_path):
-    cfg = make_cfg(tmp_path)
-    respx.post(f"{BASE_URL}/login").mock(return_value=httpx.Response(200, json={"token": "jwt"}))
-    search_route = respx.get(f"{BASE_URL}/subtitles").mock(
-        side_effect=[
-            httpx.Response(400, json={"errors": ["Not enough parameters"]}),
-            httpx.Response(400, json={"errors": ["Not enough parameters"]}),
-            httpx.Response(200, json=_mock_search_hit()),
-        ]
-    )
-    _mock_download_and_file()
-
-    service = await make_service(cfg, imdb="tt1086788", title="No Heroics")
-    result = await service.get(1002
-    )
-
-    assert result is not None
-    assert search_route.call_count == 3
-    assert search_route.calls[2].request.url.params["query"] == "No Heroics"
-
-
-@respx.mock
-async def test_search_no_imdb_no_title_uses_tvdb_only(tmp_path):
-    # Existing tvdb-only contract (no imdb/title in series_ext_ids) must
-    # keep working unchanged.
-    cfg = make_cfg(tmp_path)
-    respx.post(f"{BASE_URL}/login").mock(return_value=httpx.Response(200, json={"token": "jwt"}))
-    search_route = respx.get(f"{BASE_URL}/subtitles").mock(return_value=httpx.Response(200, json=_mock_search_hit()))
-    _mock_download_and_file()
-
-    service = await make_service(cfg)
-    result = await service.get(1002)
+    result = await service.get(5016)
 
     assert result is not None
     assert search_route.call_count == 1
-    assert search_route.calls.last.request.url.params["parent_tvdb_id"] == "123456"
+    params = search_route.calls.last.request.url.params
+    assert dict(params) == {
+        "episode_number": "9",
+        "languages": "en",
+        "parent_imdb_id": "397306",
+        "season_number": "4",
+    }
 
 
 @respx.mock
@@ -881,13 +865,13 @@ async def test_cache_path_is_language_scoped(tmp_path):
     service = await make_service(cfg)
     result = await service.get(1002, language="ja")
 
-    assert result == Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.ja.srt"
+    assert result.parent == cached(cfg, 1002, "ja")
 
 
 @respx.mock
 async def test_cache_hit_for_one_language_does_not_serve_another(tmp_path):
     cfg = make_cfg(tmp_path, languages=["en"])
-    en_cache = Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.en.srt"
+    en_cache = cached(cfg, 1002) / "abc.srt"
     write_srt(en_cache, "english cache content")
     respx.post(f"{BASE_URL}/login").mock(return_value=httpx.Response(200, json={"token": "jwt"}))
     respx.get(f"{BASE_URL}/subtitles").mock(return_value=httpx.Response(200, json=_mock_search_hit()))
@@ -898,7 +882,7 @@ async def test_cache_hit_for_one_language_does_not_serve_another(tmp_path):
 
     # ja isn't cached -- must go to the API for ja, not silently return
     # the en cache entry.
-    assert result == Path(cfg.cache_dir) / "v2" / "123456" / "S01E02.ja.srt"
+    assert result.parent == cached(cfg, 1002, "ja")
     assert respx.calls.call_count > 0
 
 
@@ -1067,7 +1051,7 @@ async def test_search_rejects_wrong_episode_and_untitled_results(tmp_path):
 
     assert result is None
     assert len(download_route.calls) == 0
-    assert not (Path(cfg.cache_dir) / "v2" / "123456").exists()
+    assert not (Path(cfg.cache_dir) / "v3").exists()
     assert service.quota_status() == {"used": 0, "limit": 20}
 
 
@@ -1147,12 +1131,12 @@ async def test_no_episode_title_keeps_legacy_download_count_pick(tmp_path):
 
 
 @respx.mock
-async def test_legacy_v1_cache_file_is_ignored(tmp_path):
-    """Files cached before title verification (the v1 generation, directly
-    under <cache>/<tvdb>/) are an unverified -- and in production, provably
-    poisoned -- generation: their presence must not satisfy a lookup."""
+async def test_legacy_v1_and_v2_cache_files_are_ignored(tmp_path):
+    """Earlier generations (SxxEyy-keyed, provider-numbered) are provably
+    poisoned: their presence must not satisfy a lookup."""
     cfg = make_cfg(tmp_path)
     write_srt(Path(cfg.cache_dir) / "123456" / "S05E16.en.srt", "poisoned v1 content")
+    write_srt(Path(cfg.cache_dir) / "v2" / "123456" / "S05E16.en.srt", "poisoned v2 content")
     _mock_login()
     respx.get(f"{BASE_URL}/subtitles").mock(
         return_value=httpx.Response(
@@ -1175,25 +1159,18 @@ async def test_legacy_v1_cache_file_is_ignored(tmp_path):
     result = await service.get(5016, **_TITLE_KWARGS
     )
 
-    assert result == Path(cfg.cache_dir) / "v2" / "123456" / "S05E16.en.srt"
+    assert result.parent == cached(cfg, 5016)
     assert result.read_text() == "fresh verified content"
     assert len(download_route.calls) == 1
 
 
 @respx.mock
-async def test_episode_without_tvdb_numbers_refused_without_network(tmp_path):
-    """Provider queries and cache keys are tvdb-numbered, so an episode
-    maparr maps to no tvdb season/episode cannot be expressed as a query --
-    the service refuses (None, no calls) rather than substituting the
-    show's own lane numbers, which are a different system's."""
+async def test_episode_without_links_returns_none_without_network(tmp_path):
     cfg = make_cfg(tmp_path)
-    unmapped = maparr_episode(5016, 5, 16)
-    unmapped["alt"].pop("tvdb")
-    service = await make_service(cfg, maparr=make_maparr(episodes=[unmapped]))
+    bare = maparr_episode(5016, 5, 16)  # resources: {}
+    service = await make_service(cfg, maparr=make_maparr(episodes=[bare]))
 
-    result = await service.get(5016)
-
-    assert result is None
+    assert await service.get(5016) is None
     assert len(respx.calls) == 0
 
 
@@ -1241,3 +1218,221 @@ async def test_a_bug_in_the_lookup_is_not_swallowed_as_a_miss(tmp_path):
 
     with pytest.raises(TypeError):
         await service.get(1002)
+
+
+# -- link-driven providers: gestdown first, then OpenSubtitles ------------
+
+GD_PAYLOAD_URL = f"{GESTDOWN}/subtitles/get/{GD_SHOW}/5/16/English"
+
+
+def gd_payload(title: str, *subtitles: dict) -> dict:
+    """Shape recorded live 2026-09-03 (`episode.title`, `matchingSubtitles`)."""
+    return {"episode": {"season": 5, "number": 16, "title": title}, "matchingSubtitles": list(subtitles)}
+
+
+def gd_sub(sub_id: str, *, completed: bool = True) -> dict:
+    return {
+        "subtitleId": sub_id,
+        "completed": completed,
+        "downloadUri": f"/subtitles/download/{sub_id}",
+        "language": "English",
+        "source": "Addic7ed",
+    }
+
+
+def gd_maparr() -> StubMaparr:
+    return make_maparr(episodes=[_with_links(maparr_episode(5016, 5, 16, title="Delorean Story-An"), True)])
+
+
+def mock_os_chain() -> None:
+    _mock_login()
+    respx.get(f"{BASE_URL}/subtitles").mock(return_value=httpx.Response(200, json=_mock_search_hit()))
+    _mock_download_and_file()
+
+
+@respx.mock
+async def test_gestdown_is_tried_before_opensubtitles(tmp_path):
+    cfg = make_cfg(tmp_path)
+    respx.get(GD_PAYLOAD_URL).mock(
+        return_value=httpx.Response(200, json=gd_payload("Delorean StoryAn", gd_sub("a1")))
+    )
+    respx.get(f"{GESTDOWN}/subtitles/download/a1").mock(
+        return_value=httpx.Response(200, text="gestdown content")
+    )
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    result = await service.get(5016, episode_title="Delorean Story-An")
+
+    assert result.parent == cached(cfg, 5016)
+    assert result.read_text() == "gestdown content"
+    assert [c.request.url.host for c in respx.calls] == ["api.gestdown.info"] * 2
+    assert service.quota_status() == {"used": 0, "limit": 20}
+
+
+@respx.mock
+async def test_provider_order_follows_config(tmp_path):
+    cfg = make_cfg(tmp_path, providers=["opensubtitles", "gestdown"])
+    mock_os_chain()
+    gd = respx.get(GD_PAYLOAD_URL)
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    result = await service.get(5016)
+
+    assert result is not None
+    assert not gd.called
+
+
+@respx.mock
+async def test_gestdown_title_mismatch_is_skipped_and_opensubtitles_serves(tmp_path):
+    cfg = make_cfg(tmp_path)
+    respx.get(GD_PAYLOAD_URL).mock(
+        return_value=httpx.Response(200, json=gd_payload("Bully for Steeve", gd_sub("a1")))
+    )
+    download = respx.get(f"{GESTDOWN}/subtitles/download/a1")
+    respx.post(f"{BASE_URL}/login").mock(return_value=httpx.Response(200, json={"token": "jwt"}))
+    respx.get(f"{BASE_URL}/subtitles").mock(
+        return_value=httpx.Response(
+            200, json={"data": [_result("American Dad S05E16 Delorean Story-An", "ok", 3, 10)]}
+        )
+    )
+    respx.post(f"{BASE_URL}/download").mock(
+        return_value=httpx.Response(200, json={"link": "https://dl.opensubtitles.com/sub/3.srt"})
+    )
+    respx.get("https://dl.opensubtitles.com/sub/3.srt").mock(
+        return_value=httpx.Response(200, text="opensubtitles content")
+    )
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    result = await service.get(5016, episode_title="Delorean Story-An")
+
+    assert result.read_text() == "opensubtitles content"
+    assert not download.called
+
+
+@respx.mock
+async def test_gestdown_na_title_is_skipped(tmp_path):
+    cfg = make_cfg(tmp_path, providers=["gestdown"])
+    respx.get(GD_PAYLOAD_URL).mock(
+        return_value=httpx.Response(200, json=gd_payload("N/A", gd_sub("a1")))
+    )
+    download = respx.get(f"{GESTDOWN}/subtitles/download/a1")
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    # N/A is skipped even when the caller has no title to verify against.
+    assert await service.get(5016) is None
+    assert await service.get(5016, episode_title="Delorean Story-An") is None
+    assert not download.called
+
+
+@respx.mock
+async def test_gestdown_takes_first_completed_subtitle(tmp_path):
+    cfg = make_cfg(tmp_path, providers=["gestdown"])
+    respx.get(GD_PAYLOAD_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json=gd_payload(
+                "Delorean Story-An", gd_sub("a1", completed=False), gd_sub("a2"), gd_sub("a3")
+            ),
+        )
+    )
+    respx.get(f"{GESTDOWN}/subtitles/download/a2").mock(return_value=httpx.Response(200, text="second"))
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    result = await service.get(5016, episode_title="Delorean Story-An")
+
+    assert result.read_text() == "second"
+
+
+@respx.mock
+async def test_each_link_is_tried_in_document_order_until_one_verifies(tmp_path):
+    cfg = make_cfg(tmp_path, providers=["gestdown"])
+    episode = _with_links(maparr_episode(5016, 5, 16), True)
+    episode["resources"]["subtitles"]["addic7ed"] = [gd_link(4, 9), gd_link(5, 16), gd_link(4, 16)]
+    wrong = respx.get(f"{GESTDOWN}/subtitles/get/{GD_SHOW}/4/9/English").mock(
+        return_value=httpx.Response(200, json=gd_payload("Home Adrone", gd_sub("w")))
+    )
+    right = respx.get(GD_PAYLOAD_URL).mock(
+        return_value=httpx.Response(200, json=gd_payload("Delorean StoryAn", gd_sub("r")))
+    )
+    later = respx.get(f"{GESTDOWN}/subtitles/get/{GD_SHOW}/4/16/English")
+    respx.get(f"{GESTDOWN}/subtitles/download/r").mock(return_value=httpx.Response(200, text="right"))
+    service = await make_service(cfg, maparr=make_maparr(episodes=[episode]))
+
+    result = await service.get(5016, episode_title="Delorean Story-An")
+
+    assert result.read_text() == "right"
+    assert wrong.called and right.called and not later.called
+
+
+@respx.mock
+async def test_gestdown_link_language_is_matched(tmp_path):
+    cfg = make_cfg(tmp_path, providers=["gestdown"], languages=["en"])
+    ja = respx.get(f"{GESTDOWN}/subtitles/get/{GD_SHOW}/5/16/Japanese").mock(
+        return_value=httpx.Response(200, json=gd_payload("Delorean Story-An", gd_sub("j")))
+    )
+    respx.get(f"{GESTDOWN}/subtitles/download/j").mock(return_value=httpx.Response(200, text="ja"))
+    en = respx.get(GD_PAYLOAD_URL)
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    result = await service.get(5016, language="ja", episode_title="Delorean Story-An")
+
+    assert result.parent == cached(cfg, 5016, "ja")
+    assert ja.called
+    assert not en.called
+
+
+@respx.mock
+async def test_gestdown_error_falls_through_to_opensubtitles(tmp_path):
+    cfg = make_cfg(tmp_path)
+    respx.get(GD_PAYLOAD_URL).mock(return_value=httpx.Response(503))
+    mock_os_chain()
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    assert await service.get(5016) is not None
+
+
+@respx.mock
+async def test_cache_hit_serves_first_file_without_a_request(tmp_path):
+    cfg = make_cfg(tmp_path)
+    first = cached(cfg, 5016) / "0000000000000000.srt"
+    write_srt(first, "first")
+    write_srt(cached(cfg, 5016) / "ffffffffffffffff.srt", "second")
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    assert await service.get(5016) == first
+    assert len(respx.calls) == 0
+
+
+@respx.mock
+async def test_manual_drop_in_wins_over_cache_and_providers(tmp_path):
+    cfg = make_cfg(tmp_path)
+    manual = Path(cfg.manual_dir) / "123456" / "S05E16.en.srt"
+    write_srt(manual, "manual")
+    write_srt(cached(cfg, 5016) / "abc.srt", "cached")
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    assert await service.get(5016) == manual
+    assert len(respx.calls) == 0
+
+
+@respx.mock
+async def test_opensubtitles_skipped_cleanly_without_credentials(tmp_path):
+    """A gestdown-only deployment: no api key means no login, no search, no
+    quota use, and no exception when gestdown has nothing."""
+    cfg = make_cfg(tmp_path, api_key=None, username=None, password=None)
+    respx.get(GD_PAYLOAD_URL).mock(return_value=httpx.Response(200, json=gd_payload("N/A")))
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    assert await service.get(5016) is None
+    assert [c.request.url.host for c in respx.calls] == ["api.gestdown.info"]
+    assert service.quota_status() == {"used": 0, "limit": 20}
+
+
+@respx.mock
+async def test_get_never_raises_on_provider_garbage(tmp_path):
+    cfg = make_cfg(tmp_path)
+    respx.get(GD_PAYLOAD_URL).mock(return_value=httpx.Response(200, text="<html>not json"))
+    respx.post(f"{BASE_URL}/login").mock(side_effect=httpx.ConnectError("boom"))
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    assert await service.get(5016, episode_title="Delorean Story-An") is None

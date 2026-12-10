@@ -1,61 +1,63 @@
 """Reference subtitle service.
 
-Shared, provider-backed subtitle lookup used by identifier plugins. Lookup
-order: manual drop-in directory (operator-supplied SRTs, always wins) ->
-per-episode cache -> OpenSubtitles REST API (JWT-authenticated, quota-aware).
+Shared, link-driven subtitle lookup used by identifier plugins. `get()` takes
+a maparr episode id and reads the episode document's `resources.subtitles`
+links -- maparr already renders each link for the right numbering system
+(gestdown's addic7ed positions, OpenSubtitles' `parent_imdb_id` + the
+uploader-side season/episode), so nothing here searches by number. (The old
+cache keyed subtitles by a provider-side `SxxEyy`, and subtitle sites number
+episodes differently from TVDB, so every cached reference was for a
+different episode.)
 
-Never raises to callers: any failure (network, auth, quota, missing tvdb id,
-no results) is logged and yields `None` so dependent plugins abstain instead
-of crashing.
+Lookup order: manual drop-in directory (operator-supplied SRTs, always wins)
+-> per-episode cache -> providers in `RefSubsConfig.providers` order
+(default gestdown, then OpenSubtitles). Within a provider every link for the
+requested language is tried in document order; the first *title-verified*
+subtitle wins.
 
-**Transitional maparr adapter.** `get()` now takes a maparr episode id --
-the only episode identity contract v2 experts have (`plugins/base.py`) --
-and reads the episode and show documents off the injected `MaparrClient` to
-recover the tvdb numbers OpenSubtitles and the `v2` cache are still keyed
-by: `alt.tvdb.season`/`alt.tvdb.episode` from the episode document, and
-`alt.tvdb.id`/`alt.imdb.id`/`alt.tmdb.id`/`title` from the show's. That
-tvdb dependency is the *provider's*, not ours -- OpenSubtitles has no
-concept of a maparr id -- so it survives here until the search itself is
-replaced by the episode document's own `resources.subtitles` links (maparr
-plan Task 8). An episode or show with no `alt.tvdb` entry is therefore
-simply unservable by this generation of the lookup: logged, `None`, never
-raised, exactly like every other miss.
+- gestdown (a free, keyless JSON proxy over addic7ed, no quota; maparr files
+  its links under `resources.subtitles.addic7ed`): the link
+  answers `{"episode": {"title"}, "matchingSubtitles": [...]}`. A row whose
+  `episode.title` is `N/A` (gestdown's stray answer for a position outside
+  its editorial listing) or does not match the expected title is skipped;
+  the first `completed` subtitle is downloaded from `downloadUri`.
+- OpenSubtitles (JWT-authenticated, paced, daily-quota-reserved): the link
+  URL is the `/subtitles` search itself. Results are title-verified against
+  `release` + `files[].file_name`: uploads are filed under the uploader's
+  claimed numbering and `feature_details` describes the bucket, not the
+  upload, so a bucket mixes several episodes (verified live 2026-09-02; see
+  `docs/integrations.md` § OpenSubtitles). Results naming a different roster
+  episode, or naming none, are never served. Skipped without any request
+  when no api key / username / password is configured, so a gestdown-only
+  deployment works.
+
+Without `episode_title` nothing can be verified: gestdown accepts its first
+completed subtitle and OpenSubtitles falls back to best-by-download-count.
+Callers should pass the title whenever they have it.
 
 Language awareness: `get()` accepts an optional `language` (ISO 639-1, e.g.
-a transcript's detected language). Languages are tried in order: `language`
-first (if given), then `RefSubsConfig.languages` (deduped against
-`language`) -- e.g. whisper-subs compares a Japanese-audio transcript
-against Japanese subs first rather than always assuming English. Each
-language is tried end-to-end (manual dir -> cache -> API) before moving to
-the next, mirroring `_search`'s imdb -> tvdb -> title fallback shape.
+a transcript's detected language), tried first, then `RefSubsConfig.languages`
+(deduped). Each language is tried end-to-end (cache, then providers) before
+the next, so a cached fallback-language file never pre-empts fetching the
+preferred language.
 
-Cache paths are language-scoped (`<cache>/v2/<tvdb>/SxxEyy.<lang>.srt`) so
-different languages for the same episode don't collide. The manual
-drop-in directory checks the language-suffixed name first, then falls back
-to the legacy unsuffixed name (`SxxEyy.srt`) for back-compat with existing
-manual drop-ins predating language awareness.
+Cache: `<cache>/v3/<maparr episode id>/<lang>/<sha256 of content, 16 hex>.srt`;
+lookup serves the first file in the directory. Earlier generations (`v1`,
+`v2`, SxxEyy-keyed and unverified) are never read. Manual drop-ins are
+`<manual_dir>/<tvdb series id>/SxxEyy[.lang].srt` -- operators write them by
+hand, so they stay tvdb-numbered (from the maparr documents' `alt.tvdb`) and
+are exempt from verification: the operator vouches for them.
 
-Episode-title verification: OpenSubtitles files uploads into per-episode
-buckets by the *uploader's claimed* season/episode numbers, and
-`feature_details` describes the bucket, not the upload -- so on shows
-where release-group numbering disagrees with TVDB (American Dad), a bucket
-mixes subtitles for several different episodes and the most-downloaded one
-is routinely the wrong episode (verified live 2026-09-02; see
-`docs/integrations.md` § OpenSubtitles). When the caller supplies the
-expected episode title, selection only accepts results whose release
-string or file_name names that title; results naming a *different* roster
-episode's title are rejected as certainly-wrong, and untitled results are
-never served (dependent plugins abstain instead of comparing against a
-wrong-episode reference). The cache lives under a `v2/` generation
-directory because everything cached before verification existed is an
-unverified generation -- lookups never serve a v1 file. Manual drop-ins
-are exempt from all of this: the operator vouches for them.
+Never raises to callers on a provider failure (network, auth, quota, no
+links, no verified result): it is logged and yields `None` so dependent
+plugins abstain instead of crashing.
 """
 
 from __future__ import annotations
 
 import asyncio
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -73,6 +75,11 @@ from .maparr import MaparrError
 logger = logging.getLogger(__name__)
 
 OPENSUBTITLES_BASE_URL = "https://api.opensubtitles.com/api/v1"
+GESTDOWN_BASE_URL = "https://api.gestdown.info"
+# Provider name in `RefSubsConfig.providers` -> key under the episode
+# document's `resources.subtitles`. maparr files gestdown's links under
+# `addic7ed` (the site gestdown proxies).
+LINK_KEY = {"gestdown": "addic7ed", "opensubtitles": "opensubtitles"}
 
 # OpenSubtitles' gateway (kong) 403s requests with no identifying
 # User-Agent (`kong-user-agent-block`) -- sent on every request, including
@@ -172,67 +179,27 @@ class RefSubService:
         data = self._load_quota(Path(self.cfg.cache_dir))
         return {"used": data.get("count", 0), "limit": self.cfg.daily_quota}
 
-    async def _tvdb_coordinates(
-        self, episode_id: int
-    ) -> tuple[int, int, dict[str, Any]] | None:
-        """`(season, episode, series_ext_ids)` in tvdb terms for a maparr
-        episode id, or `None` (logged) when maparr doesn't have that
-        episode, its show, or a tvdb mapping for either. `series_ext_ids`
-        is the `{tvdb, imdb, tmdb, title}` shape `_search` already
-        consumes. A `MaparrError` is logged and treated as a miss too --
-        `get()` never raises, and the caller (whisper-subs) already treats
-        "no reference subtitle" as an abstain rather than an error. Only
-        `MaparrError`, deliberately: a bug in this module should surface as
-        a plugin error, not disappear into a silent abstain that reads as
-        "the provider had nothing"."""
-        try:
-            doc = await self.maparr.episode(episode_id)
-        except MaparrError:
-            logger.exception("maparr lookup failed for episode %s", episode_id)
-            return None
-        if doc is None:
-            logger.warning("maparr has no episode %s, cannot fetch reference subtitle", episode_id)
+    async def _manual_hit(
+        self, doc: dict[str, Any], langs: list[str]
+    ) -> Path | None:
+        """Manual drop-ins are keyed by the show's tvdb id and the episode's
+        tvdb numbers, both read off maparr's documents; without either there
+        is nothing to look up (not an error: providers may still serve it)."""
+        if not self.cfg.manual_dir:
             return None
         ep_tvdb = (doc.get("alt") or {}).get("tvdb") or {}
         season, episode = ep_tvdb.get("season"), ep_tvdb.get("episode")
         if season is None or episode is None:
-            logger.warning(
-                "maparr episode %s has no alt.tvdb season/episode; OpenSubtitles "
-                "search and the v2 cache are tvdb-keyed, so it cannot be served",
-                episode_id,
-            )
             return None
-
-        show_id = doc.get("show")
         try:
-            show = await self.maparr.show(show_id)
+            show = await self.maparr.show(doc.get("show"))
         except MaparrError:
-            logger.exception("maparr lookup failed for show %s", show_id)
+            logger.exception("maparr lookup failed for show %s", doc.get("show"))
             return None
-        if show is None:
-            logger.warning(
-                "maparr has no show %s (episode %s), cannot fetch reference subtitle",
-                show_id, episode_id,
-            )
-            return None
-        show_alt = show.get("alt") or {}
-        tvdb_id = (show_alt.get("tvdb") or {}).get("id")
+        tvdb_id = (((show or {}).get("alt") or {}).get("tvdb") or {}).get("id")
         if not tvdb_id:
-            logger.warning(
-                "maparr show %s has no alt.tvdb id; the manual dir and v2 cache are "
-                "keyed by it, so episode %s cannot be served",
-                show_id, episode_id,
-            )
             return None
-
-        series_ext_ids: dict[str, Any] = {"tvdb": tvdb_id}
-        for system in ("imdb", "tmdb"):
-            value = (show_alt.get(system) or {}).get("id")
-            if value is not None:
-                series_ext_ids[system] = value
-        if show.get("title"):
-            series_ext_ids["title"] = show["title"]
-        return season, episode, series_ext_ids
+        return self._manual_path(tvdb_id, season, episode, langs)
 
     async def get(
         self,
@@ -241,25 +208,22 @@ class RefSubService:
         episode_title: str | None = None,
         series_episode_titles: list[str] | None = None,
     ) -> Path | None:
-        """`episode_id` is a maparr episode id; the tvdb numbers and show
-        ids this lookup is still keyed by are read off maparr's own
-        documents (see `_tvdb_coordinates` and the module docstring). Those
-        numbers are search hints only: `episode_title` is what actually
-        verifies a result, and `series_episode_titles` (every title in the
-        series) is what recognises results naming a *different* episode.
-        Without `episode_title` the title-verification of search results
-        (module docstring) cannot run and selection falls back to
-        best-by-download-count -- callers should pass it whenever they
-        have it."""
-        coordinates = await self._tvdb_coordinates(episode_id)
-        if coordinates is None:
+        """`episode_id` is a maparr episode id. `episode_title` verifies a
+        result and `series_episode_titles` (every title in the series) is
+        what lets OpenSubtitles recognise results naming a *different*
+        episode (module docstring)."""
+        try:
+            doc = await self.maparr.episode(episode_id)
+        except MaparrError:
+            logger.exception("maparr lookup failed for episode %s", episode_id)
             return None
-        season, episode, series_ext_ids = coordinates
-        tvdb_id = series_ext_ids["tvdb"]
+        if doc is None:
+            logger.warning("maparr has no episode %s, cannot fetch reference subtitle", episode_id)
+            return None
 
         langs = self._language_order(language)
 
-        manual_hit = self._manual_path(tvdb_id, season, episode, langs)
+        manual_hit = await self._manual_hit(doc, langs)
         if manual_hit is not None:
             return manual_hit
 
@@ -267,72 +231,103 @@ class RefSubService:
             logger.warning("no cache_dir configured, cannot fetch reference subtitles")
             return None
         cache_dir = Path(self.cfg.cache_dir)
+        links = (doc.get("resources") or {}).get("subtitles") or {}
 
-        # Each language is tried to exhaustion (cache, then a live API
-        # fetch) before moving to the next -- a cached fallback-language
-        # file must not silently pre-empt fetching the preferred language,
-        # or the whole point of language awareness (comparing against the
-        # right language) is defeated.
         # Titles that identify a different episode than the requested one --
         # a search result naming any of these is certainly the wrong episode.
-        other_titles = [
-            t
-            for t in (series_episode_titles or [])
-            if t and t != episode_title
-        ]
+        other_titles = [t for t in (series_episode_titles or []) if t and t != episode_title]
 
         for lang in langs:
-            # `v2/` is the cache generation that title-verifies at fetch
-            # time; anything directly under `<cache>/<tvdb>/` predates
-            # verification and is never served (module docstring).
-            cache_path = cache_dir / "v2" / str(tvdb_id) / self._srt_name(season, episode, lang)
-            if cache_path.exists():
-                return cache_path
-            result = await self._fetch(
-                series_ext_ids, season, episode, lang, cache_dir, cache_path,
-                episode_title, other_titles,
-            )
-            if result is not None:
-                return result
+            directory = cache_dir / "v3" / str(episode_id) / lang
+            cached = next(iter(sorted(directory.glob("*.srt"))), None)
+            if cached is not None:
+                return cached
+            for provider in self.cfg.providers:
+                if provider not in LINK_KEY:
+                    logger.warning("unknown refsubs provider %r ignored", provider)
+                    continue
+                for link in links.get(LINK_KEY[provider]) or []:
+                    if link.get("language") != lang or not link.get("url"):
+                        continue
+                    try:
+                        if provider == "gestdown":
+                            result = await self._from_gestdown(
+                                link["url"], directory, episode_title
+                            )
+                        else:
+                            result = await self._from_opensubtitles(
+                                link["url"], directory, cache_dir, episode_title, other_titles
+                            )
+                    except Exception:
+                        logger.exception("reference subtitle fetch failed: %s", link["url"])
+                        continue
+                    if result is not None:
+                        return result
+        logger.info("no verified reference subtitle for maparr episode %s", episode_id)
         return None
 
-    async def _fetch(
+    # -- gestdown -------------------------------------------------------
+
+    async def _from_gestdown(
+        self, url: str, directory: Path, episode_title: str | None
+    ) -> Path | None:
+        try:
+            response = await self.http.get(url, headers={"User-Agent": USER_AGENT})
+        except httpx.HTTPError:
+            logger.exception("gestdown request failed: %s", url)
+            return None
+        if response.status_code >= 400:
+            logger.warning("gestdown request failed: %s -> %s", url, response.status_code)
+            return None
+        payload = response.json()
+        title = ((payload.get("episode") or {}).get("title") or "").strip()
+        if not title or title == "N/A":
+            logger.info("gestdown answered an untitled position, skipping: %s", url)
+            return None
+        # Joined tokens, not token runs: addic7ed titles drop punctuation
+        # that other databases split on ("Delorean StoryAn" vs "Story-An").
+        if episode_title and "".join(_title_tokens(title)) != "".join(_title_tokens(episode_title)):
+            logger.info("gestdown title %r is not %r, skipping: %s", title, episode_title, url)
+            return None
+        for subtitle in payload.get("matchingSubtitles") or []:
+            if subtitle.get("completed") and subtitle.get("downloadUri"):
+                content = await self._fetch_bytes(GESTDOWN_BASE_URL + subtitle["downloadUri"])
+                return None if content is None else self._store(content, directory)
+        logger.info("gestdown has no completed subtitle: %s", url)
+        return None
+
+    # -- OpenSubtitles --------------------------------------------------
+
+    async def _from_opensubtitles(
         self,
-        series_ext_ids: dict[str, Any],
-        season: int,
-        episode: int,
-        language: str,
+        url: str,
+        directory: Path,
         cache_dir: Path,
-        cache_path: Path,
         episode_title: str | None,
         other_titles: list[str],
     ) -> Path | None:
-        """One end-to-end API fetch attempt for a single language: quota
-        reservation, search, download, save. Mirrors the pre-language-aware
-        `get()` body exactly, just parameterized on `language`."""
+        if not (self.cfg.api_key and self.cfg.username and self.cfg.password):
+            logger.debug("opensubtitles credentials not configured, skipping %s", url)
+            return None
         if not await self._reserve_quota(cache_dir):
             logger.info("reference subtitle daily quota exhausted, skipping API fetch")
             return None
 
         # Reservation is provisional until /download actually succeeds
-        # (the point OpenSubtitles debits its own remote quota) — released
+        # (the point OpenSubtitles debits its own remote quota) -- released
         # below if the chain fails before that point, so a search miss or
         # transient error doesn't burn a real quota unit.
         committed = False
         try:
-            file_id = await self._search(
-                series_ext_ids, season, episode, language, episode_title, other_titles
-            )
+            file_id = await self._search_query(url, episode_title, other_titles)
             if file_id is None:
                 return None
             link = await self._download(file_id)
             if link is None:
                 return None
             committed = True
-            return await self._save(link, cache_path)
-        except Exception:
-            logger.exception("reference subtitle fetch failed unexpectedly")
-            return None
+            content = await self._fetch_bytes(link)
+            return None if content is None else self._store(content, directory)
         finally:
             if not committed:
                 await self._release_quota(cache_dir)
@@ -491,87 +486,14 @@ class RefSubService:
             return response
         return None
 
-    @staticmethod
-    def _numeric_imdb_id(raw: Any) -> int | None:
-        """Normalizes an imdb id (`"tt1086788"`, `"1086788"`, or an int) to
-        the bare numeric id OpenSubtitles' `parent_imdb_id` expects."""
-        if raw is None:
-            return None
-        text = str(raw).removeprefix("tt")
-        return int(text) if text.isdigit() else None
-
-    async def _search(
-        self,
-        series_ext_ids: dict[str, Any],
-        season: int,
-        episode: int,
-        language: str,
-        episode_title: str | None,
-        other_titles: list[str],
-    ) -> int | None:
-        """Tries `parent_imdb_id` -> `parent_tvdb_id` -> `query` (series
-        title), moving to the next strategy whenever one comes back empty
-        (id unavailable, 4xx/5xx, or zero results) -- OpenSubtitles' tvdb
-        search path has been flaky/unsupported in production regardless of
-        param order, so imdb is preferred when available."""
-        imdb_id = self._numeric_imdb_id(series_ext_ids.get("imdb"))
-        if imdb_id is not None:
-            file_id = await self._search_query(
-                {
-                    "episode_number": episode,
-                    "languages": language,
-                    "parent_imdb_id": imdb_id,
-                    "season_number": season,
-                },
-                episode_title,
-                other_titles,
-            )
-            if file_id is not None:
-                logger.info("reference subtitle search served by imdb strategy: S%02dE%02d", season, episode)
-                return file_id
-
-        tvdb_id = series_ext_ids.get("tvdb")
-        if tvdb_id is not None:
-            file_id = await self._search_query(
-                {
-                    "episode_number": episode,
-                    "languages": language,
-                    "parent_tvdb_id": tvdb_id,
-                    "season_number": season,
-                },
-                episode_title,
-                other_titles,
-            )
-            if file_id is not None:
-                logger.info("reference subtitle search served by tvdb strategy: S%02dE%02d", season, episode)
-                return file_id
-
-        title = series_ext_ids.get("title")
-        if title:
-            file_id = await self._search_query(
-                {
-                    "episode_number": episode,
-                    "languages": language,
-                    "query": title,
-                    "season_number": season,
-                },
-                episode_title,
-                other_titles,
-            )
-            if file_id is not None:
-                logger.info("reference subtitle search served by query strategy: S%02dE%02d", season, episode)
-                return file_id
-
-        logger.info("no reference subtitle results from any search strategy: S%02dE%02d", season, episode)
-        return None
-
     async def _search_query(
-        self, params: dict[str, Any], episode_title: str | None, other_titles: list[str]
+        self, url: str, episode_title: str | None, other_titles: list[str]
     ) -> int | None:
-        """Issues one `/subtitles` search. Params are sent in alphabetical
-        key order -- OpenSubtitles treats that as canonical and 301s
-        anything else (handled by the client's `follow_redirects=True`,
-        but sending canonical order avoids the redirect round-trip).
+        """GETs one maparr-supplied `/subtitles` search link. Params are
+        re-sent in alphabetical key order -- OpenSubtitles treats that as
+        canonical and 301s anything else (handled by the client's
+        `follow_redirects=True`, but sending canonical order avoids the
+        redirect round-trip).
 
         Selection verifies each result's episode identity against its
         release string + file_name (module docstring: `feature_details`
@@ -579,10 +501,11 @@ class RefSubService:
         verify anything). With an `episode_title`: best-by-download-count
         among title-verified results only; without one: legacy
         best-by-download-count over everything."""
+        parsed = httpx.URL(url)
         response = await self._authed_request(
             "GET",
-            f"{OPENSUBTITLES_BASE_URL}/subtitles",
-            params=dict(sorted(params.items())),
+            str(parsed.copy_with(query=None)),
+            params=dict(sorted(parsed.params.items())),
         )
         if response is None:
             return None
@@ -637,7 +560,7 @@ class RefSubService:
             return None
         return link
 
-    async def _save(self, link: str, cache_path: Path) -> Path | None:
+    async def _fetch_bytes(self, link: str) -> bytes | None:
         try:
             response = await self.http.get(link, headers={"User-Agent": USER_AGENT})
         except httpx.HTTPError:
@@ -646,18 +569,21 @@ class RefSubService:
         if response.status_code >= 400:
             logger.warning("failed to fetch reference subtitle link: %s -> %s", link, response.status_code)
             return None
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        return response.content
+
+    @staticmethod
+    def _store(content: bytes, directory: Path) -> Path:
+        path = directory / f"{hashlib.sha256(content).hexdigest()[:16]}.srt"
+        directory.mkdir(parents=True, exist_ok=True)
         # Write to a temp file in the same directory then rename, so a
         # concurrent reader (or a crash mid-write) never observes a
         # partially-written subtitle at the final cache path.
-        fd, tmp_name = tempfile.mkstemp(
-            dir=cache_path.parent, prefix=f".{cache_path.name}.", suffix=".tmp"
-        )
+        fd, tmp_name = tempfile.mkstemp(dir=directory, prefix=f".{path.name}.", suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as tmp_file:
-                tmp_file.write(response.content)
-            os.replace(tmp_name, cache_path)
+                tmp_file.write(content)
+            os.replace(tmp_name, path)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
             raise
-        return cache_path
+        return path
