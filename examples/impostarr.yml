@@ -61,9 +61,10 @@ thresholds:
 
 # Which installed court (impostarr.courts entry point) decides which
 # experts/judges run and how their opinions fuse into the score
-# `thresholds` above routes on. "default" ships in the image and
-# reproduces the original engine's behaviour: logodds fusion with outlier
-# rejection over all three bundled experts, no tiers. See
+# `thresholds` above routes on. "default" ships in the image: a
+# claim-first tier court (whisper-subs, then subs-llm, then transcript-llm),
+# stopping once the claimed episode reaches the 0.8 routing bar; unheard
+# experts are recorded as skipped. See
 # docs/specs/2026-08-19-court-design.md for the court document format and
 # docs/scoring.md for the logodds judge's fusion/outlier-rejection
 # rationale. Install a different court (e.g. a community

@@ -54,9 +54,9 @@ list/object-valued keys) — env always wins over the file.
 `enabled`/`weight`/`options`) and `scoring:` (fusion/outlier-rejection
 tuning) sections are gone, replaced by three sections that match the
 [court engine](#plugins): `court: <name>` selects the installed court
-(`default` ships in the image and reproduces the old engine's behaviour
-exactly — logodds fusion with outlier rejection over all three bundled
-experts); `extensions.sources` is the boot-time pip-install list for
+(`default` ships in the image: a claim-first `tier` court that hears
+whisper-subs, then subs-llm and transcript-llm, stopping as soon as the
+claimed episode's fused confidence reaches the 0.8 routing bar); `extensions.sources` is the boot-time pip-install list for
 external expert/judge/court packages (renamed from `plugins.sources`,
 same venv-overlay mechanism); `experts.<name>` replaces
 `plugins.identifiers.<name>.options` for operator-local per-expert config
