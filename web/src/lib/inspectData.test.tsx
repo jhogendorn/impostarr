@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AlternateCandidate, Candidate } from './inspectData'
-import { defaultExplanation, defaultPreviewEpisodeId, EXPLAINERS, labelledEpisodes, leadingEpisodeId, NO_PROPOSAL_EXPLANATION, pluginReasoning } from './inspectData'
+import { describeProposal, hasProposal, proposalTone, defaultExplanation, defaultPreviewEpisodeId, EXPLAINERS, labelledEpisodes, leadingEpisodeId, NO_PROPOSAL_EXPLANATION, pluginReasoning } from './inspectData'
 import { jobDetailFixture, jobDetailHumanIdentFixture } from '../components/testFixtures'
 
 const altCandidate: AlternateCandidate = { episodeIds: [200], confidence: 0.468 }
@@ -33,6 +33,24 @@ describe('leadingEpisodeId (item 16: claimed-vs-alternate display bug)', () => {
   it('the claimed episode is claimed_episode_ids[0] (maparr id), not file.episode_ids[0] (Sonarr id)', () => {
     const job = { ...jobDetailFixture, claimed_episode_ids: [555], file: { ...jobDetailFixture.file, episode_ids: [100] } }
     expect(leadingEpisodeId(job, [])).toBe(555)
+  })
+})
+
+describe('pre-v2 human verdict (human_ident without episode_ids)', () => {
+  const legacy = {
+    ...jobDetailHumanIdentFixture,
+    verdict: {
+      ...jobDetailHumanIdentFixture.verdict!,
+      human_ident: { season: 1, episodes: [2], source: 'tvdb' } as never,
+    },
+  }
+
+  it('does not throw, and offers no proposal for the ident the backend refuses', () => {
+    expect(leadingEpisodeId(legacy, [])).toBe(legacy.claimed_episode_ids[0])
+    expect(defaultPreviewEpisodeId(legacy, [])).toBe(legacy.claimed_episode_ids[0])
+    expect(describeProposal(legacy)).toBeNull()
+    expect(hasProposal(legacy)).toBe(false)
+    expect(proposalTone(legacy)).toBeNull()
   })
 })
 

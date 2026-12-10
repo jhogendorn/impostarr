@@ -285,10 +285,17 @@ export function hasCuedRefsubsFor(detail: JobDetail, episodeId: number): boolean
  * the Proposed Action banner's own text, a separate concern from which
  * episode the RHS/badge/Apply-Remap-default treats as "currently
  * leading". */
+/** A human `is_other` ident in the current shape. A pre-v2 row carries
+ * `{season, episodes, source}` with no `episode_ids`; the backend refuses to
+ * approve it, so the UI treats it as no ident at all. */
+function hasHumanIdent(verdict: JobDetail['verdict']): boolean {
+  return verdict?.source === 'human' && Array.isArray(verdict.human_ident?.episode_ids)
+}
+
 export function leadingEpisodeId(detail: JobDetail, candidates: AlternateCandidate[]): number {
   const verdict = detail.verdict
-  if (verdict?.source === 'human' && verdict.human_ident) {
-    return verdict.human_ident.episode_ids[0]
+  if (verdict && hasHumanIdent(verdict)) {
+    return verdict.human_ident!.episode_ids[0]
   }
   const sClaimed = verdict?.s_claimed ?? null
   const sAlt = verdict?.s_alt ?? null
@@ -322,7 +329,7 @@ export function leadingEpisodeId(detail: JobDetail, candidates: AlternateCandida
 export function defaultPreviewEpisodeId(detail: JobDetail, candidates: AlternateCandidate[]): number {
   const leadingId = leadingEpisodeId(detail, candidates)
   const verdict = detail.verdict
-  const humanOverride = verdict?.source === 'human' && verdict.human_ident != null
+  const humanOverride = hasHumanIdent(verdict)
   const sClaimed = verdict?.s_claimed ?? null
   const sAlt = verdict?.s_alt ?? null
   const claimedLeads = sClaimed !== null && (sAlt === null || sClaimed >= sAlt)
@@ -393,7 +400,7 @@ export interface ProposedReplaceAction {
 export function hasProposal(detail: JobDetail): boolean {
   const verdict = detail.verdict
   if (!verdict) return false
-  return verdict.proposed_action != null || (verdict.source === 'human' && verdict.human_ident != null)
+  return verdict.proposed_action != null || hasHumanIdent(verdict)
 }
 
 export function proposalTone(detail: JobDetail): 'remap' | 'replace' | null {
@@ -403,7 +410,7 @@ export function proposalTone(detail: JobDetail): 'remap' | 'replace' | null {
     if (kind === 'remap') return 'remap'
     if (kind === 'replace') return 'replace'
   }
-  if (detail.verdict?.source === 'human' && detail.verdict.human_ident) return 'remap'
+  if (hasHumanIdent(detail.verdict)) return 'remap'
   return null
 }
 
@@ -471,8 +478,8 @@ export function describeProposal(job: JobDetail): ReactNode | null {
       return 'Replace — no known episode of this series matched this file'
     }
   }
-  if (verdict.source === 'human' && verdict.human_ident) {
-    return <>Remap to {targetNode(job, verdict.human_ident.episode_ids)}</>
+  if (hasHumanIdent(verdict)) {
+    return <>Remap to {targetNode(job, verdict.human_ident!.episode_ids)}</>
   }
   return null
 }
