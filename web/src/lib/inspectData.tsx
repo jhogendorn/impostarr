@@ -224,8 +224,14 @@ export function episodeTitlesForIds(detail: JobDetail, ids: number[]): string | 
  * the title isn't known (never a dangling " - "). Used by every episode
  * picker in the panel (Apply Remap dropdown, Content Identity selector). */
 export function episodeOptionLabel(label: EpisodeLabel): string {
-  const se = formatSeasonEpisode(label.season, [label.episode])
+  const se = episodeCode(label)
+  if (se === null) return label.title ?? `episode ${label.id}`
   return label.title ? `${se} - ${label.title}` : se
+}
+
+/** "S01E01", or `null` when maparr has no tvdb numbering for the episode. */
+export function episodeCode(label: EpisodeLabel): string | null {
+  return label.season == null || label.episode == null ? null : formatSeasonEpisode(label.season, [label.episode])
 }
 
 // -- candidate / alternate collection --------------------------------------

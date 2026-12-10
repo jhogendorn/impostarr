@@ -12,8 +12,7 @@ import {
 import type { EpisodeLabel, JobDetail } from '../api/types'
 import { ACTION_ICON, type ActionKey } from '../lib/actionIcons'
 import { TONE_CLASSES, type ActionTone } from '../lib/actionTones'
-import { type AlternateCandidate, defaultPreviewEpisodeId, hasProposal } from '../lib/inspectData'
-import { formatSeasonEpisode } from '../lib/format'
+import { type AlternateCandidate, defaultPreviewEpisodeId, episodeCode, hasProposal } from '../lib/inspectData'
 import { TWO_COLUMN_GRID_CLASS } from '../lib/layout'
 import EpisodeCombobox from './EpisodeCombobox'
 
@@ -148,7 +147,7 @@ function ActionBar({
   const defaultSelection = defaultPreviewEpisodeId(job, candidates)
   const selectionDiffers = selectedEpisodeId !== defaultSelection
   const selectedLabel = findEpisodeLabel(allEpisodes, job, selectedEpisodeId)
-  const remapButtonLabel = selectionDiffers && selectedLabel ? `Apply Remap to ${formatSeasonEpisode(selectedLabel.season, [selectedLabel.episode])}` : 'Apply Remap'
+  const remapButtonLabel = selectionDiffers && selectedLabel ? `Apply Remap to ${episodeCode(selectedLabel) ?? `episode ${selectedLabel.id}`}` : 'Apply Remap'
 
   return (
     <div className="relative">

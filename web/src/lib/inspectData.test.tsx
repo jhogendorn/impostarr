@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AlternateCandidate, Candidate } from './inspectData'
-import { describeProposal, hasProposal, proposalTone, defaultExplanation, defaultPreviewEpisodeId, EXPLAINERS, labelledEpisodes, leadingEpisodeId, NO_PROPOSAL_EXPLANATION, pluginReasoning } from './inspectData'
+import { episodeOptionLabel, describeProposal, hasProposal, proposalTone, defaultExplanation, defaultPreviewEpisodeId, EXPLAINERS, labelledEpisodes, leadingEpisodeId, NO_PROPOSAL_EXPLANATION, pluginReasoning } from './inspectData'
 import { jobDetailFixture, jobDetailHumanIdentFixture } from '../components/testFixtures'
 
 const altCandidate: AlternateCandidate = { episodeIds: [200], confidence: 0.468 }
@@ -151,5 +151,13 @@ describe('labelledEpisodes', () => {
       episode_labels: { ...jobDetailFixture.episode_labels, '555': { id: 555, season: 3, episode: 9, title: 'Maparr', tvdb_id: null } },
     }
     expect(labelledEpisodes(job).map((l) => l.id)).toEqual([555])
+  })
+})
+
+describe('episodeOptionLabel', () => {
+  it('never prints nulls for a maparr document without alt.tvdb', () => {
+    expect(episodeOptionLabel({ id: 9, season: null as never, episode: null as never, title: 'Pilot', tvdb_id: null })).toBe('Pilot')
+    expect(episodeOptionLabel({ id: 9, season: null as never, episode: null as never, title: null, tvdb_id: null })).toBe('episode 9')
+    expect(episodeOptionLabel({ id: 9, season: 1, episode: 2, title: 'Pilot', tvdb_id: null })).toBe('S01E02 - Pilot')
   })
 })
