@@ -173,6 +173,16 @@ So a whisper-subs match at 0.904 outranks one LLM's self-reported 0.95
 (discounted to 0.475, below `thresholds.alt`), and an LLM pick only
 becomes a credible remap when a second expert names the same episode.
 
+A measured match also outranks alternates nobody measured, however many
+experts share them: a file is one episode, so once one alternate is
+measured at `corroborate_at`, every other non-claimed key without a
+measured match of its own is discounted (`evidence["outranked"] = {by,
+discount}`) and the disputes resting on it leave the claimed key's pool.
+Measured on the mislabel set once the LLM experts were sent the whole
+episode: both then agreed on the same wrong cross-season episode (0.95
+and 0.85, real quotes) against whisper-subs' 0.904 for the true one, and
+their agreement alone made the wrong episode the proposed remap.
+
 `route()` then counts only the experts whose own top pick is the
 alternate (`ScoreSheet.alt_support`) against `auto_min_evidence` before
 auto-applying a remap, and proposes (never applies) a credible remap in the

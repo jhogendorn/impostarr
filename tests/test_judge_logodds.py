@@ -389,3 +389,57 @@ async def test_measured_match_is_not_diluted_by_a_weak_second_mention():
     x = _by_key(report)[KX]
     assert x.confidence == pytest.approx(0.892)
     assert x.evidence["measured_match"] == {"reporter": "whisper-subs", "confidence": 0.892}
+
+
+Z = InSeriesCandidate(episode_ids=frozenset({30}))
+KZ = frozenset({30})
+
+
+def _mislabel_with_llm_consensus():
+    # Mislabel row 1 after the LLM experts were given the whole episode:
+    # whisper-subs measured the true episode (0.904), and both LLMs now agree
+    # on the same wrong cross-season episode.
+    return [
+        _expert("whisper-subs", [_alt(X, 0.904), _claim(0.454)]),
+        _expert("subs-llm", [_alt(Z, 0.95), _claim(0.05, derived=True)]),
+        _expert("transcript-llm", [_alt(Z, 0.85), _claim(0.15, derived=True)]),
+    ]
+
+
+async def test_measured_match_outranks_an_alternate_two_opinions_share():
+    report = await LogoddsJudge().weigh(
+        _mislabel_with_llm_consensus(), LogoddsConfig(), _FakeCtx()
+    )
+    cands = _by_key(report)
+    assert cands[KX].confidence == pytest.approx(0.904)
+    assert cands[KZ].confidence < cands[KX].confidence
+    assert cands[KZ].confidence < 0.8
+    assert cands[KZ].evidence["outranked"] == {"by": "whisper-subs", "discount": 0.5}
+    # Their disputes rest on the outranked pick, so the claim keeps its measurement.
+    assert cands[KC].confidence == pytest.approx(0.454)
+    assert cands[KC].evidence["uncorroborated_disputes_excluded"] == [
+        "subs-llm", "transcript-llm"
+    ]
+
+
+async def test_shared_alternate_stands_when_nobody_measured_a_match():
+    children = [
+        _expert("whisper-subs", [_alt(X, 0.6), _claim(0.3)]),
+        _expert("subs-llm", [_alt(Z, 0.95), _claim(0.05, derived=True)]),
+        _expert("transcript-llm", [_alt(Z, 0.85), _claim(0.15, derived=True)]),
+    ]
+    report = await LogoddsJudge().weigh(children, LogoddsConfig(), _FakeCtx())
+    cands = _by_key(report)
+    assert cands[KZ].confidence > 0.9
+    assert "outranked" not in cands[KZ].evidence
+
+
+async def test_measured_match_does_not_outrank_when_the_discount_is_off():
+    report = await LogoddsJudge().weigh(
+        _mislabel_with_llm_consensus(),
+        LogoddsConfig(uncorroborated_alt_discount=1.0),
+        _FakeCtx(),
+    )
+    cands = _by_key(report)
+    assert cands[KZ].confidence > 0.9
+    assert "outranked" not in cands[KZ].evidence
