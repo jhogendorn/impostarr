@@ -27,8 +27,9 @@ an LLM expert abstaining with "no LLM configured", ffmpeg extraction
 failures) -- exactly what a resilient daemon wants and exactly what would
 silently corrupt a measurement, since a degraded run scores a different
 engine than the one being tuned. `preflight(settings, court_doc)` checks
-the same three things the engine would otherwise degrade around --
-ffmpeg/ffprobe on `PATH`, the configured transcriber's entry point
+the same things the engine would otherwise degrade around --
+maparr answering its health endpoint (every expectation and claim is
+resolved through it), ffmpeg/ffprobe on `PATH`, the configured transcriber's entry point
 actually resolving (`ep.load()` only -- never calls the factory, so no
 model gets constructed just to check), and an LLM provider key for every
 expert node the *resolved* court wires that needs one -- and returns the
@@ -37,7 +38,8 @@ missing-prerequisite names rather than deciding what to do about them:
 `--allow-degraded`) or threads it through to the scorecard/run log as a
 recorded degradation (`--allow-degraded`). `court_doc` is the resolved
 document (`--court` override or `settings.court`, whichever won) --
-`preflight` runs after `bootstrap.build_engine` for exactly that reason.
+`preflight` runs after `bootstrap.build_engine` for exactly that reason,
+and is a coroutine because the maparr check is a request.
 
 **LLM key check.** `preflight` has no plugin registry in scope (its
 signature is fixed to `(settings, court_doc)`), so it can't generically
@@ -65,17 +67,19 @@ is built from the single configured instance (`dry_run` per
 module docstring describes; `EngineParts.make_deps` builds the one
 `PipelineDeps` every file in the run shares. Files run sequentially
 (`pool_size` semantics don't apply -- see the spec's "Mechanics" section):
-`claims.resolve_file` -> `cache.episodes` (reused for
-`answers.resolve_expectation`, per its own docstring on why
-`normalize.py`'s roster-shaped dicts are needed) -> `runner.run_file` ->
-`scorecard.score_file`.
+`claims.resolve_file` -> `maparr.show_by_sonarr` (the claimed file's show)
+-> `answers.resolve_expectation` (to maparr episode ids) ->
+`runner.run_file` -> `scorecard.score_file`. Both sides of that last
+comparison are maparr ids: the expectation resolves through maparr, and
+the claim is `verdicts.claimed_episode_ids` as `process_job` stored it.
 
 **Per-file error handling.** Two separate `try`/`except`s, not one,
 around each file -- deliberately, so a genuine engine bug can't hide
 behind the same handling as an ordinary per-file skip. The resolution
-step (`claims.resolve_file`/`cache.episodes`/`answers.resolve_expectation`)
-catches `claims.ClaimError` (unresolvable claim), `ValueError`
-(unresolvable expectation against the real roster -- see below for the
+step (`claims.resolve_file`/`maparr.show_by_sonarr`/`answers.resolve_expectation`)
+catches `claims.ClaimError` (unresolvable claim or a show maparr doesn't know),
+`MaparrError` (maparr failing mid-batch), `ValueError`
+(unresolvable expectation against maparr's documents -- see below for the
 distinction from a malformed expectation *tuple*), and `httpx.HTTPError`
 (a Sonarr request failing mid-batch). `runner.run_file` gets its own
 handler catching only `httpx.HTTPError` and `OSError` (the latter for
@@ -91,8 +95,7 @@ as an ordinary, silently-skipped file. Either handler prints
 the spec's "Error handling" section and `scorecard.py`'s field-set
 docstring for why the row still carries the full message, not just the
 exception's type name. That per-file tolerance is specifically for
-resolving an already-well-formed expectation against the actual Sonarr
-roster -- a malformed expectation *tuple* (`--expect`'s syntax, or a bad
+resolving an already-well-formed expectation against maparr -- a malformed expectation *tuple* (`--expect`'s syntax, or a bad
 row in the answers YAML) fails `answers.parse_expectation`/
 `answers.load_answers` before the per-file loop even starts, and is a
 `SystemExit` like any other unusable input, not a per-file skip.
@@ -101,7 +104,7 @@ row in the answers YAML) fails `answers.parse_expectation`/
 `try`/`finally`s, not one. The outer one starts right after
 `build_engine` succeeds -- before `preflight`'s possible `SystemExit` --
 and its `finally` always closes `parts.refsubs_http_client` (and
-`client`, once constructed; `client` starts `None` so the `finally` can
+`parts.maparr_http_client` and `client`, once constructed; `client` starts `None` so the `finally` can
 tell whether there's anything to close) regardless of which exit path was
 taken, so a failed preflight or a bad answers file can never leak the
 refsubs HTTP connection pool. The inner one wraps just the per-file loop:
@@ -138,6 +141,7 @@ import httpx
 from .. import bootstrap
 from ..config import Settings, load_settings
 from ..dag.document import CourtDocument, CourtNode
+from ..maparr import MaparrClient, MaparrError
 from ..plugins.transcribers import ENTRY_POINT_GROUP as TRANSCRIBER_ENTRY_POINT_GROUP
 from ..sonarr import SonarrClient
 from . import answers, claims, runner, scorecard
@@ -209,12 +213,18 @@ def _missing_llm_keys(court_doc: CourtDocument) -> list[str]:
     return missing
 
 
-def preflight(settings: Settings, court_doc: CourtDocument) -> list[str]:
+async def preflight(
+    settings: Settings, court_doc: CourtDocument, maparr: MaparrClient
+) -> list[str]:
     """Missing-prerequisite names for a non-degraded run. See the module
-    docstring's "Preflight" section. Pure: never exits, never raises for a
+    docstring's "Preflight" section. Never exits, never raises for a
     missing prerequisite -- `main()` decides what a non-empty result
     means."""
     missing: list[str] = []
+    try:
+        await maparr.health()
+    except MaparrError as exc:
+        missing.append(f"maparr ({exc})")
     for tool in ("ffmpeg", "ffprobe"):
         if shutil.which(tool) is None:
             missing.append(tool)
@@ -245,7 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
         "score verdicts against typed expectations.",
     )
     parser.add_argument("file", nargs="?", type=Path, help="local media file to evaluate")
-    parser.add_argument("--expect", type=str, help="expectation tuple, e.g. tvdb:S05E18")
+    parser.add_argument("--expect", type=str, help="expectation, e.g. tvdb:S05E18 or maparr:26")
     parser.add_argument("--answers", type=Path, help="batch answers YAML")
     parser.add_argument(
         "--compare",
@@ -354,7 +364,7 @@ async def main(argv: list[str] | None = None) -> int:
     # the first per-file operation.
     client: SonarrClient | None = None
     try:
-        degradations = preflight(settings, parts.court_doc)
+        degradations = await preflight(settings, parts.court_doc, parts.maparr)
         if degradations and not args.allow_degraded:
             raise SystemExit(
                 "evaluate: preflight failed, missing: "
@@ -391,11 +401,18 @@ async def main(argv: list[str] | None = None) -> int:
             for entry in entries:
                 try:
                     resolved = await claims.resolve_file(cache, instance_cfg, entry.path)
-                    episodes = await cache.episodes(resolved.series_id)
-                    expected_ids = answers.resolve_expectation(
-                        entry.expect, [ep.model_dump() for ep in episodes]
+                    show = await parts.maparr.show_by_sonarr(
+                        instance_cfg.name, resolved.series_id
                     )
-                except (claims.ClaimError, ValueError, httpx.HTTPError) as exc:
+                    if show is None:
+                        raise claims.ClaimError(
+                            f"show: maparr has no show for Sonarr series {resolved.series_id} "
+                            f"on instance {instance_cfg.name!r}"
+                        )
+                    expected_ids = await answers.resolve_expectation(
+                        entry.expect, parts.maparr, show["id"]
+                    )
+                except (claims.ClaimError, ValueError, httpx.HTTPError, MaparrError) as exc:
                     print(f"evaluate: ERROR {entry.path}: {exc}", file=sys.stderr)
                     scores.append(_error_score(entry.path, exc))
                     continue
@@ -436,5 +453,6 @@ async def main(argv: list[str] | None = None) -> int:
         if client is not None:
             await client.close()
         await parts.refsubs_http_client.aclose()
+        await parts.maparr_http_client.aclose()
 
     return 0

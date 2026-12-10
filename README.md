@@ -400,9 +400,9 @@ tune-deploy-rerun-read loop, systematized: edit a court document or plugin
 code in the working tree, run one command against files you already know
 the right answer for, read a scorecard. The only external dependency
 beyond whatever the experts you're running need (LLM providers,
-OpenSubtitles) is a live Sonarr, read-only — the engine's metadata source
-is Sonarr's roster today, so resolving what a file is actually claimed as
-goes through Sonarr exactly as production discovery does.
+OpenSubtitles) is a live Sonarr, read-only, to say what a file is claimed
+as (exactly as production discovery does), and a running maparr, which
+turns that claim and your expectation into the same episode ids.
 
 ```sh
 # single file
@@ -452,8 +452,7 @@ and not a second deployment:
   container image); an explicit `assets_dir` is left alone.
 - `maparr.url` is required, same as production — the CLI shares
   `bootstrap.build_engine` with `main.create_app`, which refuses an empty
-  url. The evaluate preflight (below) does not yet check maparr reachability
-  itself; that health check is a later task.
+  url. The evaluate preflight (below) also checks maparr's health endpoint.
 - **`path_mappings` must cover every media path you evaluate.** The
   harness resolves a local file to what Sonarr claims it is by
   translating the local path to its Sonarr-side path via the instance's
@@ -477,8 +476,9 @@ files:
     expect: "tvdb:S05E18"
   - path: ...
     expect: "tvdb:S05E19"
+  - path: ...
+    expect: "maparr:26+27"   # a two-episode file, by maparr episode id
 ```
-
 One `files:` list of `{path, expect}` pairs. Paths are local filesystem
 paths, translated through `path_mappings` exactly as above; a path
 matching zero or multiple Sonarr episode files is a per-file error and
@@ -489,22 +489,28 @@ just truth.
 ### Expectation tuples
 
 Both `--expect` and the answers file's `expect:` use the same syntax:
-`source:SxxEyy`, or `source:SxxEyy-Ezz` for a multi-episode range — e.g.
-`tvdb:S05E18` or `tvdb:S05E01-E02`. `source` is one of
-`impostarr.numbering.ResolvableSource`'s members today (`tvdb`, `tmdb`,
-`absolute`, `scene`), resolved against the Sonarr roster through the same
-`normalize.py` matchers a real expert candidate goes through.
 
-A bare `SxxEyy`, with no source, is rejected —
-`evaluate: 'S05E18' has no source: a bare SxxEyy is a claim, not a key
-(impostarr.numbering) -- use 'source:SxxEyy', e.g. 'tvdb:S05E18'` — because
-an episode numbering is a type, not just a number: season and episode
-never travel without the source that numbered them anywhere in this
-codebase, since different databases genuinely disagree show-by-show about
-what "S05E16" means for a given series (`impostarr.numbering`). `declared`
-(a self-reported number with no sound conversion) and any source the
-numbering atlas hasn't added yet (e.g. `tvmaze`) are rejected the same
-way, each with a message naming why.
+- `maparr:26`, or `maparr:26+27` for a multi-episode file — the maparr
+  episode ids themselves.
+- `system:SxxEyy`, or `system:SxxEyy-Ezz` for a range — e.g. `tvdb:S05E18`,
+  `tvmaze:S04E16`, `scene:S04E16`, `addic7ed:S04E09`, `tvdb:S05E01-E02`.
+  `system` is one of maparr's numbered `alt` entries (`tvdb`, `tvmaze`,
+  `scene`, `addic7ed`). Each number is resolved by asking maparr which
+  episode of the claimed file's show carries it
+  (`show/{id}/episode/?query={"alt":{"<system>":{"season":S,"episode":E}}}`),
+  and must match exactly one episode, or that file is a per-file error.
+
+The scorecard compares maparr episode ids on both sides: the expectation's,
+and the claim stored on the verdict (`verdicts.claimed_episode_ids`), never
+Sonarr's ids.
+
+A bare `SxxEyy`, with no system, is rejected —
+`evaluate: 'S05E18' has no source: a bare SxxEyy is a claim, not a key --
+use 'system:SxxEyy', e.g. 'tvdb:S05E18', or 'maparr:<episode id>'` —
+because different databases genuinely disagree show-by-show about what
+"S05E16" means for a given series: a number only means something under the
+system that numbered it. `declared` (a self-reported number) and any system
+maparr has no numbers for are rejected as `unresolvable source`.
 
 ### Preflight
 
@@ -513,7 +519,8 @@ transcriber, an LLM expert with no configured key all just abstain or
 skip rather than crash, which is exactly what a resilient daemon wants and
 exactly what would corrupt a measurement: a degraded run scores a
 different engine than the one you're tuning. Before running any file, the
-harness checks ffmpeg/ffprobe on `PATH`, that the configured transcriber
+harness checks that maparr answers its health endpoint, ffmpeg/ffprobe on
+`PATH`, that the configured transcriber
 actually imports, and that every LLM-backed expert your court wires has a
 configured key — and refuses to run, naming what's missing:
 `evaluate: preflight failed, missing: ... -- pass --allow-degraded to run

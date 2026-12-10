@@ -22,9 +22,11 @@ import yaml
 from impostarr.dag.document import CourtDocument, CourtNode
 from impostarr.evaluate import cli
 from impostarr.evaluate.runner import RunOutcome
+from impostarr.maparr import MaparrUnavailable
 from impostarr.models import Verdict
 from impostarr.plugins.loader import load_plugins
 from impostarr.sonarr.types import Episode, EpisodeFile, Series
+from tests.plugins.conftest import StubMaparr, maparr_episode, maparr_show
 
 # -- shared fixtures / helpers -----------------------------------------------
 
@@ -123,62 +125,77 @@ def test_load_eval_settings_keeps_explicit_assets_dir(tmp_path):
 # -- preflight ------------------------------------------------------------
 
 
-def test_preflight_reports_missing_ffmpeg_and_ffprobe(tmp_path, monkeypatch):
+async def test_preflight_reports_missing_ffmpeg_and_ffprobe(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
     settings = cli.load_eval_settings(_write_config(tmp_path))
     court_doc = _court_doc("whisper-subs", {})
 
-    missing = cli.preflight(settings, court_doc)
+    missing = await cli.preflight(settings, court_doc, _stub_maparr())
 
     assert "ffmpeg" in missing
     assert "ffprobe" in missing
 
 
-def test_preflight_clean_when_tools_and_transcriber_and_no_llm_expert(tmp_path, monkeypatch):
+async def test_preflight_reports_unreachable_maparr(tmp_path, monkeypatch):
+    class DownMaparr:
+        async def health(self):
+            raise MaparrUnavailable("connection refused")
+
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+    settings = cli.load_eval_settings(_write_config(tmp_path))
+
+    missing = await cli.preflight(settings, _court_doc("whisper-subs", {}), DownMaparr())
+
+    assert len(missing) == 1
+    assert "maparr" in missing[0]
+    assert "connection refused" in missing[0]
+
+
+async def test_preflight_clean_when_tools_and_transcriber_and_no_llm_expert(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
     settings = cli.load_eval_settings(_write_config(tmp_path))
     court_doc = _court_doc("whisper-subs", {})
 
-    missing = cli.preflight(settings, court_doc)
+    missing = await cli.preflight(settings, court_doc, _stub_maparr())
 
     assert missing == []
 
 
-def test_preflight_reports_unresolvable_transcriber(tmp_path, monkeypatch):
+async def test_preflight_reports_unresolvable_transcriber(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
     settings = cli.load_eval_settings(
         _write_config(tmp_path, workers={"transcriber": "no-such-backend"})
     )
     court_doc = _court_doc("whisper-subs", {})
 
-    missing = cli.preflight(settings, court_doc)
+    missing = await cli.preflight(settings, court_doc, _stub_maparr())
 
     assert len(missing) == 1
     assert "no-such-backend" in missing[0]
 
 
-def test_preflight_reports_missing_llm_key(tmp_path, monkeypatch):
+async def test_preflight_reports_missing_llm_key(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
     settings = cli.load_eval_settings(_write_config(tmp_path))
     court_doc = _court_doc("subs-llm", {})
 
-    missing = cli.preflight(settings, court_doc)
+    missing = await cli.preflight(settings, court_doc, _stub_maparr())
 
     assert len(missing) == 1
     assert "subs-llm" in missing[0]
 
 
-def test_preflight_llm_key_satisfied_by_api_key(tmp_path, monkeypatch):
+async def test_preflight_llm_key_satisfied_by_api_key(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
     settings = cli.load_eval_settings(_write_config(tmp_path))
     court_doc = _court_doc("transcript-llm", {"api_key": "sk-real"})
 
-    missing = cli.preflight(settings, court_doc)
+    missing = await cli.preflight(settings, court_doc, _stub_maparr())
 
     assert missing == []
 
 
-def test_preflight_llm_key_satisfied_by_providers_list(tmp_path, monkeypatch):
+async def test_preflight_llm_key_satisfied_by_providers_list(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
     settings = cli.load_eval_settings(_write_config(tmp_path))
     court_doc = _court_doc(
@@ -186,12 +203,12 @@ def test_preflight_llm_key_satisfied_by_providers_list(tmp_path, monkeypatch):
         {"providers": [{"name": "local", "base_url": "http://x", "model": "m", "api_key": "k"}]},
     )
 
-    missing = cli.preflight(settings, court_doc)
+    missing = await cli.preflight(settings, court_doc, _stub_maparr())
 
     assert missing == []
 
 
-def test_preflight_llm_key_satisfied_by_custom_base_url_without_key(tmp_path, monkeypatch):
+async def test_preflight_llm_key_satisfied_by_custom_base_url_without_key(tmp_path, monkeypatch):
     # A local, keyless endpoint (e.g. Ollama) is "configured" per the
     # plugins' own check even with no api_key, as long as base_url was
     # changed from the shared default.
@@ -199,7 +216,7 @@ def test_preflight_llm_key_satisfied_by_custom_base_url_without_key(tmp_path, mo
     settings = cli.load_eval_settings(_write_config(tmp_path))
     court_doc = _court_doc("subs-llm", {"base_url": "http://localhost:11434/v1"})
 
-    missing = cli.preflight(settings, court_doc)
+    missing = await cli.preflight(settings, court_doc, _stub_maparr())
 
     assert missing == []
 
@@ -311,10 +328,34 @@ class FakeSonarrClient:
         self.closed = True
 
 
+# maparr's ids for the fake Sonarr's show and episodes. They differ from
+# Sonarr's (series 42, episodes 555/556) on purpose: a PASS needs the
+# expectation and the claim both in maparr's id space.
+MAPARR_SHOW_ID = 7
+MAPARR_EPISODE_IDS = {555: 777, 556: 778}
+
+
+def _stub_maparr() -> StubMaparr:
+    return StubMaparr(
+        maparr_show(id=MAPARR_SHOW_ID, alt={"sonarr": {"main": {"id": 42, "join": "spine"}}}),
+        [
+            maparr_episode(777, 1, 1, sonarr_id=555, show=MAPARR_SHOW_ID),
+            maparr_episode(778, 1, 2, sonarr_id=556, show=MAPARR_SHOW_ID),
+        ],
+    )
+
+
+def _maparr_claim(resolved) -> frozenset[int]:
+    """What `process_job` stores as `verdicts.claimed_episode_ids`."""
+    return frozenset(MAPARR_EPISODE_IDS[i] for i in resolved.episode_ids)
+
+
 class FakeEngineParts:
     def __init__(self, court_doc):
         self.court_doc = court_doc
         self.refsubs_http_client = httpx.AsyncClient()
+        self.maparr_http_client = httpx.AsyncClient()
+        self.maparr = _stub_maparr()
         self.make_deps_calls: list[tuple] = []
 
     def make_deps(self, instance_cfg, worker_id, sonarr_client, event_bus=None):
@@ -415,7 +456,7 @@ async def test_main_single_file_pass(tmp_path, monkeypatch, capsys):
         return RunOutcome(
             job_id=1, status="matched",
             verdict=Verdict(job_id=1, outcome="matched", source="auto", s_claimed=0.9, s_alt=0.1),
-            ruling=None, claimed_ids=resolved.episode_ids,
+            ruling=None, claimed_ids=_maparr_claim(resolved),
         )
 
     monkeypatch.setattr("impostarr.evaluate.runner.run_file", fake_run_file)
@@ -443,6 +484,75 @@ async def test_main_single_file_pass(tmp_path, monkeypatch, capsys):
     assert make_deps_instance_cfg.name == "main"
 
 
+async def _run_single(tmp_path, monkeypatch, expect, *, maparr=None):
+    court_doc = _court_doc("whisper-subs", {})
+    parts_holder = _install_fake_engine(monkeypatch, court_doc, [])
+    _install_no_missing_tools(monkeypatch)
+    _install_fixed_git_describe(monkeypatch)
+    fake_client = FakeSonarrClient(
+        [_series()],
+        {42: [_episode_file(9001, 42, "/tv/Show/S01E01.mkv")]},
+        {42: [_episode(555, 9001)]},
+    )
+    _install_fake_sonarr_client(monkeypatch, fake_client)
+
+    async def fake_run_file(deps, resolved, local_path):
+        return RunOutcome(
+            job_id=1, status="matched",
+            verdict=Verdict(job_id=1, outcome="matched", source="auto", s_claimed=0.9, s_alt=0.1),
+            ruling=None, claimed_ids=_maparr_claim(resolved),
+        )
+
+    monkeypatch.setattr("impostarr.evaluate.runner.run_file", fake_run_file)
+    media_path = tmp_path / "tv" / "Show" / "S01E01.mkv"
+    settings_path = _write_config(tmp_path)
+
+    original_make = FakeEngineParts.__init__
+
+    def init_with_maparr(self, court_doc):
+        original_make(self, court_doc)
+        if maparr is not None:
+            self.maparr = maparr
+
+    monkeypatch.setattr(FakeEngineParts, "__init__", init_with_maparr)
+    await cli.main([str(media_path), "--expect", expect, "--config", str(settings_path)])
+    return parts_holder
+
+
+@pytest.mark.parametrize(
+    ("expect", "verdict_word"),
+    [
+        ("tvdb:S01E01", "PASS"),
+        ("maparr:777", "PASS"),
+        # Sonarr's own id for the episode: the wrong id space.
+        ("maparr:555", "FAIL"),
+        ("tvdb:S01E02", "FAIL"),
+    ],
+)
+async def test_main_scores_in_maparr_ids(tmp_path, monkeypatch, capsys, expect, verdict_word):
+    await _run_single(tmp_path, monkeypatch, expect)
+
+    out = capsys.readouterr().out
+    assert verdict_word in out
+    assert ("PASS" in out) == (verdict_word == "PASS")
+
+
+async def test_main_unresolvable_number_is_a_per_file_error(tmp_path, monkeypatch, capsys):
+    await _run_single(tmp_path, monkeypatch, "tvdb:S09E09")
+
+    captured = capsys.readouterr()
+    assert "does not resolve" in captured.err
+    assert "FAIL" in captured.out
+
+
+async def test_main_show_unknown_to_maparr_is_a_per_file_error(tmp_path, monkeypatch, capsys):
+    empty = StubMaparr(maparr_show(id=99, alt={}), [])
+
+    await _run_single(tmp_path, monkeypatch, "tvdb:S01E01", maparr=empty)
+
+    assert "maparr has no show for Sonarr series 42" in capsys.readouterr().err
+
+
 async def test_main_batch_continues_past_per_file_claim_error(tmp_path, monkeypatch, capsys):
     court_doc = _court_doc("whisper-subs", {})
     build_calls: list = []
@@ -462,7 +572,7 @@ async def test_main_batch_continues_past_per_file_claim_error(tmp_path, monkeypa
         return RunOutcome(
             job_id=1, status="matched",
             verdict=Verdict(job_id=1, outcome="matched", source="auto", s_claimed=0.9, s_alt=0.1),
-            ruling=None, claimed_ids=resolved.episode_ids,
+            ruling=None, claimed_ids=_maparr_claim(resolved),
         )
 
     monkeypatch.setattr("impostarr.evaluate.runner.run_file", fake_run_file)
@@ -506,6 +616,7 @@ async def test_main_batch_continues_past_per_file_claim_error(tmp_path, monkeypa
 
     # Resources still closed at the end of a normal run.
     assert parts_holder[0].refsubs_http_client.is_closed is True
+    assert parts_holder[0].maparr_http_client.is_closed is True
 
 
 async def test_main_preflight_failure_without_allow_degraded_exits(tmp_path, monkeypatch):
@@ -533,6 +644,7 @@ async def test_main_preflight_failure_without_allow_degraded_exits(tmp_path, mon
     # The refsubs HTTP client must not leak even though preflight bailed
     # before a SonarrClient was ever constructed.
     assert parts_holder[0].refsubs_http_client.is_closed is True
+    assert parts_holder[0].maparr_http_client.is_closed is True
 
 
 async def test_main_preflight_failure_with_allow_degraded_records_degradation(
@@ -554,7 +666,7 @@ async def test_main_preflight_failure_with_allow_degraded_records_degradation(
         return RunOutcome(
             job_id=1, status="matched",
             verdict=Verdict(job_id=1, outcome="matched", source="auto", s_claimed=0.9, s_alt=0.1),
-            ruling=None, claimed_ids=resolved.episode_ids,
+            ruling=None, claimed_ids=_maparr_claim(resolved),
         )
 
     monkeypatch.setattr("impostarr.evaluate.runner.run_file", fake_run_file)
@@ -598,7 +710,7 @@ async def test_main_court_path_forwarded_to_build_engine(tmp_path, monkeypatch):
         return RunOutcome(
             job_id=1, status="matched",
             verdict=Verdict(job_id=1, outcome="matched", source="auto", s_claimed=0.9, s_alt=0.1),
-            ruling=None, claimed_ids=resolved.episode_ids,
+            ruling=None, claimed_ids=_maparr_claim(resolved),
         )
 
     monkeypatch.setattr("impostarr.evaluate.runner.run_file", fake_run_file)
@@ -689,7 +801,7 @@ async def test_main_uncaught_run_file_error_still_prints_partial_scorecard_and_c
         return RunOutcome(
             job_id=1, status="matched",
             verdict=Verdict(job_id=1, outcome="matched", source="auto", s_claimed=0.9, s_alt=0.1),
-            ruling=None, claimed_ids=resolved.episode_ids,
+            ruling=None, claimed_ids=_maparr_claim(resolved),
         )
 
     monkeypatch.setattr("impostarr.evaluate.runner.run_file", fake_run_file)
@@ -722,3 +834,4 @@ async def test_main_uncaught_run_file_error_still_prints_partial_scorecard_and_c
 
     assert fake_client.closed is True
     assert parts_holder[0].refsubs_http_client.is_closed is True
+    assert parts_holder[0].maparr_http_client.is_closed is True

@@ -77,13 +77,11 @@ MAPARR_API = f"{MAPARR_URL}/api/v1"
 SERIES_ID = 42
 EPISODE_FILE_ID = 9001
 EPISODE_ID = 555
-# The fake maparr gives this show/episode the same ids Sonarr does. The two
-# id spaces are genuinely distinct (see pipeline.py), but the evaluate
-# harness still resolves its `--expect` against Sonarr episode rows until
-# the maparr plan's Task 6 moves it over; pinning the ids together keeps
-# this end-to-end test honest about everything else in the meantime.
-MAPARR_SHOW_ID = SERIES_ID
-MAPARR_EPISODE_ID = EPISODE_ID
+# maparr's ids differ from Sonarr's (series 42, episode 555): the scorecard
+# compares maparr ids on both sides, so identical ids here would hide an
+# expectation resolved against Sonarr.
+MAPARR_SHOW_ID = 7
+MAPARR_EPISODE_ID = 777
 
 
 class FakeEvalExpert(IdentifierPlugin):
@@ -206,9 +204,18 @@ def _register_fake_maparr() -> None:
     respx.get(f"{MAPARR_API}/show/{MAPARR_SHOW_ID}").mock(
         return_value=httpx.Response(200, json=show_doc)
     )
-    respx.get(f"{MAPARR_API}/show/{MAPARR_SHOW_ID}/episode/").mock(
-        return_value=httpx.Response(200, json=[episode_doc])
-    )
+
+    def episodes_of_show(request: httpx.Request) -> httpx.Response:
+        # No query: the whole listing. With one: only a matching document,
+        # as maparr would answer -- `tvdb:S01E02` must find nothing.
+        raw = request.url.params.get("query")
+        if raw is not None:
+            wanted = json.loads(raw)["alt"]["tvdb"]
+            if {k: episode_doc["alt"]["tvdb"][k] for k in wanted} != wanted:
+                return httpx.Response(200, json=[])
+        return httpx.Response(200, json=[episode_doc])
+
+    respx.get(f"{MAPARR_API}/show/{MAPARR_SHOW_ID}/episode/").mock(side_effect=episodes_of_show)
     respx.get(f"{MAPARR_API}/episode/").mock(
         return_value=httpx.Response(200, json=[episode_doc])
     )
@@ -329,7 +336,7 @@ async def test_evaluate_e2e_single_file_pass_then_second_run_cached(
     # (per cli.py's docstring) it never appends to runs.jsonl, unlike the
     # --answers form above.
     argv_single = [
-        str(media_path), "--expect", "tvdb:S01E01",
+        str(media_path), "--expect", f"maparr:{MAPARR_EPISODE_ID}",
         "--config", str(config_path),
         "--court", str(court_path),
         "--allow-degraded",
@@ -342,3 +349,15 @@ async def test_evaluate_e2e_single_file_pass_then_second_run_cached(
 
     lines_3 = log_path.read_text().splitlines()
     assert len(lines_3) == 2  # single-file form leaves the run log untouched
+
+    # A number maparr has no episode for is a per-file error, not a PASS.
+    argv_wrong = [
+        str(media_path), "--expect", "tvdb:S01E02",
+        "--config", str(config_path),
+        "--court", str(court_path),
+        "--allow-degraded",
+    ]
+    assert await cli.main(argv_wrong) == 0
+    captured = capsys.readouterr()
+    assert "does not resolve" in captured.err
+    assert "PASS" not in captured.out

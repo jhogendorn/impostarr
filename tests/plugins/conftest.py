@@ -98,15 +98,19 @@ def make_episode(season: int, episode: int, **overrides: Any) -> dict[str, Any]:
 
 class StubMaparr:
     """In-memory stand-in with `MaparrClient`'s method names and return
-    shapes. `find_shows`/`find_episodes` accept only the `alt.sonarr`
-    queries production actually issues; anything else returns `[]` rather
-    than pretending to implement maparr's query language."""
+    shapes. `find_shows` accepts only the `alt.sonarr` queries production
+    issues; `find_episodes` also accepts any `{"alt": ...}` query, matched
+    as a recursive subset of the document's `alt`. Anything else returns
+    `[]` rather than pretending to implement maparr's query language."""
 
     def __init__(self, show: dict[str, Any], episodes: list[dict[str, Any]]) -> None:
         self.show_doc = show
         self.episode_docs = list(episodes)
 
     # -- reads ---------------------------------------------------------
+
+    async def health(self) -> dict[str, Any]:
+        return {"ok": True}
 
     async def show(self, show_id: int) -> dict[str, Any] | None:
         return self.show_doc if self.show_doc.get("id") == show_id else None
@@ -138,14 +142,13 @@ class StubMaparr:
     async def find_episodes(
         self, query: dict, *, show_id: int | None = None
     ) -> list[dict[str, Any]]:
-        wanted = _sonarr_query(query)
-        if wanted is None:
+        wanted = (query or {}).get("alt")
+        if not wanted:
             return []
-        instance, sonarr_id = wanted
         return [
             doc
             for doc in self.episode_docs
-            if (doc.get("alt") or {}).get("sonarr", {}).get(instance, {}).get("id") == sonarr_id
+            if _is_subset(wanted, doc.get("alt") or {})
             and (show_id is None or doc.get("show") == show_id)
         ]
 
@@ -164,6 +167,14 @@ class StubMaparr:
             episode_id: await self.episode_by_sonarr(instance, episode_id)
             for episode_id in sonarr_episode_ids
         }
+
+
+def _is_subset(wanted: Any, actual: Any) -> bool:
+    if isinstance(wanted, dict):
+        return isinstance(actual, dict) and all(
+            key in actual and _is_subset(value, actual[key]) for key, value in wanted.items()
+        )
+    return wanted == actual
 
 
 def _sonarr_query(query: dict) -> tuple[str, int] | None:
