@@ -184,7 +184,9 @@ and 0.85, real quotes) against whisper-subs' 0.904 for the true one, and
 their agreement alone made the wrong episode the proposed remap.
 
 `route()` then counts only the experts whose own top pick is the
-alternate (`ScoreSheet.alt_support`) against `auto_min_evidence` before
+alternate (`ScoreSheet.alt_support`: distinct experts by plugin name, heard
+through `ok` nodes only, so an LLM answer a `check` discarded backs
+nothing) against `auto_min_evidence` before
 auto-applying a remap, and proposes (never applies) a credible remap in the
 `[auto, quarantine)` review band.
 

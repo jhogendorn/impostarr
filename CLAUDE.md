@@ -78,17 +78,21 @@ lifespan re-polls with a capped backoff, the API stays up and `/status.maparr` s
   verdict it cannot state in maparr ids is a 409). maparr (`impostarr.maparr`) is the only place numbers convert.
 - A remap target is corroborated: named by two experts, or one expert's measured match (`logodds`
   `uncorroborated_alt_discount`/`corroborate_at`, `docs/scoring.md`); auto-remap counts the alternate's backers
-  (`ScoreSheet.alt_support`), not every `ok` expert.
+  (`ScoreSheet.alt_support`: distinct experts by plugin name), not every `ok` expert. The adapter counts only experts
+  whose every ancestor is `ok`: a gate's abstain or a check's discard hides its subtree.
 - Module docstrings in `jobs.py`, `pipeline.py`, `worker.py`, `remediate.py`, `scoring.py` are the primary spec for
   these invariants.
 
 ### Plugins
 
 Entry-point groups in the root `pyproject.toml`: `impostarr.experts` (`src/impostarr_expert_*`: whisper-subs, subs-llm,
-transcript-llm, claim-verifier), `impostarr.judges` (`src/impostarr_judge_*`: linear, logodds, consensus, calibrate, fallback, tier),
-`impostarr.courts` (`src/impostarr_court_default/`, YAML only), `impostarr.transcribers` (factory functions,
-`plugins/transcribers.py`). Experts and judges import only `impostarr.plugins.*` and `impostarr.llm`. Court grammar:
-`dag/document.py`; executor: `dag/executor.py`. Expert contract: `plugins/base.py` (`identify()` never raises).
+transcript-llm, claim-verifier), `impostarr.judges` (`src/impostarr_judge_*`: linear, logodds, consensus, calibrate,
+fallback, tier, gate, check), `impostarr.courts` (`src/impostarr_court_default/`, YAML only), `impostarr.transcribers`
+(factory functions, `plugins/transcribers.py`). Experts and judges import only `impostarr.plugins.*`, `impostarr.dag`'s
+public exports and `impostarr.llm`. Court grammar: `dag/document.py`; executor: `dag/executor.py`. Expert contract:
+`plugins/base.py` (`identify()` never raises). An expert with `accepts_scope = True` takes a keyword-only `scope:
+CandidateScope` (a judge's candidate list; claim-verifier does); a judge names the children it scopes in
+`scoped_children` and must be `order_sensitive` (loader-checked). Interior notes go in `NodeReport.evidence`.
 Contract version 2 (`CONTRACT_VERSION`): experts declare `contract_version = 2`; the loader refuses any other.
 
 ### Config, database, frontend
