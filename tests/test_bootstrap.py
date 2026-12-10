@@ -49,7 +49,7 @@ def test_build_engine_loads_default_court_and_registry(tmp_path):
     # Superset, not equality: this asserts the in-repo experts are present
     # and loaded, not that they're the *only* experts a given environment
     # could have (an installed extension could legitimately add more).
-    assert set(parts.registry.experts) >= {"whisper-subs", "subs-llm", "transcript-llm"}
+    assert set(parts.registry.experts) >= {"whisper-subs", "subs-llm", "transcript-llm", "claim-verifier"}
 
 
 def test_build_engine_defaults_refsubs_cache_dir_under_state_dir(tmp_path):

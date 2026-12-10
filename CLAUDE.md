@@ -85,7 +85,7 @@ lifespan re-polls with a capped backoff, the API stays up and `/status.maparr` s
 ### Plugins
 
 Entry-point groups in the root `pyproject.toml`: `impostarr.experts` (`src/impostarr_expert_*`: whisper-subs, subs-llm,
-transcript-llm), `impostarr.judges` (`src/impostarr_judge_*`: linear, logodds, consensus, calibrate, fallback, tier),
+transcript-llm, claim-verifier), `impostarr.judges` (`src/impostarr_judge_*`: linear, logodds, consensus, calibrate, fallback, tier),
 `impostarr.courts` (`src/impostarr_court_default/`, YAML only), `impostarr.transcribers` (factory functions,
 `plugins/transcribers.py`). Experts and judges import only `impostarr.plugins.*` and `impostarr.llm`. Court grammar:
 `dag/document.py`; executor: `dag/executor.py`. Expert contract: `plugins/base.py` (`identify()` never raises).

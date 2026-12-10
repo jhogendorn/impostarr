@@ -254,18 +254,22 @@ line; a full correlation-aware judge remains that spike's deliverable.
 
 ## New experts
 
-- **`claim-verifier`** (`src/impostarr_expert_claim_verifier/`) — LLM,
-  single-shot, any OpenAI-compatible endpoint (this is the expert class
-  where the local-model floor genuinely holds: the task is "does this
-  transcript match this one episode"). Input: the transcript/subs
-  evidence and the claimed episode's reference text (title + overview
-  today; richer reference text per episode is a data question outside
-  this spec). Output: one claimed-key candidate whose confidence encodes
-  confirm/refute (yes ≈ 0.9+, no ≈ 0.1−, with verbatim quotes as
-  evidence); `unsure` maps to mid confidence, honestly. No roster, no
-  alternates, no declared numbers. Abstains when the reference or
-  evidence is missing (evidence-integrity invariant applies: never a
-  fabricated zero).
+- **`claim-verifier`** (`src/impostarr_expert_claim_verifier/`) — a
+  decision-model expert, not an LLM chat call. A decision model is
+  non-generative: one `state` (the transcript) plus typed `noul` questions
+  in, a probability per question out, so there is no prompt or JSON to
+  drift. It asks one question per candidate episode, "is this transcript
+  the dialogue of the episode this synopsis describes?", for the claim and
+  its same-season neighbours in one request, and emits one claimed-key
+  candidate per episode with the model's probability as confidence.
+  Abstains without a configured endpoint, transcript or synopsis, and on a
+  double-episode claim (the transcript covers only the first 15 minutes);
+  failures are errors, never a fabricated zero. Spike (14 labelled American
+  Dad S05 files, 3000 sampled characters, Clef-Flash Q4 on a CPU): the true
+  episode scored 0.40 to 0.90, adjacent episodes at most 0.04. An episode
+  with a generic synopsis (the series pilot) scored up to 0.75 against
+  another episode's transcript, so a confirmation is weaker evidence than a
+  refutation. About 40 s per single question at 2000 characters.
 - **`retriever`** (`src/impostarr_expert_retriever/`) — pure code, no
   LLM, no network, `advisory = True`. Scores the transcript/subs text
   against every episode overview in `SeriesContext.episodes` with a

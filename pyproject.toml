@@ -28,6 +28,7 @@ postgres = ["psycopg[binary]>=3.2"]
 whisper-subs = "impostarr_expert_whisper_subs:WhisperSubsPlugin"
 subs-llm = "impostarr_expert_subs_llm:SubsLlmPlugin"
 transcript-llm = "impostarr_expert_transcript_llm:TranscriptLlmPlugin"
+claim-verifier = "impostarr_expert_claim_verifier:ClaimVerifierPlugin"
 
 [project.entry-points."impostarr.judges"]
 linear = "impostarr_judge_linear:LinearJudge"
@@ -67,6 +68,7 @@ packages = [
     "src/impostarr_expert_whisper_subs",
     "src/impostarr_expert_subs_llm",
     "src/impostarr_expert_transcript_llm",
+    "src/impostarr_expert_claim_verifier",
     "src/impostarr_judge_linear",
     "src/impostarr_judge_logodds",
     "src/impostarr_judge_consensus",

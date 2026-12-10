@@ -13,6 +13,7 @@ import pytest
 from impostarr.plugins import loader
 from impostarr.plugins.base import CONTRACT_VERSION
 from impostarr.plugins.loader import ENTRY_POINT_GROUP, PluginLoadError
+from impostarr_expert_claim_verifier import ClaimVerifierPlugin
 from impostarr_expert_subs_llm import SubsLlmPlugin
 from impostarr_expert_transcript_llm import TranscriptLlmPlugin
 from impostarr_expert_whisper_subs import WhisperSubsPlugin
@@ -140,10 +141,11 @@ def test_real_entry_points_resolve_both_bundled_plugins():
     their new, standalone-package module paths."""
     eps = {ep.name: ep for ep in entry_points(group=ENTRY_POINT_GROUP)}
 
-    assert set(eps) == {"whisper-subs", "subs-llm", "transcript-llm"}
+    assert set(eps) == {"whisper-subs", "subs-llm", "transcript-llm", "claim-verifier"}
     assert eps["whisper-subs"].load() is WhisperSubsPlugin
     assert eps["subs-llm"].load() is SubsLlmPlugin
     assert eps["transcript-llm"].load() is TranscriptLlmPlugin
+    assert eps["claim-verifier"].load() is ClaimVerifierPlugin
 
 
 # -- ensure_external_plugins ------------------------------------------------

@@ -139,6 +139,14 @@ experts:
     # list) -- identifies from the whisper transcript instead of
     # embedded subtitles, so it also covers files with no embedded
     # subs.
+  # claim-verifier needs a System One-compatible decision-model endpoint and
+  # abstains while base_url is empty.
+  # claim-verifier:
+  #   base_url: http://decision-model.lan:8089/v1/systemone
+  #   model: clef-flash
+  #   max_chars: 3000 # transcript characters sent
+  #   neighbours: 1 # episodes either side of the claim also asked about
+  #   timeout_s: 600 # a CPU-hosted model is slow
 
 # Reference subtitle service (OpenSubtitles), shared by identifier plugins.
 refsubs:

@@ -207,6 +207,7 @@ factory-function convention instead of a class — see
 | [whisper-subs](#whisper-subs) | whisper transcript vs. reference subtitles | transcription + reference subtitles (OpenSubtitles or manual drop-in) |
 | [subs-llm](#subs-llm) | embedded subtitles vs. an LLM's episode guess | embedded text subtitles + an OpenAI-compatible endpoint |
 | [transcript-llm](#transcript-llm) | whisper transcript vs. an LLM's episode guess | transcription + an OpenAI-compatible endpoint |
+| [claim-verifier](#claim-verifier) | whisper transcript vs. the claimed episode's synopsis | transcription + a System One-compatible decision-model endpoint |
 
 ### whisper-subs
 
@@ -279,6 +280,29 @@ and to expect errors).
 Disabled by default (it duplicates subs-llm's job whenever embedded subs
 are also available) — enable it for libraries where transcription is
 configured but embedded subtitles usually aren't.
+
+### claim-verifier
+
+Asks a decision model one question per candidate episode: "is this transcript
+the dialogue of the episode this synopsis describes?". The claimed episode and
+up to `neighbours` same-season episodes either side are asked in one request;
+each answer becomes a claimed-key candidate whose confidence is the model's
+probability. A decision model is non-generative (state and typed questions in,
+a probability per question out), so there is no prompt to drift.
+
+Needs a System One-compatible decision-model endpoint and abstains without
+one (`base_url` empty). It also abstains on a missing or short transcript, on a
+claim naming more than one episode, and when the claimed episode has no
+synopsis. A failed request is an error, never a "no".
+
+| Option | Default | Meaning |
+|---|---|---|
+| `base_url` | empty | Full URL of the endpoint. Empty means not configured. |
+| `model` | `clef-flash` | Model name sent with the request. |
+| `max_chars` | 3000 | Transcript characters sent; longer transcripts are sampled in three slices. |
+| `neighbours` | 1 | Episodes either side of the claim also asked about. |
+| `min_segments` | 20 | Minimum transcript segments; shorter transcripts abstain. |
+| `timeout_s` | 600 | How long to wait for the model's answer. Connecting has its own 10 s limit, so an unreachable host fails fast. |
 
 ### LLM provider failover
 
