@@ -86,7 +86,6 @@ def test_cross_series_key_omits_unset_external_ids():
 
 def test_key_from_ident_needs_no_episode_list():
     """The whole point of contract v2: keying is a pure read of the ident,
-    with no `SeriesContext` to resolve numbers against and no
-    `Unnormalizable` outcome to drop."""
+    with no `SeriesContext` to resolve numbers against."""
     ident = CandidateIdent(series="claimed", episode_ids=[999999])
     assert candidate_key(candidate_key_from_ident(ident)) == frozenset({999999})

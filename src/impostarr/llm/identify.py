@@ -393,7 +393,7 @@ async def identify_episode(
 
 
 def filter_usable_candidates(
-    result: IdentificationResult, roster: Roster
+    result: IdentificationResult,
 ) -> tuple[list[IdentifiedCandidate], str | None]:
     """Computes the shared abstain reason when no candidate is usable, so
     subs-llm and transcript-llm emit identical abstain reasons for
@@ -411,11 +411,7 @@ def filter_usable_candidates(
     a multi-ref candidate spanning two seasons was dropped, because
     `CandidateIdent` could carry only one season and collapsing the span
     would have named a real-but-wrong episode. Contract v2's ids have no
-    season to collapse, so a cross-season span now travels intact.
-    `roster` is now unused, and is kept in the signature only so the
-    contract flip left both experts' call sites untouched; the maparr
-    plan's Task 9 drops it."""
-    del roster
+    season to collapse, so a cross-season span now travels intact."""
     usable = list(result.candidates)
     if not usable:
         reason = "LLM: none of these episodes" if result.none_of_these else "LLM returned no candidates"
@@ -426,7 +422,6 @@ def filter_usable_candidates(
 def build_identified_candidates(
     result: IdentificationResult,
     usable: list[IdentifiedCandidate],
-    roster: Roster,
     claimed: ClaimedIdent,
     extra_evidence: dict[str, Any],
 ) -> list[Candidate]:
@@ -434,7 +429,7 @@ def build_identified_candidates(
     `filter_usable_candidates`) onto the expert `Candidate` contract, then
     appends the derived claimed-dispute candidate if none of them resolved
     to the claimed episode. Episode ids come from `identify_episode`'s ref
-    resolution against `roster` -- never from the model's declared
+    resolution against the roster -- never from the model's declared
     (untrusted) season/episode, which is recorded as evidence only. The
     derived dispute anchors on the actual highest confidence among
     `usable`, not whichever one is listed first -- the model's ranking is
@@ -445,11 +440,7 @@ def build_identified_candidates(
     expert (`cue_count` for subs-llm, `segment_count` for transcript-llm).
     The derived dispute's evidence always uses `{"derived": True, ...}` --
     the sole convention for "this candidate wasn't asserted by the LLM,
-    it's a bookkeeping stand-in for the claimed episode". `roster` is
-    unused now that ids travel straight through, and is kept in the
-    signature only so the contract flip left both experts' call sites
-    untouched; the maparr plan's Task 9 drops it."""
-    del roster
+    it's a bookkeeping stand-in for the claimed episode"."""
     candidates: list[Candidate] = []
     claimed_ids = set(claimed.episode_ids)
     found_claimed = False

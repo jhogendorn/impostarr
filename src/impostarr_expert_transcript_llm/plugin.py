@@ -147,7 +147,7 @@ class TranscriptLlmPlugin(IdentifierPlugin):
             logger.exception("transcript-llm identify failed")
             return PluginResult(status="error", reason=f"transcript-llm failed: {exc}")
 
-        usable, abstain_reason = filter_usable_candidates(result, roster)
+        usable, abstain_reason = filter_usable_candidates(result)
         if abstain_reason is not None:
             # No decision was rendered when the response is completely
             # empty (or every candidate was unusable): a derived dispute
@@ -159,7 +159,7 @@ class TranscriptLlmPlugin(IdentifierPlugin):
 
         try:
             candidates = build_identified_candidates(
-                result, usable, roster, claimed, {"segment_count": len(segments)}
+                result, usable, claimed, {"segment_count": len(segments)}
             )
         except Exception as exc:
             logger.exception("transcript-llm returned an unusable response")

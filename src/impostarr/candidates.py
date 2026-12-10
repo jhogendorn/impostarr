@@ -1,27 +1,24 @@
-"""Normalized-candidate leaf types, shared by `normalize.py` and the
+"""Normalized-candidate leaf types, shared by the executor and the
 `NodeReport` contract (`dag/report.py`).
 
 Canonical explanation of the import-graph shape (referenced from
-`normalize.py`, `dag/report.py`, `plugins/base.py`, and `plugins/judge.py` —
-keep it here, not duplicated in each): these models depend on nothing inside
-`impostarr` (pydantic/stdlib only), so they can sit underneath both
-consumers without coupling them together. `dag/report.py` needs
-`NormalizedCandidate` for `CandidateScore.key`. Before this module existed,
-`dag/report.py` imported it from `normalize.py`, which imports
-`plugins/base.py` (for `Candidate`, `ClaimedIdent`, `SeriesContext`) — so
-`impostarr.dag` transitively depended on `impostarr.plugins.base`. That
-dependency is what made `plugins/judge.py` (which needs `NodeReport` from
-`impostarr.dag`, and is re-exported from `plugins/__init__.py`) circular:
-importing `impostarr.dag` or `impostarr.normalize` before `impostarr.plugins`
-anywhere in the process would force `plugins/__init__.py` to run, which
-imports `judge.py`, which imports `impostarr.dag` while it's still
-mid-import — `ImportError: cannot import name 'NodeReport' from partially
-initialized module`. Moving `NormalizedCandidate` (and its sibling types)
-into this dependency-free leaf module removes `dag`'s only transitive edge
-into `plugins.base`, breaking the cycle. `tests/test_import_order.py` pins
-this in fresh subprocesses across every order that used to fail; any future
-import edge from `dag/report.py` back into `normalize.py` or `plugins.base`
-reopens the cycle and breaks those tests first.
+`dag/report.py`, `plugins/base.py`, and `plugins/judge.py` -- keep it here,
+not duplicated in each): these models depend on nothing inside `impostarr`
+(pydantic/stdlib only), so they can sit underneath both consumers without
+coupling them together. `dag/report.py` needs `NormalizedCandidate` for
+`CandidateScore.key`. If it imported that from a module that itself imports
+`plugins/base.py`, `impostarr.dag` would transitively depend on
+`impostarr.plugins.base`, and `plugins/judge.py` (which needs `NodeReport`
+from `impostarr.dag`, and is re-exported from `plugins/__init__.py`) would be
+circular: importing `impostarr.dag` before `impostarr.plugins` would force
+`plugins/__init__.py` to run, which imports `judge.py`, which imports
+`impostarr.dag` while it's still mid-import -- `ImportError: cannot import
+name 'NodeReport' from partially initialized module`. Keeping
+`NormalizedCandidate` (and its sibling types) in this dependency-free leaf
+module avoids `dag`'s only transitive edge into `plugins.base`.
+`tests/test_import_order.py` pins this in fresh subprocesses across every
+order that used to fail; any future import edge from `dag/report.py` back
+into `plugins.base` reopens the cycle and breaks those tests first.
 """
 
 from __future__ import annotations
@@ -32,9 +29,6 @@ from pydantic import BaseModel
 
 if TYPE_CHECKING:  # import-graph leaf: see the module docstring above.
     from .plugins.base import CandidateIdent
-
-EpisodeDict = dict[str, Any]
-
 
 class InSeriesCandidate(BaseModel):
     kind: Literal["in_series"] = "in_series"
@@ -53,17 +47,11 @@ class JunkCandidate(BaseModel):
 NormalizedCandidate = InSeriesCandidate | CrossSeriesCandidate | JunkCandidate
 
 
-class Unnormalizable(BaseModel):
-    reason: str
-
-
 def candidate_key_from_ident(ident: CandidateIdent | None) -> NormalizedCandidate:
     """The candidate's key, derived from its ident alone.
 
-    Contract v2 replaced `normalize.normalize()` here: an expert names
-    episodes by maparr id, so there is nothing left to resolve -- no
-    per-source matcher, no `Unnormalizable` outcome, no `SeriesContext`
-    needed. `None` (negative evidence, no ident) is junk; an `ExternalIds`
+    An expert names episodes by maparr id, so there is nothing to resolve:
+    no per-source matcher, no `SeriesContext` needed. `None` (negative evidence, no ident) is junk; an `ExternalIds`
     series is cross-series (episode ids, if any, are deliberately dropped:
     a cross-series key is show-level, exactly as it was before); `"claimed"`
     is in-series over the ident's own ids.

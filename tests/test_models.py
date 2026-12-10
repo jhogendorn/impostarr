@@ -113,9 +113,6 @@ def test_insert_query_one_row_per_table(engine):
         session.add(frame_hash)
         session.flush()
 
-        # The legacy season/episodes/numbering_source columns are left at
-        # their defaults: nothing reads them any more, and they are dropped
-        # in the maparr plan's cleanup task.
         phash_entry = PhashCorpusEntry(
             frame_hash_id=frame_hash.id,
             external_ids={"tvdb": 12345},

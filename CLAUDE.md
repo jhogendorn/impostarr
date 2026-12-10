@@ -33,7 +33,8 @@ CI (`.github/workflows/build.yml`): ruff, pytest, vitest, `npm run build`, struc
 
 Single FastAPI process. `main.py` is the composition root (no module-level `app`): loads `Settings`, runs Alembic to
 head, activates the external-plugin venv overlay, loads plugins and the transcriber, builds one `PipelineDeps` per
-Sonarr instance, starts the `WorkerPool`, mounts `web/dist` at `/`.
+Sonarr instance, starts the `WorkerPool`, mounts `web/dist` at `/`. `maparr.py` is the client for the external maparr
+service; startup fails closed on its health check (no workers start; the API stays up and `/status.maparr` says why).
 
 1. **`discovery.py`** — polls Sonarr history (`poll_once`) or walks the library (`backfill_step`), creating `files` +
    `jobs` rows; batch and watermark/cursor commit once together (so it builds `Job` objects rather than calling
@@ -84,6 +85,7 @@ transcript-llm), `impostarr.judges` (`src/impostarr_judge_*`: linear, logodds, c
 `impostarr.courts` (`src/impostarr_court_default/`, YAML only), `impostarr.transcribers` (factory functions,
 `plugins/transcribers.py`). Experts and judges import only `impostarr.plugins.*` and `impostarr.llm`. Court grammar:
 `dag/document.py`; executor: `dag/executor.py`. Expert contract: `plugins/base.py` (`identify()` never raises).
+Contract version 2 (`CONTRACT_VERSION`): experts declare `contract_version = 2`; the loader refuses any other.
 
 ### Config, database, frontend
 

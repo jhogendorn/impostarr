@@ -8,7 +8,7 @@ from impostarr.plugins.base import AssetBundle
 from impostarr_expert_whisper_subs import plugin as whisper_subs
 from impostarr_expert_whisper_subs.plugin import WhisperSubsConfig, WhisperSubsPlugin
 
-from .conftest import make_claimed, make_ctx, make_episode, make_series
+from .conftest import make_claimed, make_ctx, maparr_episode, maparr_show
 
 
 class StubRefSubs:
@@ -59,7 +59,7 @@ async def test_refsubs_get_called_with_maparr_episode_ids(tmp_path):
     e1_path = tmp_path / "S01E01.srt"
     write_srt(e1_path, ["a", "b", "c"])
     refsubs = StubRefSubs({1001: e1_path})
-    ctx = make_ctx(make_series(), [make_episode(1, 1), make_episode(1, 2)], refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1), maparr_episode(1 * 1000 + 2, 1, 2)], refsubs=refsubs)
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=make_transcript(["a", "b", "c"]))
 
@@ -77,10 +77,10 @@ async def test_refsubs_get_called_with_episode_title_and_series_roster(tmp_path)
     write_srt(e1_path, ["a", "b", "c"])
     refsubs = StubRefSubs({1001: e1_path})
     episodes = [
-        make_episode(1, 1, title="First Blood"),
-        make_episode(1, 2, title="Second Wind"),
+        maparr_episode(1 * 1000 + 1, 1, 1, title="First Blood"),
+        maparr_episode(1 * 1000 + 2, 1, 2, title="Second Wind"),
     ]
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=make_transcript(["a", "b", "c"]))
 
@@ -96,7 +96,7 @@ async def test_refsubs_get_called_with_transcript_language(tmp_path):
     e1_path = tmp_path / "S01E01.srt"
     write_srt(e1_path, ["a", "b", "c"])
     refsubs = StubRefSubs({1001: e1_path})
-    ctx = make_ctx(make_series(), [make_episode(1, 1)], refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)], refsubs=refsubs)
     claimed = make_claimed([1001])
     transcript = make_transcript(["a", "b", "c"])
     transcript["language"] = "ja"
@@ -112,7 +112,7 @@ async def test_refsubs_get_called_with_none_when_transcript_language_blank(tmp_p
     e1_path = tmp_path / "S01E01.srt"
     write_srt(e1_path, ["a", "b", "c"])
     refsubs = StubRefSubs({1001: e1_path})
-    ctx = make_ctx(make_series(), [make_episode(1, 1)], refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)], refsubs=refsubs)
     claimed = make_claimed([1001])
     transcript = make_transcript(["a", "b", "c"])
     transcript["language"] = ""
@@ -128,7 +128,7 @@ async def test_evidence_records_refsub_language_from_path_suffix(tmp_path):
     e1_path = tmp_path / "S01E01.ja.srt"
     write_srt(e1_path, ["a", "b", "c"])
     refsubs = StubRefSubs({1001: e1_path})
-    ctx = make_ctx(make_series(), [make_episode(1, 1)], refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)], refsubs=refsubs)
     claimed = make_claimed([1001])
     transcript = make_transcript(["a", "b", "c"])
     transcript["language"] = "ja"
@@ -145,7 +145,7 @@ async def test_evidence_refsub_language_none_for_legacy_unsuffixed_path(tmp_path
     e1_path = tmp_path / "S01E01.srt"
     write_srt(e1_path, ["a", "b", "c"])
     refsubs = StubRefSubs({1001: e1_path})
-    ctx = make_ctx(make_series(), [make_episode(1, 1)], refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)], refsubs=refsubs)
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=make_transcript(["a", "b", "c"]))
 
@@ -184,9 +184,9 @@ async def test_correct_ranked_candidates_with_mislabel(tmp_path):
         ]
     )
 
-    episodes = [make_episode(1, n) for n in range(15, 21)]
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(15, 21)]
     refsubs = StubRefSubs({1017: e17_path, 1018: e18_path})
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1017])
     assets = AssetBundle(transcript=transcript)
 
@@ -202,7 +202,7 @@ async def test_correct_ranked_candidates_with_mislabel(tmp_path):
 
 
 async def test_abstain_when_no_transcript(tmp_path):
-    ctx = make_ctx(make_series(), [make_episode(1, 1)], refsubs=StubRefSubs({}))
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)], refsubs=StubRefSubs({}))
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=None)
 
@@ -214,7 +214,7 @@ async def test_abstain_when_no_transcript(tmp_path):
 
 
 async def test_abstain_when_transcript_shorter_than_min_lines(tmp_path):
-    ctx = make_ctx(make_series(), [make_episode(1, 1)], refsubs=StubRefSubs({}))
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)], refsubs=StubRefSubs({}))
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=make_transcript(["one", "two", "three"]))
 
@@ -226,9 +226,9 @@ async def test_abstain_when_transcript_shorter_than_min_lines(tmp_path):
 
 
 async def test_abstain_when_zero_episodes_have_reference_subs(tmp_path):
-    episodes = [make_episode(1, n) for n in range(1, 4)]
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 4)]
     refsubs = StubRefSubs({})  # nothing has subs
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=make_transcript(["a", "b", "c"]))
 
@@ -255,10 +255,10 @@ async def test_claimed_without_subs_but_others_compared_abstains(tmp_path):
     write_srt(e18_path, ["other content entirely", "different lines here"])
     transcript = make_transcript(["some content here", "more lines follow"])
 
-    episodes = [make_episode(1, n) for n in range(15, 20)]
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(15, 20)]
     # claimed episode 17 has NO reference subs; 16 and 18 do
     refsubs = StubRefSubs({1016: e16_path, 1018: e18_path})
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1017])
     assets = AssetBundle(transcript=transcript)
 
@@ -293,9 +293,9 @@ async def test_evidence_records_full_ratio_and_hit_rate_components(tmp_path):
             "engines ignite and they depart quietly",
         ]
     )
-    episodes = [make_episode(1, 1)]
+    episodes = [maparr_episode(1 * 1000 + 1, 1, 1)]
     refsubs = StubRefSubs({1001: srt_path})
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=transcript)
 
@@ -320,7 +320,7 @@ async def test_evidence_records_source_family(tmp_path):
     srt_path = tmp_path / "S01E01.srt"
     write_srt(srt_path, ["a", "b", "c"])
     refsubs = StubRefSubs({1001: srt_path})
-    ctx = make_ctx(make_series(), [make_episode(1, 1)], refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)], refsubs=refsubs)
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=make_transcript(["a", "b", "c"]))
 
@@ -343,9 +343,9 @@ async def test_claimed_refsub_present_but_scores_zero_stays_ok(tmp_path, monkeyp
     write_srt(e17_path, ["asdf qwer zxcv poiu", "lkjh mnbv trew yuio"])
     transcript = make_transcript(["completely different actual dialogue here"])
 
-    episodes = [make_episode(1, 17)]
+    episodes = [maparr_episode(1 * 1000 + 17, 1, 17)]
     refsubs = StubRefSubs({1017: e17_path})
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1017])
     assets = AssetBundle(transcript=transcript)
 
@@ -366,9 +366,9 @@ async def test_claimed_refsub_present_but_scores_zero_stays_ok(tmp_path, monkeyp
 async def test_library_exception_path_returns_error(tmp_path, monkeypatch):
     e1_path = tmp_path / "S01E01.srt"
     write_srt(e1_path, ["some content here"])
-    episodes = [make_episode(1, 1)]
+    episodes = [maparr_episode(1 * 1000 + 1, 1, 1)]
     refsubs = StubRefSubs({1001: e1_path})
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=make_transcript(["some content here", "extra"]))
 
@@ -387,9 +387,9 @@ async def test_library_exception_path_returns_error(tmp_path, monkeypatch):
 async def test_candidate_window_capped_at_ten_nearest(tmp_path):
     srt_path = tmp_path / "shared.srt"
     write_srt(srt_path, ["shared content line"])
-    episodes = [make_episode(1, n) for n in range(1, 31)]  # 30-episode season
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 31)]  # 30-episode season
     refsubs = StubRefSubs({1000 + n: srt_path for n in range(1, 31)})
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1015])
     assets = AssetBundle(transcript=make_transcript(["shared content line", "extra"]))
 
@@ -406,7 +406,7 @@ def test_candidate_window_is_index_distance_claimed_first():
     order -- not by episode number, and not scoped to a season. Ties (an
     equal distance either side of the claim) resolve by index, so the set
     is deterministic."""
-    episodes = [make_episode(1, n) for n in range(1, 11)]
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 11)]
 
     window = whisper_subs._candidate_window(episodes, [1005], limit=5)
 
@@ -418,8 +418,8 @@ def test_candidate_window_crosses_a_season_boundary():
     the episodes after it -- unreachable under the old "same season,
     nearest episode number" rule, which is exactly the misplacement the
     window is meant to catch."""
-    episodes = [make_episode(1, n) for n in range(1, 4)] + [
-        make_episode(2, n) for n in range(1, 4)
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 4)] + [
+        maparr_episode(2 * 1000 + n, 2, n) for n in range(1, 4)
     ]
 
     window = whisper_subs._candidate_window(episodes, [2001], limit=4)
@@ -430,7 +430,7 @@ def test_candidate_window_crosses_a_season_boundary():
 def test_candidate_window_keeps_every_claimed_episode():
     """A multi-episode claim anchors on both of its episodes, so neither
     can be squeezed out of the window by its own neighbours."""
-    episodes = [make_episode(1, n) for n in range(1, 21)]
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 21)]
 
     window = whisper_subs._candidate_window(episodes, [1002, 1019], limit=4)
 
@@ -444,7 +444,7 @@ def test_candidate_window_without_an_anchor_takes_the_head_of_the_roster(caplog)
     claim went unmeasured. It is warned about because it means maparr's
     show listing disagrees with its own Sonarr lookup -- a real fault, not
     a quiet fallback."""
-    episodes = [make_episode(1, n) for n in range(1, 11)]
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 11)]
 
     with caplog.at_level(logging.WARNING, logger="impostarr_expert_whisper_subs.plugin"):
         window = whisper_subs._candidate_window(episodes, [9999], limit=3)
@@ -457,9 +457,9 @@ def test_candidate_window_without_an_anchor_takes_the_head_of_the_roster(caplog)
 async def test_window_episodes_emit_their_own_maparr_ids(tmp_path):
     srt_path = tmp_path / "shared.srt"
     write_srt(srt_path, ["shared content line"])
-    episodes = [make_episode(1, 3), make_episode(2, 1)]
+    episodes = [maparr_episode(1 * 1000 + 3, 1, 3), maparr_episode(2 * 1000 + 1, 2, 1)]
     refsubs = StubRefSubs({1003: srt_path, 2001: srt_path})
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1003])
     assets = AssetBundle(transcript=make_transcript(["shared content line", "extra"]))
 
@@ -495,9 +495,9 @@ async def test_match_ratio_high_for_markup_srt_vs_clean_transcript(tmp_path):
             "Engines ignite and they depart quietly",
         ]
     )
-    episodes = [make_episode(1, 1)]
+    episodes = [maparr_episode(1 * 1000 + 1, 1, 1)]
     refsubs = StubRefSubs({1001: tagged_path})
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=transcript)
 
@@ -529,13 +529,13 @@ async def test_thin_refsub_discounts_confidence(tmp_path):
     write_srt(full_path, pool)
     transcript = make_transcript(pool)
 
-    episodes = [make_episode(1, 1)]
+    episodes = [maparr_episode(1 * 1000 + 1, 1, 1)]
     claimed = make_claimed([1001])
     assets = AssetBundle(transcript=transcript)
     plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=5, min_compared=10))
 
-    thin_ctx = make_ctx(make_series(), episodes, refsubs=StubRefSubs({1001: thin_path}))
-    full_ctx = make_ctx(make_series(), episodes, refsubs=StubRefSubs({1001: full_path}))
+    thin_ctx = make_ctx(maparr_show(), episodes, refsubs=StubRefSubs({1001: thin_path}))
+    full_ctx = make_ctx(maparr_show(), episodes, refsubs=StubRefSubs({1001: full_path}))
 
     thin_result = await plugin.identify(claimed, assets, thin_ctx)
     full_result = await plugin.identify(claimed, assets, full_ctx)
@@ -553,9 +553,9 @@ async def test_thin_refsub_discounts_confidence(tmp_path):
 async def test_refsub_fetches_run_concurrently_and_stay_ordered(tmp_path):
     srt_path = tmp_path / "shared.srt"
     write_srt(srt_path, ["shared content line"])
-    episodes = [make_episode(1, n) for n in range(15, 21)]
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(15, 21)]
     refsubs = StubRefSubs({1000 + n: srt_path for n in range(15, 21)})
-    ctx = make_ctx(make_series(), episodes, refsubs=refsubs)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
     claimed = make_claimed([1017])
     assets = AssetBundle(transcript=make_transcript(["shared content line", "extra"]))
 

@@ -17,8 +17,8 @@ from .conftest import (
     make_candidate,
     make_claimed,
     make_ctx,
-    make_episode,
-    make_series,
+    maparr_episode,
+    maparr_show,
 )
 
 BASE_URL = "https://llm.test/v1"
@@ -42,8 +42,8 @@ def write_srt(path: Path, lines: list[str]) -> None:
 async def test_match_case_single_claimed_candidate(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there", "general kenobi"])
-    episodes = [make_episode(1, n) for n in range(1, 8)]
-    ctx = make_ctx(make_series(), episodes)
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 8)]
+    ctx = make_ctx(maparr_show(), episodes)
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -75,8 +75,8 @@ async def test_match_case_single_claimed_candidate(tmp_path):
 async def test_mislabel_case_two_candidates_with_derived_dispute(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    episodes = [make_episode(1, n) for n in range(1, 8)]
-    ctx = make_ctx(make_series(), episodes)
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 8)]
+    ctx = make_ctx(maparr_show(), episodes)
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -108,8 +108,8 @@ async def test_mislabel_case_two_candidates_with_derived_dispute(tmp_path):
 async def test_multi_ref_candidate_maps_multiple_episode_numbers(tmp_path):
     srt = tmp_path / "S01E05E06.srt"
     write_srt(srt, ["hello there"])
-    episodes = [make_episode(1, n) for n in range(1, 8)]
-    ctx = make_ctx(make_series(), episodes)
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 8)]
+    ctx = make_ctx(maparr_show(), episodes)
     claimed = make_claimed([1005, 1006])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -150,8 +150,8 @@ async def test_cross_season_multi_ref_candidate_survives_intact(tmp_path):
     # so the span now travels through exactly as the model meant it.
     srt = tmp_path / "S01E10.srt"
     write_srt(srt, ["hello there"])
-    episodes = [make_episode(1, n) for n in range(1, 11)] + [make_episode(2, 1)]
-    ctx = make_ctx(make_series(), episodes)
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 11)] + [maparr_episode(2 * 1000 + 1, 2, 1)]
+    ctx = make_ctx(maparr_show(), episodes)
     claimed = make_claimed([1010])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -189,8 +189,8 @@ async def test_cross_season_multi_ref_does_not_disturb_other_candidates(tmp_path
     # claimed episode, so no derived dispute is appended.
     srt = tmp_path / "S01E10.srt"
     write_srt(srt, ["hello there"])
-    episodes = [make_episode(1, n) for n in range(1, 11)] + [make_episode(2, 1)]
-    ctx = make_ctx(make_series(), episodes)
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 11)] + [maparr_episode(2 * 1000 + 1, 2, 1)]
+    ctx = make_ctx(maparr_show(), episodes)
     claimed = make_claimed([1010])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -228,8 +228,8 @@ async def test_derived_dispute_anchors_on_max_confidence_not_rank_order(tmp_path
     # whichever one happened to be listed first.
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    episodes = [make_episode(1, n) for n in range(1, 8)]
-    ctx = make_ctx(make_series(), episodes)
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 8)]
+    ctx = make_ctx(maparr_show(), episodes)
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -259,8 +259,8 @@ async def test_derived_dispute_anchors_on_max_confidence_not_rank_order(tmp_path
 async def test_declared_numbers_recorded_not_penalized(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    episodes = [make_episode(1, n) for n in range(1, 8)]
-    ctx = make_ctx(make_series(), episodes)
+    episodes = [maparr_episode(1 * 1000 + n, 1, n) for n in range(1, 8)]
+    ctx = make_ctx(maparr_show(), episodes)
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -298,7 +298,7 @@ async def test_declared_numbers_recorded_not_penalized(tmp_path):
 async def test_empty_candidates_none_of_these_true_abstains(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [make_episode(1, 5)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 5, 1, 5)])
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -317,7 +317,7 @@ async def test_empty_candidates_none_of_these_true_abstains(tmp_path):
 async def test_empty_candidates_without_none_of_these_abstains(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [make_episode(1, 5)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 5, 1, 5)])
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -336,7 +336,7 @@ async def test_empty_candidates_without_none_of_these_abstains(tmp_path):
 async def test_malformed_json_then_retry_succeeds(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [make_episode(1, 5)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 5, 1, 5)])
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -368,7 +368,7 @@ async def test_malformed_json_then_retry_succeeds(tmp_path):
 async def test_malformed_json_twice_returns_error(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [make_episode(1, 5)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 5, 1, 5)])
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -386,7 +386,7 @@ async def test_malformed_json_twice_returns_error(tmp_path):
 
 
 async def test_abstain_when_no_sub_paths():
-    ctx = make_ctx(make_series(), [make_episode(1, 1)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)])
     claimed = make_claimed([1001])
     assets = AssetBundle(sub_paths=[])
 
@@ -400,7 +400,7 @@ async def test_abstain_when_no_sub_paths():
 async def test_abstain_when_only_image_subs(tmp_path):
     sup = tmp_path / "S01E01.sup"
     sup.write_bytes(b"binary pgs data")
-    ctx = make_ctx(make_series(), [make_episode(1, 1)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)])
     claimed = make_claimed([1001])
     assets = AssetBundle(sub_paths=[str(sup)])
 
@@ -414,7 +414,7 @@ async def test_abstain_when_only_image_subs(tmp_path):
 async def test_abstain_when_no_llm_configured(tmp_path):
     srt = tmp_path / "S01E01.srt"
     write_srt(srt, ["hi"])
-    ctx = make_ctx(make_series(), [make_episode(1, 1)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)])
     claimed = make_claimed([1001])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -431,9 +431,9 @@ async def test_prompt_contains_whole_series_titles_and_synopses(tmp_path):
     # titles must appear even though the file is claimed as S01E02.
     srt = tmp_path / "S01E02.srt"
     write_srt(srt, ["hello there"])
-    episodes = [make_episode(1, n, title=f"Title {n}", synopsis=f"Synopsis {n}") for n in range(1, 4)]
-    episodes += [make_episode(2, 1, title="Season 2 Opener", synopsis="A new season begins.")]
-    ctx = make_ctx(make_series(), episodes)
+    episodes = [maparr_episode(1 * 1000 + n, 1, n, title=f"Title {n}", synopsis=f"Synopsis {n}") for n in range(1, 4)]
+    episodes += [maparr_episode(2 * 1000 + 1, 2, 1, title="Season 2 Opener", synopsis="A new season begins.")]
+    ctx = make_ctx(maparr_show(), episodes)
     claimed = make_claimed([1002])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -465,7 +465,7 @@ async def test_prompt_contains_whole_series_titles_and_synopses(tmp_path):
 async def test_response_format_is_strict_json_schema(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [make_episode(1, 5)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 5, 1, 5)])
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -492,7 +492,7 @@ async def test_http_500_returns_error(tmp_path):
     # exhausts the single configured provider -> surfaces as an error.
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [make_episode(1, 5)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 5, 1, 5)])
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -512,7 +512,7 @@ async def test_http_500_returns_error(tmp_path):
 async def test_empty_choices_returns_error_not_raise(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [make_episode(1, 5)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 5, 1, 5)])
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -533,7 +533,7 @@ async def test_unresolvable_ref_dropped_falls_back_to_derived_dispute(tmp_path):
     # leaves candidates empty, the plugin still abstains (no top candidate).
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [make_episode(1, 5)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 5, 1, 5)])
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -561,7 +561,7 @@ async def test_providers_list_takes_precedence_and_falls_through(tmp_path):
     # attempt recorded in provenance.
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [make_episode(1, 5)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 5, 1, 5)])
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -598,7 +598,7 @@ async def test_malformed_episode_dict_never_raises_out_of_identify(tmp_path):
     # the roster build has to happen inside the never-raises try/except.
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [{"id": 1005, "season_number": 1}])  # missing episode_number
+    ctx = make_ctx(maparr_show(), [{"id": 1005, "season_number": 1}])  # missing episode_number
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 
@@ -613,7 +613,7 @@ async def test_malformed_episode_dict_never_raises_out_of_identify(tmp_path):
 async def test_omits_authorization_header_when_api_key_empty(tmp_path):
     srt = tmp_path / "S01E05.srt"
     write_srt(srt, ["hello there"])
-    ctx = make_ctx(make_series(), [make_episode(1, 5)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 5, 1, 5)])
     claimed = make_claimed([1005])
     assets = AssetBundle(sub_paths=[str(srt)])
 

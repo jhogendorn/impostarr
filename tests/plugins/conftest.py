@@ -83,19 +83,6 @@ def maparr_episode(
     return base
 
 
-def make_series(**overrides: Any) -> dict[str, Any]:
-    """Alias for `maparr_show`, kept so the LLM expert tests read the way
-    they always have."""
-    return maparr_show(**overrides)
-
-
-def make_episode(season: int, episode: int, **overrides: Any) -> dict[str, Any]:
-    """One maparr episode document whose maparr id (and Sonarr id) is
-    `season * 1000 + episode` -- so a test can write the roster ref
-    `e1005` for S01E05 without looking anything up."""
-    return maparr_episode(season * 1000 + episode, season, episode, **overrides)
-
-
 class StubMaparr:
     """In-memory stand-in with `MaparrClient`'s method names and return
     shapes. `find_shows` accepts only the `alt.sonarr` queries production

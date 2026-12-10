@@ -297,23 +297,10 @@ class PhashCorpusEntry(Base):
     # numbers differently -- see `maparr.external_ids_snapshot`.
     external_ids: Mapped[dict] = mapped_column(MutableDict.as_mutable(JSON))
     # The maparr episode ids this frame-hash sequence was identified as.
-    # Nullable only because rows written before contract v2 have none; every
-    # new row sets it.
-    episode_ids: Mapped[list | None] = mapped_column(
-        MutableList.as_mutable(JSON), default=None
-    )
-    # Legacy: season/episodes/numbering_source were the pre-maparr key,
-    # dropped in the cleanup migration (maparr plan Task 9). Nothing reads
-    # or writes them any more -- `pipeline.write_phash_corpus` is the only
-    # writer of this table (the human-verdict path in `api/routes.py` calls
-    # it too), and it sets `episode_ids` and leaves these at their
-    # Python-side defaults.
-    season: Mapped[int] = mapped_column(default=0)
-    episodes: Mapped[list] = mapped_column(MutableList.as_mutable(JSON), default=list)
+    episode_ids: Mapped[list] = mapped_column(MutableList.as_mutable(JSON))
     confidence: Mapped[float] = mapped_column()
-    # Verdict provenance (auto/human...), NOT the legacy numbering source.
+    # Verdict provenance (auto/human...).
     source: Mapped[str] = mapped_column()
-    numbering_source: Mapped[str] = mapped_column(server_default="tvdb")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
     __table_args__ = (CheckConstraint(_enum_check("source", VERDICT_SOURCES), name="source_valid"),)

@@ -198,7 +198,7 @@ class SubsLlmPlugin(IdentifierPlugin):
             logger.exception("subs-llm identify failed")
             return PluginResult(status="error", reason=f"subs-llm failed: {exc}")
 
-        usable, abstain_reason = filter_usable_candidates(result, roster)
+        usable, abstain_reason = filter_usable_candidates(result)
         if abstain_reason is not None:
             # No decision was rendered when the response is completely
             # empty (or every candidate was unusable): a derived dispute
@@ -210,7 +210,7 @@ class SubsLlmPlugin(IdentifierPlugin):
 
         try:
             candidates = build_identified_candidates(
-                result, usable, roster, claimed, {"cue_count": len(cues)}
+                result, usable, claimed, {"cue_count": len(cues)}
             )
         except Exception as exc:
             logger.exception("subs-llm returned an unusable response")

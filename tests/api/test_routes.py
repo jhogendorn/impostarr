@@ -1441,8 +1441,7 @@ def test_job_detail_includes_frame_hash_and_phash_corpus(app):
             PhashCorpusEntry(
                 frame_hash_id=frame_hash.id,
                 external_ids={},
-                season=1,
-                episodes=[1],
+                episode_ids=[1],
                 confidence=0.97,
                 source="auto",
             )

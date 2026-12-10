@@ -100,7 +100,7 @@ live 2026-09-03:
 
 ## Numbering databases (surveyed live 2026-09-03)
 
-Candidate columns for a per-series numbering atlas (see `docs/ROADMAP.md`).
+The numbering systems maparr maps between (`docs/specs/2026-09-03-maparr-design.md`).
 Each was tested against the American Dad ground truth, where TVDB S05E16 is
 "Delorean Story-An" and scene 5x16 is "Bully for Steve" — one query reveals
 which order a database follows.
@@ -126,7 +126,7 @@ which order a database follows.
   `scene_absolute_episode_number`).
 - **AniDB**: anime-only, absolute-numbering-first, registration + strict
   rate limits. The authority anime scene releases actually follow, so an
-  eventual anime atlas column — but Sonarr's anime instances already map
+  candidate anime numbering system for maparr — but Sonarr's anime instances already map
   absolute/scene via TheXEM, so it earns its integration cost only if the
   Mushoku Tensei probe (backlog item 10.3) shows TheXEM gaps.
 

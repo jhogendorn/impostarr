@@ -1,10 +1,9 @@
 """Pins the import-cycle fix from `impostarr/candidates.py` (see its
 docstring for the full rationale): each of these orderings used to raise
 `ImportError: cannot import name '...' from partially initialized module`
-before `NormalizedCandidate` moved out of `normalize.py` into the
-dependency-free `candidates.py` leaf module. Any future import edge from
-`dag/report.py` back into `normalize.py` or `plugins/base.py` reopens the
-cycle and breaks these tests first.
+before `NormalizedCandidate` moved into the dependency-free
+`candidates.py` leaf module. Any future import edge from `dag/report.py`
+into `plugins/base.py` reopens the cycle and breaks these tests first.
 
 Each ordering runs in a fresh subprocess (not `importlib.reload`) because
 the cycle only manifests on a module's *first* import in a process — once
@@ -37,8 +36,8 @@ def test_plugins_then_dag():
     assert result.returncode == 0, result.stderr
 
 
-def test_normalize_then_plugins_judge():
-    result = _run("import impostarr.normalize; import impostarr.plugins.judge")
+def test_candidates_then_plugins_judge():
+    result = _run("import impostarr.candidates; import impostarr.plugins.judge")
     assert result.returncode == 0, result.stderr
 
 

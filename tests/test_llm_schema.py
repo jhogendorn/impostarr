@@ -114,7 +114,7 @@ async def test_declared_numbering_never_used_to_resolve_episode():
 @respx.mock
 async def test_declared_numbers_recorded_never_compared_or_penalized():
     # e688's real numbering is (5, 17); the model declares (5, 3). The
-    # declaration is a "declared"-source number (impostarr.numbering):
+    # declaration is an untrusted declared number:
     # recorded verbatim, never compared against tvdb, never a confidence
     # input -- the old 0.8x penalty fired on correct picks throughout the
     # ground-truth season (docs/american-dad-s05-ground-truth.md).
