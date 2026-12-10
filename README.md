@@ -74,7 +74,10 @@ required: Impostarr refuses to start with it unset. The worker pool waits
 until maparr's health endpoint has answered healthy once, re-polling with a
 capped backoff (5s doubling to 60s) while the API keeps serving;
 `GET /api/v1/status` exposes the latest poll
-(`maparr: {reachable, checked_at, error}`).
+(`maparr: {reachable, checked_at, error}`). A job that finds maparr unreachable mid-run
+(transport error, timeout, 5xx) goes back to `pending` and its worker
+pauses before the next claim; a 4xx, a malformed answer or a Sonarr id
+maparr doesn't know fails the job to `error`.
 
 | Option | Default | Meaning |
 |---|---|---|

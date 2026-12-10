@@ -35,11 +35,13 @@ module is where the two meet, in exactly two places: `_get_series_context`
 (`maparr.episodes_by_sonarr`). Neither guesses -- a Sonarr series or
 episode maparr doesn't know raises `ClaimUnresolvable`, and `process_job`
 fails the job to `error` with that message rather than running a court
-against a claim it couldn't state. `MaparrError` takes the same path --
-the base class, so an outage (`MaparrUnavailable`), a 5xx and a malformed
-body all fail the job rather than falling through to the catch-all as an
-"unexpected pipeline error". The pipeline has no offline mode, per
-`maparr.py`.
+against a claim it couldn't state. A `MaparrError` (4xx, malformed body)
+takes the same path rather than falling through to the catch-all as an
+"unexpected pipeline error". An outage (`MaparrUnavailable`: transport
+error, timeout, 5xx) is not the job's fault: `process_job` releases it
+back to `pending` and returns True so the worker backs off before claiming
+again, instead of draining the whole queue into `error`. The pipeline has
+no offline mode, per `maparr.py`.
 
 Dupe detection (spec: "Dupe check"): frame-hash similarity against other
 files' stored `frame_hashes` is computed and logged (`log.warning`) for
@@ -86,7 +88,7 @@ from impostarr.dag.adapter import sheet_from_ruling
 from impostarr.dag.document import CourtDocument
 from impostarr.dag.executor import JobContext, run_court
 from impostarr.dag.loader import Registry
-from impostarr.maparr import MaparrError, external_ids_snapshot
+from impostarr.maparr import MaparrError, MaparrUnavailable, external_ids_snapshot
 from impostarr.models import Asset, File, FrameHash, Job, PhashCorpusEntry, Verdict
 from impostarr.plugins.base import AssetBundle, ClaimedIdent, SeriesContext
 from impostarr.remediate import Remediator
@@ -551,7 +553,7 @@ def write_phash_corpus(
 # -- top-level -----------------------------------------------------------
 
 
-async def process_job(job_id: int, deps: PipelineDeps) -> None:
+async def process_job(job_id: int, deps: PipelineDeps) -> bool:
     """Run one job through the full pipeline. `deps.worker_id` must already
     hold the job's active lease (the caller's claim) — this function trusts
     that and does not re-validate job status itself.
@@ -561,6 +563,10 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
     than leaving it `active` for the reaper. `jobs.LeaseLost` and
     `asyncio.CancelledError` are re-raised, not swallowed — both are the
     caller's (worker.py's) concern, not a pipeline failure.
+
+    Returns True only when maparr was unreachable and the job went back to
+    `pending` (see module docstring); the caller should wait before its next
+    claim.
     """
     with deps.session_factory() as session:
         job = session.get(Job, job_id)
@@ -570,11 +576,16 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
             try:
                 ctx = await _get_series_context(deps, file.series_id)
                 claimed = await _build_claimed_ident(deps, file, ctx)
+            except MaparrUnavailable as exc:
+                logger.warning("job %s: maparr unreachable, back to pending: %s", job_id, exc)
+                jobs.release(session, job, "pending", deps.worker_id)
+                _publish(deps, job_id, "pending")
+                return True
             except (ClaimUnresolvable, MaparrError) as exc:
                 logger.error("job %s: cannot resolve the claim: %s", job_id, exc)
                 jobs.release(session, job, "error", deps.worker_id)
                 _publish(deps, job_id, "error")
-                return
+                return False
 
             path = Path(file.local_path)
             out_dir = deps.settings.assets_dir / str(file.id)
@@ -590,7 +601,7 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
                 logger.error("job %s: all asset extraction stages failed", job_id)
                 jobs.release(session, job, "error", deps.worker_id)
                 _publish(deps, job_id, "error")
-                return
+                return False
 
             transcript_payload = await _stage_transcript(
                 session, file, audio_asset, deps.transcriber
@@ -702,3 +713,4 @@ async def process_job(job_id: int, deps: PipelineDeps) -> None:
             if job.status == "active":
                 jobs.release(session, job, "error", deps.worker_id)
                 _publish(deps, job_id, "error")
+    return False

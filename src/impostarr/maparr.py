@@ -47,11 +47,12 @@ from impostarr.config import MaparrConfig
 
 
 class MaparrError(Exception):
-    """Non-2xx response other than 404, or a malformed response body."""
+    """4xx response other than 404, or a malformed response body."""
 
 
 class MaparrUnavailable(MaparrError):
-    """Transport failure, timeout, or a non-200 `health()` response."""
+    """Transport failure, timeout, a 5xx, or a non-200 `health()` response:
+    maparr failing rather than the request being wrong, so worth retrying."""
 
 
 @dataclass(frozen=True)
@@ -214,6 +215,10 @@ class MaparrClient:
             raise MaparrUnavailable(f"maparr request failed: {url}: {exc}") from exc
         if response.status_code == 404:
             return _NOT_FOUND
+        if response.status_code >= 500:
+            raise MaparrUnavailable(
+                f"maparr request failed: {url} -> {response.status_code} {response.text}"
+            )
         if response.status_code >= 400:
             raise MaparrError(
                 f"maparr request failed: {url} -> {response.status_code} {response.text}"

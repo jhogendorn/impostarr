@@ -159,12 +159,24 @@ async def test_show_404_returns_none_and_is_not_cached():
 
 
 @respx.mock
-async def test_show_error_status_raises_maparr_error():
+async def test_show_5xx_raises_unavailable():
+    """A 5xx is maparr failing, not the request being wrong: callers retry
+    it like a transport error."""
     respx.get(f"{BASE_URL}/api/v1/show/5").mock(return_value=httpx.Response(500, text="boom"))
     client = make_client()
 
-    with pytest.raises(MaparrError):
+    with pytest.raises(MaparrUnavailable):
         await client.show(5)
+
+
+@respx.mock
+async def test_show_4xx_raises_maparr_error_not_unavailable():
+    respx.get(f"{BASE_URL}/api/v1/show/5").mock(return_value=httpx.Response(400, text="bad"))
+    client = make_client()
+
+    with pytest.raises(MaparrError) as excinfo:
+        await client.show(5)
+    assert not isinstance(excinfo.value, MaparrUnavailable)
 
 
 @respx.mock

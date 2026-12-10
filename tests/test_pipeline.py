@@ -621,33 +621,51 @@ async def test_unknown_episode_fails_the_job_to_error(tmp_path, session_factory)
 
 
 @respx.mock
-@pytest.mark.parametrize(
-    "error",
-    [
-        MaparrUnavailable("maparr request failed"),
-        # A 5xx or a malformed body is a MaparrError but not an outage; it
-        # must take the same path rather than falling through to
-        # process_job's catch-all as an "unexpected pipeline error".
-        MaparrError("maparr response malformed"),
-    ],
-    ids=["unavailable", "malformed"],
-)
-async def test_maparr_error_fails_the_job_to_error(tmp_path, session_factory, error):
-    """No offline mode: a maparr that cannot answer fails the job rather
-    than letting a court run against a claim nobody could state."""
+async def test_maparr_unavailable_returns_the_job_to_pending(tmp_path, session_factory):
+    """An outage (transport error, timeout, 5xx) is not the job's fault: it
+    goes back to `pending` rather than draining the queue into `error`,
+    and process_job tells the worker to back off."""
     maparr = make_maparr()
 
     async def boom(instance, sonarr_series_id):
-        raise error
+        raise MaparrUnavailable("maparr request failed")
 
     maparr.show_by_sonarr = boom
     job_id, _ = make_pending_job(session_factory, tmp_path)
     plugin = register(claimed_only(0.9))
     deps = make_deps(session_factory, tmp_path, [plugin], maparr=maparr)
 
-    await process_job(job_id, deps)
+    deferred = await process_job(job_id, deps)
     await deps.sonarr_client.close()
 
+    assert deferred is True
+    job = get_job(session_factory, job_id)
+    assert job.status == "pending"
+    assert job.claimed_by is None
+    assert job.attempts == 0
+    assert plugin.call_count == 0
+
+
+@respx.mock
+async def test_maparr_error_fails_the_job_to_error(tmp_path, session_factory):
+    """A 4xx or a malformed body is a MaparrError but not an outage: the
+    job fails rather than letting a court run against a claim nobody could
+    state, and rather than falling through to process_job's catch-all as
+    an "unexpected pipeline error"."""
+    maparr = make_maparr()
+
+    async def boom(instance, sonarr_series_id):
+        raise MaparrError("maparr response malformed")
+
+    maparr.show_by_sonarr = boom
+    job_id, _ = make_pending_job(session_factory, tmp_path)
+    plugin = register(claimed_only(0.9))
+    deps = make_deps(session_factory, tmp_path, [plugin], maparr=maparr)
+
+    deferred = await process_job(job_id, deps)
+    await deps.sonarr_client.close()
+
+    assert deferred is False
     assert get_job(session_factory, job_id).status == "error"
     assert plugin.call_count == 0
 
@@ -1230,6 +1248,36 @@ async def test_worker_pool_processes_seeded_job_end_to_end(tmp_path, session_fac
         await deps.sonarr_client.close()
 
     assert get_job(session_factory, job_id).status == "matched"
+
+
+async def test_worker_backs_off_after_a_maparr_outage(tmp_path, session_factory):
+    """A job handed back to `pending` for a maparr outage is the oldest
+    pending job, so a worker that claimed again at once would spin on it."""
+    maparr = make_maparr()
+    calls = []
+
+    async def boom(instance, sonarr_series_id):
+        calls.append(sonarr_series_id)
+        raise MaparrUnavailable("maparr request failed")
+
+    maparr.show_by_sonarr = boom
+    job_id, _ = make_pending_job(session_factory, tmp_path)
+    with session_factory() as session:
+        job = session.get(Job, job_id)
+        job.status = "pending"
+        job.claimed_by = None
+        session.commit()
+    deps = make_deps(session_factory, tmp_path, [register(claimed_only(0.9))], maparr=maparr)
+    pool = WorkerPool({"main": deps}, {}, pool_size=1, lease_timeout_s=5.0)
+    await pool.start()
+    try:
+        await asyncio.sleep(0.3)
+    finally:
+        await pool.stop()
+        await deps.sonarr_client.close()
+
+    assert len(calls) == 1
+    assert get_job(session_factory, job_id).status == "pending"
 
 
 @respx.mock
