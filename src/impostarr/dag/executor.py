@@ -134,7 +134,7 @@ nesting a report doesn't touch it again.
 **`parent_path` is persistence-only, deliberately not a `NodeReport` field.**
 `NodeReport` has no `parent_path` attribute (`dag/report.py`'s contract is
 `node_path`/`label`/`plugin`/`kind`/`status`/`candidates`/`reason`/
-`children`/`stats`, nothing more) -- the in-memory tree already encodes
+`children`/`stats`/`evidence`, nothing more) -- the in-memory tree already encodes
 parentage structurally via `children` nesting, so a per-node parent pointer
 on the object would be redundant, undeclared data that pydantic would
 silently drop from `model_dump()`/round-trips while risking disagreement
@@ -191,6 +191,19 @@ have. Any `stats` a judge set on its own returned report (e.g. `tier`
 re-labelling the running fusion's stats as its own) survives except for
 `duration_s`, which this module always overwrites with its own measurement.
 
+**Candidate scope.** A judge may call `evaluate(scope=...)` on an expert
+child (`docs/specs/2026-09-03-court-vocabulary-design.md`, "The
+candidate-scope seam"). A handle still memoises one task per node: the first
+call fixes the scope, a later call with a different scope (`None` included)
+gets an unpersisted error report instead of a replay, so each node keeps one
+evaluation, one row and one report per run. A scope on a judge node, a scope
+on an expert whose plugin does not `accepts_scope`, and a scope on a
+replayed report are error reports too. `identify()` gets `scope=` only when
+the plugin accepts it. A scoped expert's fingerprint folds in
+`CandidateScope.canonical()` (an unscoped one's payload is unchanged, so
+existing cache rows stay valid), and its report carries
+`evidence["scope"]`, the same canonical form.
+
 **No dry-run.** Courts always execute fully -- experts run, reports persist,
 downstream assets/phash writes happen exactly as they would outside a
 dry-run job. `dry_run` stays a routing/remediation-time concern
@@ -222,6 +235,7 @@ from ..models import PluginResult as PluginResultRow
 from ..plugins.base import (
     AssetBundle,
     Candidate,
+    CandidateScope,
     ClaimedIdent,
     IdentifierPlugin,
     PluginResult,
@@ -296,19 +310,33 @@ class _NodeHandle:
         self.kind = node.kind
         self.started = False
         self._task: asyncio.Task[NodeReport] | None = None
+        self._scope: CandidateScope | None = None
 
-    def start(self) -> None:
+    def start(self, scope: CandidateScope | None = None) -> None:
         """Eagerly schedule this node's evaluation without waiting for
-        anyone to call `evaluate()` -- used for non-`order_sensitive`
-        judges' children."""
+        anyone to call `evaluate()` -- used (unscoped) for
+        non-`order_sensitive` judges' children."""
         self.started = True
         if self._task is None:
-            self._task = asyncio.create_task(self.executor.evaluate_node(self.node, self.parent_path))
+            self._scope = scope
+            self._task = asyncio.create_task(
+                self.executor.evaluate_node(self.node, self.parent_path, scope)
+            )
 
-    async def evaluate(self) -> NodeReport:
-        self.start()
+    async def evaluate(self, *, scope: CandidateScope | None = None) -> NodeReport:
+        if scope is not None and self.node.kind != "expert":
+            return self._error("a scope may be passed only to an expert node")
+        if self._task is not None and scope != self._scope:
+            return self._error("node already evaluated under a different scope")
+        self.start(scope)
         assert self._task is not None
         return await self._task
+
+    def _error(self, reason: str) -> NodeReport:
+        return NodeReport(
+            node_path=self.node.node_path, label=self.label, plugin=self.plugin,
+            kind=self.kind, status="error", reason=reason,
+        )
 
     async def finish(self) -> None:
         """Await this handle's task if one was ever started, else no-op --
@@ -330,7 +358,12 @@ class _ReportHandle:
         self.kind = report.kind
         self._report = report
 
-    async def evaluate(self) -> NodeReport:
+    async def evaluate(self, *, scope: CandidateScope | None = None) -> NodeReport:
+        if scope is not None:
+            return NodeReport(
+                node_path=self._report.node_path, label=self.label, plugin=self.plugin,
+                kind=self.kind, status="error", reason="a replayed report cannot take a scope",
+            )
         return self._report
 
 
@@ -374,10 +407,12 @@ class _Executor:
 
     # -- top-level per-node dispatch -------------------------------------
 
-    async def evaluate_node(self, node: CourtNode, parent_path: str | None) -> NodeReport:
+    async def evaluate_node(
+        self, node: CourtNode, parent_path: str | None, scope: CandidateScope | None = None
+    ) -> NodeReport:
         start = time.monotonic()
         if node.kind == "expert":
-            report, meta = await self._run_expert(node)
+            report, meta = await self._run_expert(node, scope)
         else:
             report, meta = await self._run_judge(node, parent_path)
         duration = time.monotonic() - start
@@ -395,7 +430,13 @@ class _Executor:
 
     # -- expert leaves -----------------------------------------------------
 
-    def _expert_fingerprint(self, plugin_name: str, plugin_version: str, node_config_fp: str) -> str:
+    def _expert_fingerprint(
+        self,
+        plugin_name: str,
+        plugin_version: str,
+        node_config_fp: str,
+        scope: CandidateScope | None = None,
+    ) -> str:
         series_ctx = self.job_ctx.series_ctx
         series_digest = _hash_json(
             {
@@ -414,6 +455,8 @@ class _Executor:
             "claimed": self.job_ctx.claimed.model_dump(mode="json"),
             "series_digest": series_digest,
         }
+        if scope is not None:
+            payload["scope"] = scope.canonical()
         return _hash_json(payload)
 
     def _lookup_cache(self, plugin_name: str, fp: str) -> PluginResult | None:
@@ -460,7 +503,9 @@ class _Executor:
             )
         return scores
 
-    async def _run_expert(self, node: CourtNode) -> tuple[NodeReport, dict[str, Any]]:
+    async def _run_expert(
+        self, node: CourtNode, scope: CandidateScope | None = None
+    ) -> tuple[NodeReport, dict[str, Any]]:
         node_config_fp = _hash_json(node.config)
         loaded = self.registry.experts.get(node.plugin)
         if loaded is None:
@@ -490,16 +535,29 @@ class _Executor:
                 "node_config_fingerprint": node_config_fp, "raw_candidates": None,
             }
 
-        fp = self._expert_fingerprint(plugin.name, plugin.version, node_config_fp)
+        if scope is not None and not plugin_cls.accepts_scope:
+            report = NodeReport(
+                node_path="", plugin=node.plugin, kind="expert", status="error",
+                reason=f"expert {node.plugin!r} does not accept a scope",
+                stats=NodeStats(cached=False),
+            )
+            return report, {
+                "plugin_version": plugin.version, "input_fingerprint": node_config_fp,
+                "node_config_fingerprint": node_config_fp, "raw_candidates": None,
+            }
+
+        fp = self._expert_fingerprint(plugin.name, plugin.version, node_config_fp, scope)
         cached_result = self._lookup_cache(plugin.name, fp)
         served_from_cache = cached_result is not None
         if cached_result is not None:
             result = cached_result
         else:
             try:
-                result = await plugin.identify(
-                    self.job_ctx.claimed, self.job_ctx.assets, self.job_ctx.series_ctx
-                )
+                args = (self.job_ctx.claimed, self.job_ctx.assets, self.job_ctx.series_ctx)
+                if plugin_cls.accepts_scope:
+                    result = await plugin.identify(*args, scope=scope)  # type: ignore[call-arg]
+                else:
+                    result = await plugin.identify(*args)
             except Exception as exc:  # identify() must never raise, but don't trust it
                 logger.exception("expert %s raised during identify", plugin.name)
                 result = PluginResult(status="error", reason=f"plugin raised: {exc!r}")
@@ -509,6 +567,7 @@ class _Executor:
             node_path="", plugin=plugin.name, kind="expert", status=result.status,
             candidates=candidates, reason=result.reason,
             stats=NodeStats(cached=served_from_cache),
+            evidence={"scope": scope.canonical()} if scope is not None else {},
         )
         return report, {
             "plugin_version": plugin.version, "input_fingerprint": fp,

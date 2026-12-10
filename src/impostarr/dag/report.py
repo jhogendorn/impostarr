@@ -26,6 +26,12 @@ Unlike `PluginResult`, `reason` stays optional even for `abstain`/`error`:
 `NodeReport` also covers judges, whose abstain can be self-explanatory from
 their children's reports, though the executor still records reasons where
 it has them.
+
+`evidence` is structured annotation about the node's own process (a gate's
+threshold check, a `check` verdict, the scope an expert was asked under),
+which `reason` (prose) and `CandidateScore.evidence` (per key) cannot carry.
+A non-`ok` report still carries no candidates, but may carry `evidence`:
+that is how a gated or discarded report names what it set aside and why.
 """
 
 from __future__ import annotations
@@ -75,6 +81,7 @@ class NodeReport(BaseModel):
     reason: str | None = None
     children: list[NodeReport] = Field(default_factory=list)
     stats: NodeStats = Field(default_factory=NodeStats)
+    evidence: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _non_ok_has_no_candidates(self) -> NodeReport:

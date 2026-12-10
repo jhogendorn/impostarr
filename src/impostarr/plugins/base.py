@@ -126,6 +126,32 @@ class AssetBundle(BaseModel):
     frame_hashes: dict[str, Any] | None = None
 
 
+class CandidateScope(BaseModel):
+    """The candidates a judge asks a scoped expert about, best first: each a
+    set of maparr episode ids, with optional hint text per candidate (empty,
+    or one entry per candidate). Runtime data a judge builds; never court
+    configuration. See `docs/specs/2026-09-03-court-vocabulary-design.md`,
+    "The candidate-scope seam"."""
+
+    model_config = ConfigDict(frozen=True)
+
+    candidates: tuple[frozenset[int], ...] = Field(min_length=1)
+    hints: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _hint_per_candidate(self) -> CandidateScope:
+        if self.hints and len(self.hints) != len(self.candidates):
+            raise ValueError("hints must be empty or one per candidate")
+        return self
+
+    def canonical(self) -> dict[str, Any]:
+        """Order kept (it is the ranking the expert is asked about), ids sorted."""
+        return {
+            "candidates": [sorted(ids) for ids in self.candidates],
+            "hints": list(self.hints),
+        }
+
+
 class SeriesContext(BaseModel):
     """maparr show/episode documents plus the service handles an expert may
     need.
@@ -172,6 +198,9 @@ class IdentifierPlugin(ABC):
     version: str
     contract_version: int = 1
     config_model: type[BaseModel] | None = None
+    # True: `identify()` also takes a keyword-only `scope: CandidateScope |
+    # None = None` and the executor passes it; False: called without it.
+    accepts_scope: bool = False
 
     def __init__(self, config: BaseModel | None = None) -> None:
         self.config = config

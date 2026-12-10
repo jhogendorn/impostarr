@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from impostarr.config import Settings
-from impostarr.dag.document import CourtNode
+from impostarr.dag.document import CourtDocument, CourtNode
 from impostarr.dag.executor import JobContext, run_court
 from impostarr.dag.loader import Registry
 from impostarr.dag.report import NodeReport
@@ -30,6 +30,7 @@ from impostarr.plugins.base import (
     AssetBundle,
     Candidate,
     CandidateIdent,
+    CandidateScope,
     ClaimedIdent,
     ExternalIds,
     IdentifierPlugin,
@@ -925,3 +926,225 @@ def test_executor_module_never_references_dry_run_identifier():
         for arg in node.args.args
     }
     assert "dry_run" not in (names | attrs | args)
+
+
+# -- behaviour 11: the candidate-scope seam --------------------------------
+
+class ScopedExpert(IdentifierPlugin):
+    """Accepts a scope; answers 0.7 for every scoped candidate (none of them
+    the claim, in these tests) and records each scope it was called with."""
+
+    name = "scoped-expert"
+    version = "1.0.0"
+    accepts_scope = True
+    config_model = FakeExpertConfig
+    seen: ClassVar[list[CandidateScope | None]] = []
+
+    async def identify(
+        self,
+        claimed: ClaimedIdent,
+        assets: AssetBundle,
+        ctx: SeriesContext,
+        *,
+        scope: CandidateScope | None = None,
+    ) -> PluginResult:
+        ScopedExpert.seen.append(scope)
+        ids = [sorted(c) for c in scope.candidates] if scope else [[100]]
+        return PluginResult(
+            status="ok",
+            candidates=[
+                Candidate(confidence=0.7, ident=CandidateIdent(series="claimed", episode_ids=i))
+                for i in ids
+            ],
+        )
+
+
+class ScopingJudge(JudgePlugin):
+    """Calls `evaluate(scope=...)` on its first child once per entry of
+    `scopes` and records what came back; returns the last report's answer."""
+
+    name = "scoping"
+    version = "1.0.0"
+    pure = False
+    order_sensitive = True
+    scoped_children = (0,)
+    config_model = FakeJudgeConfig
+    scopes: ClassVar[list[CandidateScope | None]] = []
+    replay: ClassVar[bool] = False
+    got: ClassVar[list[NodeReport]] = []
+
+    async def weigh(
+        self, children: list[ChildHandle], config: BaseModel, ctx: JudgeContext
+    ) -> NodeReport:
+        for scope in ScopingJudge.scopes:
+            ScopingJudge.got.append(await children[0].evaluate(scope=scope))
+        if ScopingJudge.replay:
+            handle = ctx.handle_for(ScopingJudge.got[0])
+            ScopingJudge.got.append(await handle.evaluate(scope=ScopingJudge.scopes[0]))
+        return NodeReport(
+            node_path="", plugin=self.name, kind="judge", status="abstain",
+            reason="probe", children=ScopingJudge.got[:1],
+        )
+
+
+@pytest.fixture(autouse=True)
+def _reset_scoping():
+    ScopedExpert.seen = []
+    ScopingJudge.scopes = []
+    ScopingJudge.replay = False
+    ScopingJudge.got = []
+
+
+def _scoped_registry() -> Registry:
+    experts = [
+        LoadedPlugin(plugin=FakeExpert(), config=None),
+        LoadedPlugin(plugin=ScopedExpert(), config=None),
+    ]
+    return Registry(
+        experts={e.plugin.name: e for e in experts},
+        judges={"scoping": ScopingJudge(), "gather-two": GatherJudge()},
+    )
+
+
+def _scoping_doc(child: CourtNode) -> CourtDocument:
+    return CourtDocument(name="t", root=_node("court[0]", "judge", "scoping", hears=[child]))
+
+
+def _scoped_child(plugin: str = "scoped-expert") -> CourtNode:
+    return _node("court[0].hears[0]", "expert", plugin)
+
+
+SCOPE_200 = CandidateScope(candidates=(frozenset({200}),))
+
+
+async def test_scope_reaches_accepting_expert_and_is_recorded_on_its_report(session_factory):
+    job_id = make_job(session_factory)
+    ScopingJudge.scopes = [SCOPE_200]
+    await run_court(_scoping_doc(_scoped_child()), _scoped_registry(), make_job_ctx(job_id),
+                    session_factory)
+
+    assert ScopedExpert.seen == [SCOPE_200]
+    (report,) = ScopingJudge.got
+    assert report.status == "ok"
+    assert report.evidence == {"scope": {"candidates": [[200]], "hints": []}}
+    # Claimed-key rule unchanged: scoped to a non-claimed candidate, the
+    # executor still stamps the derived zero on the claim.
+    claimed = [c for c in report.candidates if c.evidence.get("claimed")]
+    assert [(c.confidence, c.derived) for c in claimed] == [(0.0, True)]
+
+
+async def test_unscoped_accepting_expert_gets_no_scope_and_no_scope_evidence(session_factory):
+    job_id = make_job(session_factory)
+    ScopingJudge.scopes = [None]
+    await run_court(_scoping_doc(_scoped_child()), _scoped_registry(), make_job_ctx(job_id),
+                    session_factory)
+
+    assert ScopedExpert.seen == [None]
+    assert ScopingJudge.got[0].evidence == {}
+
+
+async def test_scope_on_non_accepting_expert_is_an_error_report(session_factory):
+    job_id = make_job(session_factory)
+    ScopingJudge.scopes = [SCOPE_200]
+    await run_court(_scoping_doc(_scoped_child("fake-expert")), _scoped_registry(),
+                    make_job_ctx(job_id), session_factory)
+
+    (report,) = ScopingJudge.got
+    assert report.status == "error"
+    assert "does not accept a scope" in (report.reason or "")
+    assert CALL_LOG == []
+
+
+async def test_scope_on_judge_node_is_an_error_report(session_factory):
+    job_id = make_job(session_factory)
+    ScopingJudge.scopes = [SCOPE_200]
+    child = _node("court[0].hears[0]", "judge", "gather-two",
+                  hears=[_node("court[0].hears[0].hears[0]", "expert", "fake-expert")])
+    await run_court(_scoping_doc(child), _scoped_registry(), make_job_ctx(job_id),
+                    session_factory)
+
+    (report,) = ScopingJudge.got
+    assert report.status == "error"
+    assert "only to an expert node" in (report.reason or "")
+    assert CALL_LOG == []
+
+
+async def test_second_evaluate_with_a_different_scope_errors_same_scope_replays(
+    session_factory,
+):
+    job_id = make_job(session_factory)
+    other = CandidateScope(candidates=(frozenset({300}),))
+    ScopingJudge.scopes = [SCOPE_200, SCOPE_200, other, None]
+    await run_court(_scoping_doc(_scoped_child()), _scoped_registry(), make_job_ctx(job_id),
+                    session_factory)
+
+    first, same, different, unscoped = ScopingJudge.got
+    assert same is first
+    for report in (different, unscoped):
+        assert report.status == "error"
+        assert report.reason == "node already evaluated under a different scope"
+    assert ScopedExpert.seen == [SCOPE_200]
+    rows = [r for r in rows_for(session_factory, job_id) if r.node_path == "court[0].hears[0]"]
+    assert len(rows) == 1
+
+
+async def test_report_handle_refuses_a_scope(session_factory):
+    job_id = make_job(session_factory)
+    ScopingJudge.scopes = [None]
+    ScopingJudge.replay = True
+    # replay with scopes[0] (None) must pass through verbatim...
+    await run_court(_scoping_doc(_scoped_child()), _scoped_registry(), make_job_ctx(job_id),
+                    session_factory)
+    assert ScopingJudge.got[1] is ScopingJudge.got[0]
+
+    # ...and with a scope it must refuse.
+    ScopingJudge.got = []
+    ScopingJudge.scopes = [SCOPE_200]
+    await run_court(_scoping_doc(_scoped_child()), _scoped_registry(),
+                    make_job_ctx(job_id), session_factory)
+    assert ScopingJudge.got[1].status == "error"
+    assert "replayed report" in (ScopingJudge.got[1].reason or "")
+
+
+async def _fingerprint(session_factory, job_id: int, scope: CandidateScope | None) -> str:
+    ScopingJudge.scopes = [scope]
+    ScopingJudge.got = []
+    await run_court(_scoping_doc(_scoped_child()), _scoped_registry(), make_job_ctx(job_id),
+                    session_factory)
+    rows = [r for r in rows_for(session_factory, job_id) if r.node_path == "court[0].hears[0]"]
+    return max(rows, key=lambda r: r.id).input_fingerprint
+
+
+async def test_scope_joins_the_fingerprint_in_order(session_factory):
+    job_id = make_job(session_factory)
+    a, b = frozenset({200}), frozenset({300, 301})
+    fps = [
+        await _fingerprint(session_factory, job_id, scope)
+        for scope in (
+            None,
+            CandidateScope(candidates=(a, b)),
+            CandidateScope(candidates=(b, a)),
+            CandidateScope(candidates=(a, b), hints=("x", "y")),
+            CandidateScope(candidates=(a, frozenset({301, 300}))),
+        )
+    ]
+    assert len(set(fps[:4])) == 4
+    assert fps[4] == fps[1]  # a frozenset is serialised sorted
+
+
+async def test_same_scope_is_served_from_cache(session_factory):
+    job_id = make_job(session_factory)
+    ctx = make_job_ctx(job_id)
+    ScopingJudge.scopes = [SCOPE_200]
+    await run_court(_scoping_doc(_scoped_child()), _scoped_registry(), ctx, session_factory)
+    ScopingJudge.got = []
+    await run_court(_scoping_doc(_scoped_child()), _scoped_registry(), ctx, session_factory)
+
+    assert ScopedExpert.seen == [SCOPE_200]
+    assert ScopingJudge.got[0].stats.cached is True
+    assert ScopingJudge.got[0].evidence["scope"] == {"candidates": [[200]], "hints": []}
+
+
+def test_candidate_scope_hints_match_candidates():
+    with pytest.raises(ValueError):
+        CandidateScope(candidates=(frozenset({1}),), hints=("a", "b"))

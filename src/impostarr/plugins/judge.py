@@ -48,17 +48,22 @@ from typing import ClassVar, Protocol, runtime_checkable
 from pydantic import BaseModel
 
 from ..dag import NodeReport
+from .base import CandidateScope
 
 
 @runtime_checkable
 class ChildHandle(Protocol):
-    """Executor-owned handle to one child node, as seen by a judge."""
+    """Executor-owned handle to one child node, as seen by a judge.
+
+    `evaluate(scope=...)` asks an expert child about those candidates only;
+    the first call fixes the node's scope for the run, and a later call with
+    a different one gets an error report rather than a replay."""
 
     label: str | None
     plugin: str
     kind: str
 
-    async def evaluate(self) -> NodeReport: ...
+    async def evaluate(self, *, scope: CandidateScope | None = None) -> NodeReport: ...
 
 
 @runtime_checkable
@@ -90,12 +95,17 @@ class JudgePlugin(ABC):
     they're given (executor-verified); `order_sensitive` judges depend on
     the order children are heard in (e.g. `tier`, `fallback`) and may leave
     later children unevaluated.
+
+    `scoped_children` names the positions in `hears` this judge may call
+    `evaluate(scope=...)` on; the court loader requires each to be an expert
+    whose plugin `accepts_scope`, and the judge to be `order_sensitive`.
     """
 
     name: str
     version: str
     pure: ClassVar[bool]
     order_sensitive: ClassVar[bool]
+    scoped_children: ClassVar[tuple[int, ...]] = ()
     config_model: ClassVar[type[BaseModel]]
 
     @abstractmethod

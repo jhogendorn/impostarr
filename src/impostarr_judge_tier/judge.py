@@ -28,10 +28,9 @@ candidates, stats): the fused judge already did the real work, and its
 candidates already carry the claimed-flag evidence for any judge further up
 the tree (e.g. another tier) to read. `reason` carries tier-specific
 metadata (fuse_with, satisfied_when, how many of how many children were
-heard, and why it stopped) since `NodeReport` has no report-level evidence
-field to merge structured annotations into -- only `CandidateScore.evidence`
-does, and that per-candidate slot is reserved for what was actually
-measured/derived about that one key, not the tiering process itself.
+heard, and why it stopped): it predates `NodeReport.evidence`, and the
+per-candidate `CandidateScore.evidence` slot is reserved for what was
+actually measured/derived about that one key, not the tiering process itself.
 """
 
 from __future__ import annotations

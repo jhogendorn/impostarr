@@ -119,3 +119,11 @@ def test_skipped_report_rejects_children():
             candidates=[],
             children=[child],
         )
+
+
+def test_report_evidence_defaults_empty_and_round_trips():
+    report = NodeReport(node_path="court[0]", plugin="gate", kind="judge", status="abstain")
+    assert report.evidence == {}
+
+    gated = report.model_copy(update={"evidence": {"gated": {"confidence": 0.4}}})
+    assert NodeReport.model_validate(gated.model_dump(mode="json")) == gated

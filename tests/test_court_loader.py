@@ -944,3 +944,86 @@ def test_load_court_from_path_bad_grammar_wrapped_as_court_loader_error(tmp_path
         load_court_from_path(path, _registry())
 
     assert str(path) in str(exc_info.value)
+
+
+# -- scoped_children: who may scope ---------------------------------------
+
+
+class FakeScopedExpertPlugin(FakeExpertPlugin):
+    name = "fake-scoped-expert"
+    accepts_scope = True
+
+
+class FakeScopingJudge(FakeJudgePlugin):
+    name = "fake-scoping-judge"
+    pure = False
+    order_sensitive = True
+    scoped_children = (1,)
+
+
+class FakeEagerScopingJudge(FakeScopingJudge):
+    name = "fake-eager-scoping-judge"
+    order_sensitive = False
+
+
+def _scoping_registry() -> Registry:
+    experts = [
+        LoadedPlugin(plugin=FakeExpertPlugin(), config=None),
+        LoadedPlugin(plugin=FakeScopedExpertPlugin(), config=None),
+    ]
+    judges = {
+        j.name: j
+        for j in (FakeJudgePlugin(), FakeScopingJudge(), FakeEagerScopingJudge())
+    }
+    return build_registry(experts, judges)
+
+
+def _scoping_court(tmp_path: Path, judge: str, second: str) -> Path:
+    path = tmp_path / "court.yml"
+    path.write_text(
+        textwrap.dedent(
+            f"""\
+            name: default
+            court:
+              - judge: {judge}
+                hears:
+                  - expert: fake-expert
+                  - {second}
+            """
+        )
+    )
+    return path
+
+
+def test_scoped_child_that_accepts_scope_loads(tmp_path):
+    path = _scoping_court(tmp_path, "fake-scoping-judge", "expert: fake-scoped-expert")
+    assert load_court_from_path(path, _scoping_registry()).root.plugin == "fake-scoping-judge"
+
+
+@pytest.mark.parametrize(
+    ("judge", "second", "message"),
+    [
+        ("fake-scoping-judge", "expert: fake-expert", "does not accept a scope"),
+        (
+            "fake-scoping-judge",
+            "{judge: fake-judge, hears: [{expert: fake-scoped-expert}]}",
+            "must be an expert node",
+        ),
+        ("fake-eager-scoping-judge", "expert: fake-scoped-expert", "order_sensitive"),
+    ],
+)
+def test_scoped_child_refused(tmp_path, judge, second, message):
+    path = _scoping_court(tmp_path, judge, second)
+    with pytest.raises(CourtLoaderError) as exc_info:
+        load_court_from_path(path, _scoping_registry())
+    assert "court[0]" in str(exc_info.value)
+    assert message in str(exc_info.value)
+
+
+def test_missing_scoped_child_refused(tmp_path):
+    path = tmp_path / "court.yml"
+    path.write_text("name: default\ncourt:\n  - judge: fake-scoping-judge\n    hears:\n"
+                    "      - expert: fake-expert\n")
+    with pytest.raises(CourtLoaderError) as exc_info:
+        load_court_from_path(path, _scoping_registry())
+    assert "must be an expert node" in str(exc_info.value)

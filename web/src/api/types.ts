@@ -210,6 +210,9 @@ export interface NodeReportNode {
   reason: string | null
   children: NodeReportNode[]
   stats: NodeStats
+  /** Structured notes on the node's own process (a gate's check, a `check`
+   * verdict, an expert's scope). Optional: rulings stored before it existed lack it. */
+  evidence?: Record<string, unknown>
 }
 
 /** maparr episode ids, picked out of `series_episodes` client-side. */
