@@ -17,12 +17,15 @@ transcript; expect errors") ahead of the transcript itself, so the model
 doesn't over-trust exact wording the way it reasonably would for real
 subtitles.
 
-Segment cap: only the first `max_segments` transcript segments (default
-100) are sent, mirroring subs-llm's `max_cues` -- keeps the prompt bounded
-for long transcripts without materially hurting identification (episode-
-identifying content tends to appear early: cold opens, title cards,
-recaps). `segment_count` is this plugin's `extra_evidence` contribution to
-`build_identified_candidates` (subs-llm's equivalent is `cue_count`).
+Evidence selection: the whole transcript is sent when it has at most
+`max_segments` segments (default 400, so a normal episode goes whole); over
+that, `impostarr.llm.sample_blocks` takes 4 evenly spaced contiguous blocks
+with a gap marker between them. The earlier head-only cut (first 100
+segments) was measured to keep just the cold open and theme song every
+episode shares, not the episode-identifying content. `segment_count` is the
+number of segments actually sent (this plugin's `extra_evidence` for
+`build_identified_candidates`; subs-llm's equivalent is `cue_count`),
+`segment_total` the number available.
 
 Abstains when there's no transcript, or fewer than `min_segments` (default
 20) segments -- mirrors whisper-subs' own `min_lines` guard and subs-llm's
@@ -54,6 +57,8 @@ from impostarr.llm import (
     build_identified_candidates,
     filter_usable_candidates,
     identify_episode,
+    render_blocks,
+    sample_blocks,
 )
 from impostarr.plugins.base import (
     AssetBundle,
@@ -78,7 +83,8 @@ class TranscriptLlmConfig(BaseModel):
     base_url: str = DEFAULT_BASE_URL
     model: str = "gpt-4o-mini"
     api_key: str = ""
-    max_segments: int = Field(default=100, ge=1)
+    # Budget: most segments sent. Over it, 4 evenly spaced blocks (never the head).
+    max_segments: int = Field(default=400, ge=4)
     min_segments: int = Field(default=20, ge=1)
     timeout_s: float = Field(default=60, gt=0)
     # Ordered provider failover list; takes precedence over base_url/model/
@@ -94,7 +100,7 @@ class TranscriptLlmConfig(BaseModel):
 
 class TranscriptLlmPlugin(IdentifierPlugin):
     name = "transcript-llm"
-    version = "3.0.0"
+    version = "3.1.0"
     contract_version = 2
     config_model = TranscriptLlmConfig
 
@@ -125,8 +131,9 @@ class TranscriptLlmPlugin(IdentifierPlugin):
         if not self.config.providers and not self.config.api_key and self.config.base_url == DEFAULT_BASE_URL:
             return PluginResult(status="abstain", reason="no LLM configured")
 
-        segments = segments[: self.config.max_segments]
-        transcript_text = "\n".join(seg.get("text", "").strip() for seg in segments)
+        texts = [seg.get("text", "").strip() for seg in segments]
+        blocks = sample_blocks(texts, self.config.max_segments)
+        transcript_text = render_blocks(blocks)
         evidence_text = f"{_ASR_DISCLAIMER}\n\n{transcript_text}"
         series_title = ctx.series.get("title", "the series")
 
@@ -159,7 +166,7 @@ class TranscriptLlmPlugin(IdentifierPlugin):
 
         try:
             candidates = build_identified_candidates(
-                result, usable, claimed, {"segment_count": len(segments)}
+                result, usable, claimed, {"segment_count": sum(len(b) for b in blocks), "segment_total": len(segments)}
             )
         except Exception as exc:
             logger.exception("transcript-llm returned an unusable response")

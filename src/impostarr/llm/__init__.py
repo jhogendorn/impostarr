@@ -23,6 +23,7 @@ from impostarr.llm.client import (
 )
 from impostarr.llm.identify import (
     CONFIDENCE_RUBRIC,
+    GAP_MARKER,
     IdentificationResult,
     IdentifiedCandidate,
     Roster,
@@ -34,10 +35,13 @@ from impostarr.llm.identify import (
     clamp01,
     filter_usable_candidates,
     identify_episode,
+    render_blocks,
+    sample_blocks,
 )
 
 __all__ = [
     "CONFIDENCE_RUBRIC",
+    "GAP_MARKER",
     "_JSON_REMINDER",
     "IdentificationResult",
     "IdentifiedCandidate",
@@ -55,4 +59,6 @@ __all__ = [
     "clamp01",
     "filter_usable_candidates",
     "identify_episode",
+    "render_blocks",
+    "sample_blocks",
 ]

@@ -631,3 +631,36 @@ async def test_omits_authorization_header_when_api_key_empty(tmp_path):
 
     assert result.status == "ok"
     assert "authorization" not in {h.lower() for h in route.calls[0].request.headers}
+
+
+async def _sent_cues(tmp_path, n, **cfg):
+    srt = tmp_path / "S01E01.srt"
+    write_srt(srt, [f"cue number {i}" for i in range(n)])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1001, 1, 1)])
+    route = respx.post(f"{BASE_URL}/chat/completions").mock(
+        return_value=llm_response(
+            {"candidates": [make_candidate(["e1001"], 0.5, season=1, episode=1, quotes=["r"])],
+             "none_of_these": False}
+        )
+    )
+    plugin = SubsLlmPlugin(make_config(**cfg))
+    result = await plugin.identify(make_claimed([1001]), AssetBundle(sub_paths=[str(srt)]), ctx)
+    return result, json.loads(route.calls[0].request.content)["messages"][1]["content"]
+
+
+@respx.mock
+async def test_whole_subtitle_file_sent_under_budget(tmp_path):
+    result, user = await _sent_cues(tmp_path, 300)
+    ev = result.candidates[0].evidence
+    assert ev["cue_count"] == 300 and ev["cue_total"] == 300
+    assert "cue number 299" in user and "[...]" not in user
+
+
+@respx.mock
+async def test_over_budget_sends_four_spaced_blocks_not_the_head(tmp_path):
+    result, user = await _sent_cues(tmp_path, 1000, max_cues=100)
+    ev = result.candidates[0].evidence
+    assert ev["cue_count"] == 100 and ev["cue_total"] == 1000
+    assert user.count("\n[...]\n") == 3
+    assert "cue number 0\n" in user and "cue number 999" in user
+    assert "cue number 500\n" not in user

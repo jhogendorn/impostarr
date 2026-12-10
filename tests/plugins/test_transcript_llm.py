@@ -440,29 +440,41 @@ async def test_prompt_contains_whole_series_titles_synopses_and_asr_disclaimer()
     assert "line 0" in user_prompt
 
 
-@respx.mock
-async def test_prompt_capped_at_max_segments():
-    transcript = make_transcript([f"segment number {i}" for i in range(150)])
+async def _sent_segments(lines, **cfg):
     ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)])
-    claimed = make_claimed([1001])
-    assets = AssetBundle(transcript=transcript)
-
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
             {"candidates": [make_candidate(["e1001"], 0.5, season=1, episode=1, quotes=["r"])],
              "none_of_these": False}
         )
     )
+    plugin = TranscriptLlmPlugin(make_config(**cfg))
+    result = await plugin.identify(
+        make_claimed([1001]), AssetBundle(transcript=make_transcript(lines)), ctx
+    )
+    user_prompt = json.loads(route.calls[0].request.content)["messages"][1]["content"]
+    return result, user_prompt
 
-    plugin = TranscriptLlmPlugin(make_config(max_segments=100))
-    result = await plugin.identify(claimed, assets, ctx)
 
-    assert result.status == "ok"
-    assert result.candidates[0].evidence["segment_count"] == 100
-    body = json.loads(route.calls[0].request.content)
-    user_prompt = body["messages"][1]["content"]
-    assert "segment number 99" in user_prompt
-    assert "segment number 100" not in user_prompt
+@respx.mock
+async def test_whole_transcript_sent_under_budget():
+    result, user_prompt = await _sent_segments([f"segment number {i}" for i in range(150)])
+    assert result.candidates[0].evidence["segment_count"] == 150
+    assert result.candidates[0].evidence["segment_total"] == 150
+    assert "segment number 0\n" in user_prompt and "segment number 149" in user_prompt
+    assert "[...]" not in user_prompt
+
+
+@respx.mock
+async def test_over_budget_sends_four_spaced_blocks_not_the_head():
+    result, user_prompt = await _sent_segments(
+        [f"segment number {i}" for i in range(1000)], max_segments=100
+    )
+    ev = result.candidates[0].evidence
+    assert ev["segment_count"] == 100 and ev["segment_total"] == 1000
+    assert user_prompt.count("\n[...]\n") == 3
+    assert "segment number 0\n" in user_prompt and "segment number 999" in user_prompt
+    assert "segment number 500\n" not in user_prompt  # gap between blocks 2 and 3
 
 
 @respx.mock

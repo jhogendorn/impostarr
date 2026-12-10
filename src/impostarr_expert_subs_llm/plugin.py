@@ -63,6 +63,14 @@ episode-JSON shape validator now lives inside `impostarr.llm.identify_episode`
 itself (`_identification_json_valid`), so a syntactically-valid-but-wrong-
 shape reply still triggers the retry instead of failing outright.
 
+Evidence selection: the whole subtitle file is sent when it has at most
+`max_cues` cues (default 600, so a normal episode goes whole); over that,
+`impostarr.llm.sample_blocks` takes 4 evenly spaced contiguous blocks with
+a gap marker between them. The earlier head-only cut (first 80 cues) was
+measured to keep just the cold open and theme song every episode shares,
+not the episode-identifying content. `cue_count` is the number of cues
+actually sent, `cue_total` the number available.
+
 Identification itself is delegated to `impostarr.llm.identify_episode` (the
 whole-series opaque-ref roster + strict schema + ref-authoritative
 resolution engine shared with `transcript-llm`): this module's job is only
@@ -103,6 +111,8 @@ from impostarr.llm import (
     build_identified_candidates,
     filter_usable_candidates,
     identify_episode,
+    render_blocks,
+    sample_blocks,
 )
 from impostarr.plugins.base import (
     AssetBundle,
@@ -123,7 +133,8 @@ class SubsLlmConfig(BaseModel):
     base_url: str = DEFAULT_BASE_URL
     model: str = "gpt-4o-mini"
     api_key: str = ""
-    max_cues: int = Field(default=80, ge=1)
+    # Budget: most cues sent. Over it, 4 evenly spaced blocks (never the head).
+    max_cues: int = Field(default=600, ge=4)
     timeout_s: float = Field(default=60, gt=0)
     # Ordered provider failover list; takes precedence over base_url/model/
     # api_key above when set (those remain the single-provider degenerate
@@ -145,7 +156,7 @@ def _first_srt(sub_paths: list[str]) -> str | None:
 
 class SubsLlmPlugin(IdentifierPlugin):
     name = "subs-llm"
-    version = "3.0.0"
+    version = "3.1.0"
     contract_version = 2
     config_model = SubsLlmConfig
 
@@ -176,8 +187,10 @@ class SubsLlmPlugin(IdentifierPlugin):
             return PluginResult(status="abstain", reason="no LLM configured")
 
         srt_text = Path(srt_path).read_text(encoding="utf-8", errors="replace")
-        cues = parse_srt(srt_text)[: self.config.max_cues]
-        cue_text = "\n".join(cues)
+        all_cues = parse_srt(srt_text)
+        blocks = sample_blocks(all_cues, self.config.max_cues)
+        cue_text = render_blocks(blocks)
+        cue_count = sum(len(b) for b in blocks)
         series_title = ctx.series.get("title", "the series")
 
         try:
@@ -210,7 +223,7 @@ class SubsLlmPlugin(IdentifierPlugin):
 
         try:
             candidates = build_identified_candidates(
-                result, usable, claimed, {"cue_count": len(cues)}
+                result, usable, claimed, {"cue_count": cue_count, "cue_total": len(all_cues)}
             )
         except Exception as exc:
             logger.exception("subs-llm returned an unusable response")

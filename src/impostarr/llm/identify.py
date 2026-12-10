@@ -19,6 +19,27 @@ from impostarr.plugins.base import Candidate, CandidateIdent, ClaimedIdent
 
 logger = logging.getLogger(__name__)
 
+# Line placed between sampled blocks so the model does not read two blocks as
+# continuous dialogue.
+GAP_MARKER = "[...]"
+
+
+def sample_blocks[T](items: list[T], budget: int, blocks: int = 4) -> list[list[T]]:
+    """Evidence selection shared by both LLM experts. At most `budget` items:
+    everything (one block) when it fits, else `blocks` contiguous blocks of
+    `budget // blocks` items, evenly spaced so the first starts at the head
+    and the last ends at the tail. Never the head alone: the cold open and
+    theme song every episode shares are what a head cut keeps."""
+    if len(items) <= budget:
+        return [items]
+    size = budget // blocks
+    starts = [round(i * (len(items) - size) / (blocks - 1)) for i in range(blocks)]
+    return [items[s : s + size] for s in starts]
+
+
+def render_blocks(blocks: list[list[str]]) -> str:
+    return f"\n{GAP_MARKER}\n".join("\n".join(b) for b in blocks)
+
 
 class RosterEntry(BaseModel):
     """One roster episode's identity: its maparr episode id, and nothing

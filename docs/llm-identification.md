@@ -80,6 +80,19 @@ confident mismatch.
 - **Do not scope the candidate list to the claimed season.** It leaks the
   answer's neighbourhood and makes cross-season misplacement undetectable.
 
+## Evidence selection
+
+Both LLM experts send everything they receive when it fits a budget
+(`max_cues` = 600 subtitle cues for subs-llm, `max_segments` = 400 transcript
+segments for transcript-llm; a normal episode fits). Over budget they send 4
+contiguous blocks of `budget // 4` items, evenly spaced from the start to the
+end, separated by a `[...]` line so the model does not read two blocks as
+continuous dialogue. The earlier head-only cut (first 80 cues / 100 segments)
+was measured on 20 labelled files and kept the cold open and theme song every
+episode shares, which is not where the identifying content is. The evidence
+reports `cue_count`/`segment_count` (sent) and `cue_total`/`segment_total`
+(available).
+
 ## Interpreting the American Dad trial
 
 17 of 20 episodes landed in quarantine. Two independent defects produced

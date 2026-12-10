@@ -99,6 +99,7 @@ experts:
     base_url: http://ollama:11434/v1
     model: llama3
     api_key: CHANGE_ME
+    max_cues: 600 # most cues sent; over it, 4 evenly spaced blocks
     # Example: any OpenAI-compatible endpoint works here (Ollama,
     # LocalAI, llama.cpp server, vLLM) — no API key needed for a local
     # Ollama instance.
@@ -131,7 +132,7 @@ experts:
     model: llama3
     api_key: CHANGE_ME
     min_segments: 20 # minimum transcript segments required to attempt identification
-    max_segments: 100 # transcript segments sent per request
+    max_segments: 400 # most segments sent; over it, 4 evenly spaced blocks
     # Same config shape as subs-llm above (base_url/model/api_key as
     # the single-provider case, or an equivalent `providers:` failover
     # list) -- identifies from the whisper transcript instead of
