@@ -61,9 +61,10 @@ thresholds:
 
 # Which installed court (impostarr.courts entry point) decides which
 # experts/judges run and how their opinions fuse into the score
-# `thresholds` above routes on. "default" ships in the image and
-# reproduces the original engine's behaviour: logodds fusion with outlier
-# rejection over all three bundled experts, no tiers. See
+# `thresholds` above routes on. "default" ships in the image: a
+# claim-first tier court (whisper-subs, then subs-llm, then transcript-llm),
+# stopping once the claimed episode reaches the 0.8 routing bar; unheard
+# experts are recorded as skipped. See
 # docs/specs/2026-08-19-court-design.md for the court document format and
 # docs/scoring.md for the logodds judge's fusion/outlier-rejection
 # rationale. Install a different court (e.g. a community
@@ -149,6 +150,24 @@ refsubs:
   # detected language first) -- so a Japanese-audio file is compared
   # against Japanese subs instead of always assuming English.
   languages: ["en"]
+  # Providers tried in this order, fed the subtitle links maparr puts on each
+  # episode document. gestdown (an addic7ed proxy) needs no key and has no
+  # quota; opensubtitles needs api_key/username/password above and is skipped
+  # silently without them, so a gestdown-only deployment just leaves them null.
+  providers: ["gestdown", "opensubtitles"]
+
+# maparr owns episode numbering (tvdb/tvmaze/scene/addic7ed/sonarr/...) for
+# every downstream expert. Required: Impostarr has no fallback mode -- an
+# empty url refuses to start.
+maparr:
+  url: http://maparr:8585
+  # Sent as X-Api-Key on every maparr request except health.
+  api_key: CHANGE_ME
+  # How long MaparrClient memoises a successful document lookup before
+  # re-fetching it.
+  cache_ttl_s: 600
+  # Per-request HTTP timeout.
+  timeout_s: 5.0
 
 # Identity/audit layer. Impostarr does not currently have a requirement for
 # access control: all actions are admin actions. Users who need

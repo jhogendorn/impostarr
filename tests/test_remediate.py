@@ -14,9 +14,11 @@ from impostarr import jobs
 from impostarr.config import Settings, SonarrInstance, TrashConfig
 from impostarr.db import init_db, make_session_factory
 from impostarr.jobs import claim_next
+from impostarr.maparr import MaparrError
 from impostarr.models import File, Instance, Job, TrashItem, Verdict
 from impostarr.remediate import MUTATING_STEPS, Remediator, _is_mutating_entry, _was_interrupted
 from impostarr.sonarr import SonarrClient
+from tests.plugins.conftest import StubMaparr, maparr_episode, maparr_show
 
 BASE_URL = "http://sonarr.test:8989"
 API_URL = f"{BASE_URL}/api/v3"
@@ -163,6 +165,16 @@ def episode_json(id_, *, season_number=1, episode_number=1, episode_file_id=0, h
     }
 
 
+def make_maparr(*docs: dict) -> StubMaparr:
+    return StubMaparr(maparr_show(), list(docs))
+
+
+# Identity-mapped (maparr id 9777 -> Sonarr id 777, S01E03) default for the
+# pre-existing remap tests below, none of which care about translation
+# content -- only the tests under "-- maparr translation --" do.
+DEFAULT_MAPARR = make_maparr(maparr_episode(9777, 1, 3, sonarr_id=777))
+
+
 # -- replace ------------------------------------------------------------
 
 
@@ -187,7 +199,7 @@ async def test_replace_with_grab_history_calls_three_apis_in_order_and_remediate
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.replace(job, WORKER_ID)
 
     assert history_route.called
@@ -225,7 +237,7 @@ async def test_replace_without_grab_history_calls_two_apis_and_notes_unblocklist
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.replace(job, WORKER_ID)
 
     assert not history_route.called
@@ -255,7 +267,7 @@ async def test_replace_delete_failure_stops_sequence_and_quarantines(tmp_path, s
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.replace(job, WORKER_ID)
 
     assert not command_route.called
@@ -276,7 +288,7 @@ async def test_remap_happy_path_hardlinks_and_imports(tmp_path, session_factory)
     job_id, local_path = make_active_job(
         session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
     )
-    target_ids = frozenset({777})
+    target_ids = frozenset({9777})
 
     episodes_route = respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
         return_value=httpx.Response(
@@ -315,7 +327,7 @@ async def test_remap_happy_path_hardlinks_and_imports(tmp_path, session_factory)
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     assert staged_path.exists()
@@ -354,7 +366,7 @@ async def test_remap_manual_import_failure_keeps_staging_file_and_quarantines(
     job_id, _ = make_active_job(
         session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
     )
-    target_ids = frozenset({777})
+    target_ids = frozenset({9777})
 
     respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
         return_value=httpx.Response(
@@ -374,7 +386,7 @@ async def test_remap_manual_import_failure_keeps_staging_file_and_quarantines(
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     staged_path = Path(cfg.staging_dir) / "S01E03.mkv"
@@ -393,7 +405,7 @@ async def test_remap_occupied_target_refuses_with_zero_mutating_calls(tmp_path, 
     job_id, _ = make_active_job(
         session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
     )
-    target_ids = frozenset({777})
+    target_ids = frozenset({9777})
 
     respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
         return_value=httpx.Response(
@@ -414,7 +426,7 @@ async def test_remap_occupied_target_refuses_with_zero_mutating_calls(tmp_path, 
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     assert not delete_route.called
@@ -436,7 +448,7 @@ async def test_remap_cross_device_fallback_uses_copy(tmp_path, session_factory, 
     job_id, local_path = make_active_job(
         session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
     )
-    target_ids = frozenset({777})
+    target_ids = frozenset({9777})
 
     respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
         return_value=httpx.Response(
@@ -476,11 +488,354 @@ async def test_remap_cross_device_fallback_uses_copy(tmp_path, session_factory, 
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     assert staged_path.exists()
     assert staged_path.read_bytes() == local_path.read_bytes()
+    assert get_job_status(session_factory, job_id) == "remediated"
+
+
+# -- maparr translation -----------------------------------------------------
+
+
+@respx.mock
+async def test_remap_translates_maparr_target_ids_to_sonarr_ids(tmp_path, session_factory):
+    cfg = make_instance_cfg(tmp_path)
+    job_id, _ = make_active_job(
+        session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
+    )
+    # maparr id 9500 is *not* the Sonarr episode id (777) -- proves remap()
+    # translates rather than passing the target straight through to Sonarr.
+    target_ids = frozenset({9500})
+    maparr = make_maparr(maparr_episode(9500, 1, 3, sonarr_id=777))
+
+    respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                episode_json(555, episode_number=2, episode_file_id=9001, has_file=True),
+                episode_json(
+                    777, season_number=1, episode_number=3, episode_file_id=0, has_file=False
+                ),
+            ],
+        )
+    )
+    delete_route = respx.delete(f"{API_URL}/episodefile/9001").mock(
+        return_value=httpx.Response(200, json={})
+    )
+    staged_path = Path(cfg.staging_dir) / "S01E03.mkv"
+    respx.get(f"{API_URL}/manualimport").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "path": str(staged_path),
+                    "series": {"id": 42},
+                    "episodes": [],
+                    "quality": {"quality": {"id": 7}},
+                    "languages": [{"id": 1}],
+                }
+            ],
+        )
+    )
+    command_route = respx.post(f"{API_URL}/command").mock(
+        return_value=httpx.Response(200, json={"id": 2, "name": "ManualImport"})
+    )
+
+    with session_factory() as db_session:
+        job = db_session.get(Job, job_id)
+
+    async with make_client() as client:
+        remediator = Remediator(client, cfg, session_factory, maparr=maparr)
+        await remediator.remap(job, target_ids, WORKER_ID)
+
+    assert delete_route.called
+
+    body = json.loads(command_route.calls.last.request.content)
+    assert body["files"][0]["episodeIds"] == [777]  # translated Sonarr id, not maparr id 9500
+
+    log = get_remediation_log(session_factory, job_id)
+    assert all(step["ok"] for step in log)
+    assert get_job_status(session_factory, job_id) == "remediated"
+
+
+@respx.mock
+async def test_remap_refuses_when_target_has_no_sonarr_entry(tmp_path, session_factory):
+    cfg = make_instance_cfg(tmp_path)
+    job_id, _ = make_active_job(
+        session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
+    )
+    target_ids = frozenset({9500})
+    doc = maparr_episode(9500, 1, 3)
+    del doc["alt"]["sonarr"]  # no entry for any instance
+    maparr = make_maparr(doc)
+
+    # No routes mocked: any Sonarr call would raise via respx's
+    # unmocked-request error, same as the other zero-mutating-calls tests.
+    with session_factory() as db_session:
+        job = db_session.get(Job, job_id)
+
+    async with make_client() as client:
+        remediator = Remediator(client, cfg, session_factory, maparr=maparr)
+        await remediator.remap(job, target_ids, WORKER_ID)
+
+    assert respx.calls.call_count == 0
+    log = get_remediation_log(session_factory, job_id)
+    assert len(log) == 1
+    assert log[0]["step"] == "remap_refused_no_sonarr_id"
+    assert log[0]["ok"] is False
+    assert "9500" in log[0]["detail"]
+    assert get_job_status(session_factory, job_id) == "quarantine"
+
+
+@respx.mock
+async def test_remap_refuses_when_two_targets_collapse_onto_one_sonarr_episode(
+    tmp_path, session_factory
+):
+    cfg = make_instance_cfg(tmp_path)
+    job_id, _ = make_active_job(
+        session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
+    )
+    # Two distinct maparr ids that both translate to Sonarr episode 777.
+    target_ids = frozenset({9777, 9778})
+    maparr = make_maparr(
+        maparr_episode(9777, 1, 3, sonarr_id=777), maparr_episode(9778, 1, 3, sonarr_id=777)
+    )
+
+    # No routes mocked: any Sonarr call would raise via respx's
+    # unmocked-request error, same as the other zero-mutating-calls tests.
+    with session_factory() as db_session:
+        job = db_session.get(Job, job_id)
+
+    async with make_client() as client:
+        remediator = Remediator(client, cfg, session_factory, maparr=maparr)
+        await remediator.remap(job, target_ids, WORKER_ID)
+
+    assert respx.calls.call_count == 0
+    log = get_remediation_log(session_factory, job_id)
+    assert len(log) == 1
+    assert log[0]["step"] == "remap_refused_ambiguous_sonarr_id"
+    assert log[0]["ok"] is False
+    assert "9777" in log[0]["detail"]
+    assert "9778" in log[0]["detail"]
+    assert "777" in log[0]["detail"]
+    assert get_job_status(session_factory, job_id) == "quarantine"
+
+
+@respx.mock
+async def test_remap_refuses_on_maparr_error_during_translation(tmp_path, session_factory):
+    cfg = make_instance_cfg(tmp_path)
+    job_id, _ = make_active_job(
+        session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
+    )
+    target_ids = frozenset({9777})
+
+    class FailingMaparr:
+        async def episode(self, episode_id: int):
+            raise MaparrError("maparr unreachable")
+
+    with session_factory() as db_session:
+        job = db_session.get(Job, job_id)
+
+    async with make_client() as client:
+        remediator = Remediator(client, cfg, session_factory, maparr=FailingMaparr())
+        await remediator.remap(job, target_ids, WORKER_ID)
+
+    assert respx.calls.call_count == 0
+    log = get_remediation_log(session_factory, job_id)
+    assert len(log) == 1
+    assert log[0]["step"] == "remap_refused_maparr_error"
+    assert log[0]["ok"] is False
+    assert "maparr unreachable" in log[0]["detail"]
+    assert get_job_status(session_factory, job_id) == "quarantine"
+
+
+@respx.mock
+async def test_remap_staged_filename_uses_maparr_document_numbers(tmp_path, session_factory):
+    cfg = make_instance_cfg(tmp_path)
+    job_id, local_path = make_active_job(
+        session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
+    )
+    target_ids = frozenset({9777})
+    # Sonarr row says S01E03; the maparr document says S02E10 -- the staged
+    # filename must come from the document, not the Sonarr row.
+    maparr = make_maparr(maparr_episode(9777, 2, 10, sonarr_id=777))
+
+    respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                episode_json(555, episode_number=2, episode_file_id=9001, has_file=True),
+                episode_json(
+                    777, season_number=1, episode_number=3, episode_file_id=0, has_file=False
+                ),
+            ],
+        )
+    )
+    respx.delete(f"{API_URL}/episodefile/9001").mock(return_value=httpx.Response(200, json={}))
+    staged_path = Path(cfg.staging_dir) / "S02E10.mkv"
+    respx.get(f"{API_URL}/manualimport").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "path": str(staged_path),
+                    "series": {"id": 42},
+                    "episodes": [],
+                    "quality": {"quality": {"id": 7}},
+                    "languages": [{"id": 1}],
+                }
+            ],
+        )
+    )
+    respx.post(f"{API_URL}/command").mock(return_value=httpx.Response(200, json={}))
+
+    with session_factory() as db_session:
+        job = db_session.get(Job, job_id)
+
+    async with make_client() as client:
+        remediator = Remediator(client, cfg, session_factory, maparr=maparr)
+        await remediator.remap(job, target_ids, WORKER_ID)
+
+    assert staged_path.exists()
+    assert staged_path.stat().st_ino == local_path.stat().st_ino
+    assert get_job_status(session_factory, job_id) == "remediated"
+
+
+@respx.mock
+async def test_remap_multi_episode_sorts_by_maparr_numbering_not_sonarr_row(
+    tmp_path, session_factory
+):
+    cfg = make_instance_cfg(tmp_path)
+    job_id, local_path = make_active_job(
+        session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
+    )
+    # Sonarr's own episode_number disagrees with maparr's tvdb numbering:
+    # Sonarr id 810 sorts *after* 811 by episode_number, but maparr says
+    # 810 is E11 and 811 is E12 -- the staged filename must reflect the
+    # maparr order (E11-E12), not the Sonarr row order (which would print
+    # E12-E11 if `target_episodes` were still sorted by Sonarr's number).
+    target_ids = frozenset({9010, 9011})
+    maparr = make_maparr(
+        maparr_episode(9010, 1, 11, sonarr_id=810), maparr_episode(9011, 1, 12, sonarr_id=811)
+    )
+
+    respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                episode_json(555, episode_number=2, episode_file_id=9001, has_file=True),
+                episode_json(
+                    810, season_number=1, episode_number=12, episode_file_id=0, has_file=False
+                ),
+                episode_json(
+                    811, season_number=1, episode_number=11, episode_file_id=0, has_file=False
+                ),
+            ],
+        )
+    )
+    respx.delete(f"{API_URL}/episodefile/9001").mock(return_value=httpx.Response(200, json={}))
+    staged_path = Path(cfg.staging_dir) / "S01E11-E12.mkv"
+    respx.get(f"{API_URL}/manualimport").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "path": str(staged_path),
+                    "series": {"id": 42},
+                    "episodes": [],
+                    "quality": {"quality": {"id": 7}},
+                    "languages": [{"id": 1}],
+                }
+            ],
+        )
+    )
+    command_route = respx.post(f"{API_URL}/command").mock(
+        return_value=httpx.Response(200, json={"id": 2, "name": "ManualImport"})
+    )
+
+    with session_factory() as db_session:
+        job = db_session.get(Job, job_id)
+
+    async with make_client() as client:
+        remediator = Remediator(client, cfg, session_factory, maparr=maparr)
+        await remediator.remap(job, target_ids, WORKER_ID)
+
+    assert staged_path.exists()
+    assert staged_path.stat().st_ino == local_path.stat().st_ino
+
+    body = json.loads(command_route.calls.last.request.content)
+    assert body["files"][0]["episodeIds"] == [810, 811]
+    assert get_job_status(session_factory, job_id) == "remediated"
+
+
+@respx.mock
+async def test_remap_filename_falls_back_to_sonarr_numbering_when_maparr_missing_tvdb(
+    tmp_path, session_factory
+):
+    cfg = make_instance_cfg(tmp_path)
+    job_id, local_path = make_active_job(
+        session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
+    )
+    target_ids = frozenset({9777})
+    doc = maparr_episode(9777, 1, 3, sonarr_id=777)
+    del doc["alt"]["tvdb"]  # no tvdb season/episode -- must fall back, not refuse
+    maparr = make_maparr(doc)
+
+    respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                episode_json(555, episode_number=2, episode_file_id=9001, has_file=True),
+                episode_json(
+                    777, season_number=1, episode_number=3, episode_file_id=0, has_file=False
+                ),
+            ],
+        )
+    )
+    respx.delete(f"{API_URL}/episodefile/9001").mock(return_value=httpx.Response(200, json={}))
+    staged_path = Path(cfg.staging_dir) / "S01E03.mkv"
+    respx.get(f"{API_URL}/manualimport").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "path": str(staged_path),
+                    "series": {"id": 42},
+                    "episodes": [],
+                    "quality": {"quality": {"id": 7}},
+                    "languages": [{"id": 1}],
+                }
+            ],
+        )
+    )
+    respx.post(f"{API_URL}/command").mock(return_value=httpx.Response(200, json={}))
+
+    with session_factory() as db_session:
+        job = db_session.get(Job, job_id)
+
+    async with make_client() as client:
+        remediator = Remediator(client, cfg, session_factory, maparr=maparr)
+        await remediator.remap(job, target_ids, WORKER_ID)
+
+    assert staged_path.exists()
+    assert staged_path.stat().st_ino == local_path.stat().st_ino
+
+    log = get_remediation_log(session_factory, job_id)
+    steps = [entry["step"] for entry in log]
+    assert steps == [
+        "filename_numbering_fallback",
+        "hardlink",
+        "delete_episode_file",
+        "manual_import_candidates",
+        "execute_manual_import",
+    ]
+    fallback = log[0]
+    assert fallback["ok"] is True
+    assert "season" in fallback["detail"]
+    assert "episode" in fallback["detail"]
+    assert "S01E03" in fallback["detail"]
     assert get_job_status(session_factory, job_id) == "remediated"
 
 
@@ -519,7 +874,7 @@ async def test_replace_raises_without_verdict_row(tmp_path, session_factory):
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         with pytest.raises(ValueError):
             await remediator.replace(job, WORKER_ID)
 
@@ -542,7 +897,7 @@ async def test_replace_interruption_guard_quarantines_with_zero_api_calls(
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.replace(job, WORKER_ID)
 
     assert respx.calls.call_count == 0
@@ -562,13 +917,13 @@ async def test_remap_interruption_guard_quarantines_with_zero_api_calls(
         session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
     )
     seed_remediation_log(session_factory, job_id)
-    target_ids = frozenset({777})
+    target_ids = frozenset({9777})
 
     with session_factory() as db_session:
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     assert respx.calls.call_count == 0
@@ -650,7 +1005,7 @@ async def test_remap_retries_and_proceeds_after_occupied_refusal_once_conflict_r
     job_id, _ = make_active_job(
         session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
     )
-    target_ids = frozenset({777})
+    target_ids = frozenset({9777})
 
     # First call: target occupied. Second call (after the operator frees
     # the slot): target free -> remap should proceed all the way through.
@@ -703,7 +1058,7 @@ async def test_remap_retries_and_proceeds_after_occupied_refusal_once_conflict_r
     with session_factory() as db_session:
         job = db_session.get(Job, job_id)
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     # First attempt refuses, quarantines, zero mutating calls made.
@@ -721,7 +1076,7 @@ async def test_remap_retries_and_proceeds_after_occupied_refusal_once_conflict_r
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     assert delete_route.called
@@ -756,7 +1111,9 @@ async def test_replace_retries_and_proceeds_after_trash_failure_once_fixed(
     with session_factory() as db_session:
         job = db_session.get(Job, job_id)
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory, trash_cfg=trash_cfg)
+        remediator = Remediator(
+            client, cfg, session_factory, maparr=DEFAULT_MAPARR, trash_cfg=trash_cfg
+        )
         await remediator.replace(job, WORKER_ID)
 
     # First attempt: trash copy fails (permission denied) -> quarantines
@@ -778,7 +1135,9 @@ async def test_replace_retries_and_proceeds_after_trash_failure_once_fixed(
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory, trash_cfg=trash_cfg)
+        remediator = Remediator(
+            client, cfg, session_factory, maparr=DEFAULT_MAPARR, trash_cfg=trash_cfg
+        )
         await remediator.replace(job, WORKER_ID)
 
     log = get_remediation_log(session_factory, job_id)
@@ -811,7 +1170,7 @@ async def test_replace_dry_run_log_does_not_block_subsequent_real_retry(tmp_path
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:  # real (non-dry-run) client/remediator this time
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.replace(job, WORKER_ID)
 
     assert history_route.called
@@ -836,7 +1195,12 @@ async def test_remap_partial_episode_resolution_refuses_with_zero_mutating_calls
         session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
     )
     # 9999 is not present in the episodes response below -> unresolvable.
-    target_ids = frozenset({777, 9999})
+    # Both targets translate fine (maparr knows both) -- the refusal is
+    # Sonarr-side, on the translated ids.
+    target_ids = frozenset({9777, 9999})
+    maparr = make_maparr(
+        maparr_episode(9777, 1, 3, sonarr_id=777), maparr_episode(9999, 1, 99, sonarr_id=9999)
+    )
 
     episodes_route = respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
         return_value=httpx.Response(
@@ -857,7 +1221,7 @@ async def test_remap_partial_episode_resolution_refuses_with_zero_mutating_calls
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=maparr)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     assert episodes_route.called
@@ -886,7 +1250,7 @@ async def test_remap_hardlink_non_exdev_failure_includes_staging_path(
     job_id, _ = make_active_job(
         session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
     )
-    target_ids = frozenset({777})
+    target_ids = frozenset({9777})
 
     respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
         return_value=httpx.Response(
@@ -910,7 +1274,7 @@ async def test_remap_hardlink_non_exdev_failure_includes_staging_path(
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     assert not delete_route.called
@@ -940,7 +1304,7 @@ async def test_replace_dry_run_zero_mutating_calls_and_remediates(tmp_path, sess
         job = db_session.get(Job, job_id)
 
     async with make_client(dry_run=True) as client:
-        remediator = Remediator(client, cfg, session_factory, dry_run=True)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR, dry_run=True)
         await remediator.replace(job, WORKER_ID)
 
     assert respx.calls.call_count == 0
@@ -960,7 +1324,7 @@ async def test_remap_dry_run_skips_filesystem_and_manual_import_but_remediates(
     job_id, local_path = make_active_job(
         session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
     )
-    target_ids = frozenset({777})
+    target_ids = frozenset({9777})
 
     # Only a GET is mocked (episode resolution): delete_episode_file is a
     # client-level dry-run no-op, and dry-run remap skips the
@@ -981,7 +1345,7 @@ async def test_remap_dry_run_skips_filesystem_and_manual_import_but_remediates(
         job = db_session.get(Job, job_id)
 
     async with make_client(dry_run=True) as client:
-        remediator = Remediator(client, cfg, session_factory, dry_run=True)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR, dry_run=True)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     assert episodes_route.called
@@ -1011,7 +1375,7 @@ async def test_remap_copy2_failure_after_exdev_quarantines_with_staging_path(
     job_id, _ = make_active_job(
         session_factory, tmp_path, episode_ids=[555], series_id=42, episode_file_id=9001
     )
-    target_ids = frozenset({777})
+    target_ids = frozenset({9777})
 
     respx.get(f"{API_URL}/episode", params={"seriesId": "42"}).mock(
         return_value=httpx.Response(
@@ -1039,7 +1403,7 @@ async def test_remap_copy2_failure_after_exdev_quarantines_with_staging_path(
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory)
+        remediator = Remediator(client, cfg, session_factory, maparr=DEFAULT_MAPARR)
         await remediator.remap(job, target_ids, WORKER_ID)
 
     assert not delete_route.called
@@ -1073,7 +1437,9 @@ async def test_replace_with_trash_enabled_hardlinks_file_and_creates_row(tmp_pat
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory, trash_cfg=trash_cfg)
+        remediator = Remediator(
+            client, cfg, session_factory, maparr=DEFAULT_MAPARR, trash_cfg=trash_cfg
+        )
         await remediator.replace(job, WORKER_ID)
 
     trash_path = tmp_path / "trash" / "main" / f"{local_path.name}-{job_id}"
@@ -1131,7 +1497,9 @@ async def test_replace_with_trash_disabled_via_config_matches_no_trash_default(
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory, trash_cfg=trash_cfg)
+        remediator = Remediator(
+            client, cfg, session_factory, maparr=DEFAULT_MAPARR, trash_cfg=trash_cfg
+        )
         await remediator.replace(job, WORKER_ID)
 
     assert not (tmp_path / "trash").exists()
@@ -1158,7 +1526,9 @@ async def test_replace_with_trash_dry_run_skips_filesystem_and_row_but_remediate
         job = db_session.get(Job, job_id)
 
     async with make_client(dry_run=True) as client:
-        remediator = Remediator(client, cfg, session_factory, dry_run=True, trash_cfg=trash_cfg)
+        remediator = Remediator(
+            client, cfg, session_factory, maparr=DEFAULT_MAPARR, dry_run=True, trash_cfg=trash_cfg
+        )
         await remediator.replace(job, WORKER_ID)
 
     assert respx.calls.call_count == 0
@@ -1202,7 +1572,9 @@ async def test_replace_trash_copy_failure_quarantines_without_calling_sonarr_del
         job = db_session.get(Job, job_id)
 
     async with make_client() as client:
-        remediator = Remediator(client, cfg, session_factory, trash_cfg=trash_cfg)
+        remediator = Remediator(
+            client, cfg, session_factory, maparr=DEFAULT_MAPARR, trash_cfg=trash_cfg
+        )
         await remediator.replace(job, WORKER_ID)
 
     assert not delete_route.called  # never asked Sonarr to delete a file we failed to preserve

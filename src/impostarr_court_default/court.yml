@@ -1,8 +1,15 @@
 name: default
 
+# Claim-first: hear whisper-subs, then stop as soon as the evidence so far
+# already routes to matched. 0.8 is the routing bar (`Thresholds.quarantine`
+# in config.py) -- tests/test_court_default.py keeps the two equal.
+# whisper-subs goes first because, measured on 20 labelled files, it was right
+# on every file with a reference (true episode 0.86-0.94, others <= 0.64),
+# while flat fusion let the two LLM experts (13/20 each) outvote it
+# (13/20 matched flat, 19/20 with this tier).
 court:
-  - judge: logodds
-    config: {reject_outliers: true}
+  - judge: tier
+    config: {satisfied_when: {claimed: 0.8}}
     hears:
       - expert: whisper-subs
       - expert: subs-llm

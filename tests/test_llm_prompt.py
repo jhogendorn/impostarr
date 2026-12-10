@@ -3,13 +3,14 @@ from __future__ import annotations
 import pytest
 
 from impostarr.llm import build_episode_roster
-from impostarr.numbering import EpisodeNumbering
-from impostarr.sonarr import Episode
+from tests.plugins.conftest import maparr_episode
 
 EPISODES = [
-    {"id": 101, "season_number": 1, "episode_number": 1, "title": "Pilot", "overview": "It begins."},
-    {"id": 102, "season_number": 1, "episode_number": 2, "title": "Second", "overview": None},
-    {"id": 688, "season_number": 5, "episode_number": 17, "title": "Every Which Way But Lose", "overview": "Football dialogue."},
+    maparr_episode(101, 1, 1, title="Pilot", synopsis="It begins."),
+    maparr_episode(102, 1, 2, title="Second", synopsis=None),
+    maparr_episode(
+        688, 5, 17, title="Every Which Way But Lose", synopsis="Football dialogue."
+    ),
 ]
 
 
@@ -25,6 +26,12 @@ def test_roster_covers_whole_series_not_scoped_to_claimed_season():
     assert len(roster.lines) == 3
 
 
+def test_roster_line_names_the_maparr_id():
+    roster = build_episode_roster(EPISODES)
+
+    assert roster.lines[0] == "[e101] Pilot — It begins."
+
+
 def test_synopsis_included_when_present_missing_renders_title_only():
     roster = build_episode_roster(EPISODES)
 
@@ -34,19 +41,16 @@ def test_synopsis_included_when_present_missing_renders_title_only():
     assert "Pilot" in pilot_line
     assert "It begins." in pilot_line
 
-    # No overview on episode 102 -- title-only line, episode still present
+    # No synopsis on episode 102 -- title-only line, episode still present
     # (not dropped).
-    assert "Second" in second_line
-    assert "e102" in second_line
+    assert second_line == "[e102] Second"
 
 
 def test_missing_title_does_not_render_the_literal_string_none():
-    # ep.get("title", "") only defaults when the key is absent; Sonarr's
-    # Episode.model_dump() includes "title": None for unaired/untitled
-    # episodes, so the key is present with a None value.
-    episodes = [{"id": 201, "season_number": 1, "episode_number": 1, "title": None}]
-
-    roster = build_episode_roster(episodes)
+    # doc.get("title") only defaults when the key is absent; a maparr
+    # document carries "title": None for an episode its lane system does
+    # not name, so the key is present with a None value.
+    roster = build_episode_roster([maparr_episode(201, 1, 1, title=None)])
 
     line = next(line for line in roster.lines if "e201" in line)
     assert "None" not in line
@@ -68,42 +72,21 @@ def test_resolve_is_bracket_tolerant():
     assert roster.resolve("e688") == 688
 
 
-def test_numbering_returns_season_and_episode_for_a_ref():
-    roster = build_episode_roster(EPISODES)
-
-    expected = EpisodeNumbering(season=5, episode=17, source="tvdb")
-    assert roster.numbering("e688") == expected
-    assert roster.numbering("[e688]") == expected
-    assert roster.numbering("e999999") is None
-
-
-def test_malformed_episode_dict_missing_required_key_raises():
-    # id/season_number/episode_number are direct-indexed (never defaulted)
-    # so a malformed dict fails loudly instead of silently producing a
-    # bogus roster entry.
+def test_malformed_episode_document_missing_id_raises():
+    # `id` is direct-indexed (never defaulted) so a malformed document fails
+    # loudly instead of silently producing a bogus roster entry.
     with pytest.raises(KeyError):
-        build_episode_roster([{"id": 1, "episode_number": 1}])  # no season_number
+        build_episode_roster([{"season": 1, "episode": 1}])
 
 
-def test_overview_from_sonarr_episode_model_reaches_the_rendered_roster():
-    # End-to-end proof, not just a fixture dict: a Sonarr `Episode` parsed
-    # from an API-shaped payload, model_dump()ed the way pipeline.py's
-    # `_get_series_context` builds `SeriesContext.episodes`, must carry its
-    # overview all the way to the rendered prompt line.
-    episode = Episode.model_validate(
-        {
-            "id": 688,
-            "seasonNumber": 5,
-            "episodeNumber": 17,
-            "title": "Every Which Way But Lose",
-            "overview": "Football dialogue.",
-            "episodeFileId": 1,
-            "hasFile": True,
-        }
-    )
+def test_unnumbered_episode_sorts_last_rather_than_crashing():
+    # A document whose lane system does not number it still earns a roster
+    # line -- the model can identify it by title/synopsis alone.
+    unnumbered = maparr_episode(300, 1, 9, title="Extra")
+    unnumbered["season"] = unnumbered["episode"] = None
 
-    roster = build_episode_roster([episode.model_dump()])
+    roster = build_episode_roster([unnumbered, *EPISODES])
 
-    line = next(line for line in roster.lines if "e688" in line)
-    assert "Every Which Way But Lose" in line
-    assert "Football dialogue." in line
+    assert [line.split("]")[0] for line in roster.lines] == [
+        "[e101", "[e102", "[e688", "[e300"
+    ]

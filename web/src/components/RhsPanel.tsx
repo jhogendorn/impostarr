@@ -29,7 +29,7 @@ function RhsPanel({ detail, selectedEpisodeId, referenceSources, scrubTimeS }: R
   // (because it's the leading identification, s_claimed >= s_alt — see
   // `leadingEpisodeId`), say so plainly rather than leaving the ident row
   // looking identical to LhsPanel's with no explanation of why.
-  const matchesClaimedLabel = detail.file.episode_ids.includes(selectedEpisodeId)
+  const matchesClaimedLabel = detail.claimed_episode_ids.includes(selectedEpisodeId)
 
   return (
     <>

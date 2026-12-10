@@ -1,112 +1,97 @@
-"""Input formats for the evaluate harness: expectation tuples and the
-batch answers file. Pure -- no I/O beyond `load_answers` reading its YAML.
+"""Input formats for the evaluate harness: expectations and the batch
+answers file. No I/O beyond `load_answers` reading its YAML and
+`resolve_expectation` querying maparr.
 
-An expectation is a typed episode-numbering claim, `source:SxxEyy` (or the
-multi-episode `source:SxxEyy-Ezz`), honoring the numbering invariant
-(`impostarr.numbering`): season/episode never travels without the source
-that numbered it, because different databases genuinely disagree about
-what "S05E16" means for a given show. `parse_expectation` therefore
-refuses a bare `SxxEyy` outright, and only accepts a `source` this app
-knows how to resolve -- `impostarr.numbering.ResolvableSource`'s members
-today (`declared` is explicitly excluded there: it marks a self-reported
-number with no sound conversion).
+An expectation names episodes one of two ways: `maparr:26` / `maparr:26+27`
+(the maparr episode ids themselves), or `<system>:SxxEyy` /
+`<system>:SxxEyy-Ezz` -- numbers that only mean something under the
+`alt.<system>` numbering of a maparr episode document, so a bare `SxxEyy`
+is refused. `declared` (a self-reported number) and any system not in
+`NUMBER_SYSTEMS` are "unresolvable source".
 
-`resolve_expectation` maps an `Expectation` to the Sonarr episode-id set
-it names by reusing `normalize.normalize` -- the one sanctioned
-cross-source conversion point -- rather than re-deriving per-source
-matcher rules here. It builds the same `CandidateIdent`/`SeriesContext`
-shapes a real expert candidate would produce and lets `normalize.py` do
-the mapping, so a future numbering source or matcher fix lands here for
-free. Multi-episode resolution is all-or-nothing, exactly as production
-candidate resolution is: one unresolved number fails the whole
-expectation rather than silently dropping it.
+`resolve_expectation` is the only conversion: it asks maparr
+(`find_episodes` over `alt.<system>.season/episode`, scoped to the claimed
+file's show) which episode document carries each number. Resolution is
+all-or-nothing -- a number matching zero or several documents fails the
+whole expectation -- and the ids it returns are maparr ids, the same space
+as `verdicts.claimed_episode_ids` and the court's candidate keys.
 
-`load_answers` reads the batch answers file (spec's "Answers file"
-section): a `files:` list of `{path, expect}` pairs. It carries truth
-only -- no Sonarr endpoints or credentials, which live in `--config`
-alone.
+`load_answers` reads the batch answers file: a `files:` list of
+`{path, expect}` pairs. It carries truth only -- no Sonarr endpoints or
+credentials, which live in `--config` alone.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import get_args
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
 
-from ..normalize import InSeriesCandidate, normalize
-from ..numbering import ResolvableSource
-from ..plugins.base import Candidate, CandidateIdent, ClaimedIdent, SeriesContext
+from ..maparr import MaparrClient
 
-_RESOLVABLE_SOURCES = set(get_args(ResolvableSource))
+# The maparr `alt` systems that carry season/episode numbers.
+NUMBER_SYSTEMS = frozenset({"tvdb", "tvmaze", "scene", "addic7ed"})
 
-# The tuple part after "source:" -- "S05E18" or "S05E01-E02". Season/episode
-# digits and the S/E letters are case-insensitive (re.IGNORECASE); `source`
-# itself is matched separately, before this pattern, and stays case-sensitive
-# -- "TVDB:" is an unresolvable source, not a resolvable "tvdb" typo.
+# The tuple part after "system:" -- "S05E18" or "S05E01-E02". The S/E
+# letters are case-insensitive; the system name stays case-sensitive.
 _TUPLE_PATTERN = re.compile(
     r"^S(?P<season>\d+)E(?P<ep1>\d+)(?:-E(?P<ep2>\d+))?$", re.IGNORECASE
 )
+_IDS_PATTERN = re.compile(r"^\d+(?:\+\d+)*$")
 
 
-class Expectation(BaseModel):
-    """A parsed expectation tuple: numbers under one named source, not yet
-    resolved to Sonarr episode ids (`resolve_expectation` does that).
-    `episodes` is a tuple (not a list) so a frozen model is actually
-    immutable end to end."""
+@dataclass(frozen=True)
+class Expectation:
+    """`system == "maparr"`: `ids` are the episode ids. Any other system:
+    `season` and `episodes` are `alt.<system>` numbers, resolved by
+    `resolve_expectation`."""
 
-    model_config = ConfigDict(frozen=True)
+    system: str
+    ids: tuple[int, ...] = ()
+    season: int | None = None
+    episodes: tuple[int, ...] = ()
 
-    source: ResolvableSource
-    season: int
-    episodes: tuple[int, ...] = Field(min_length=1)
 
-
-class AnswerEntry(BaseModel):
+@dataclass(frozen=True)
+class AnswerEntry:
     """One row of a batch answers file: a local file path and the
     expectation it's labeled with."""
-
-    model_config = ConfigDict(frozen=True)
 
     path: Path
     expect: Expectation
 
 
 def parse_expectation(text: str) -> Expectation:
-    """Parse `source:SxxEyy` or `source:SxxEyy-Ezz` into an `Expectation`.
+    """Parse `maparr:26+27`, `<system>:SxxEyy` or `<system>:SxxEyy-Ezz`.
 
-    Raises `ValueError` naming the rule that was violated, checked in this
-    order:
-    - no `:` at all -> bare `SxxEyy`, which is a claim with no source
-      (`impostarr.numbering`'s invariant), not a resolvable key;
-    - the part after `:` doesn't match `SxxEyy`/`SxxEyy-Ezz` (case-insensitive
-      in the S/E letters and digits) -> malformed tuple. This runs *before*
-      `source` is inspected at all, so e.g. `tvmaze:garbage` reports the
-      malformed tuple, not an unresolvable source;
-    - a range with the end episode before the start (`S05E05-E02`) ->
-      descending range, never valid;
-    - `source == "declared"` -> never resolvable (self-reported, no sound
-      conversion);
-    - any other `source` not in `ResolvableSource` -> unresolvable source
-      (e.g. `tvmaze:`, until a future numbering atlas adds it).
-    """
+    Raises `ValueError` naming the rule violated: no `:` (a bare `SxxEyy`
+    is a claim with no numbering system), a malformed tuple (checked before
+    the system, so `tvmaze:garbage` reports the tuple), a descending
+    range, or an unresolvable source (`declared`, or any system outside
+    `NUMBER_SYSTEMS`)."""
     if ":" not in text:
         raise ValueError(
-            f"{text!r} has no source: a bare SxxEyy is a claim, not a key "
-            "(impostarr.numbering) -- use 'source:SxxEyy', e.g. 'tvdb:S05E18'"
+            f"{text!r} has no source: a bare SxxEyy is a claim, not a key -- use "
+            "'system:SxxEyy', e.g. 'tvdb:S05E18', or 'maparr:<episode id>'"
         )
 
-    source, _, tuple_part = text.partition(":")
-    match = _TUPLE_PATTERN.match(tuple_part)
+    system, _, rest = text.partition(":")
+    if system == "maparr":
+        if _IDS_PATTERN.match(rest) is None:
+            raise ValueError(
+                f"{text!r} is not a valid maparr expectation -- expected "
+                "'maparr:26' or 'maparr:26+27'"
+            )
+        return Expectation(system="maparr", ids=tuple(int(i) for i in rest.split("+")))
+
+    match = _TUPLE_PATTERN.match(rest)
     if match is None:
         raise ValueError(
             f"{text!r} is not a valid expectation tuple -- expected "
-            "'source:SxxEyy' or 'source:SxxEyy-Ezz'"
+            "'system:SxxEyy' or 'system:SxxEyy-Ezz'"
         )
-
-    season = int(match.group("season"))
     ep1 = int(match.group("ep1"))
     ep2 = match.group("ep2")
     if ep2 is not None and int(ep2) < ep1:
@@ -114,48 +99,33 @@ def parse_expectation(text: str) -> Expectation:
             f"{text!r} is a descending range (E{ep2} before E{ep1}) -- "
             "the end episode must not be before the start"
         )
-
-    if source == "declared":
-        raise ValueError(
-            "source 'declared' is never resolvable -- it marks a "
-            "self-reported number with no sound conversion (impostarr.numbering)"
-        )
-    if source not in _RESOLVABLE_SOURCES:
-        raise ValueError(f"unresolvable source {source!r}")
+    if system not in NUMBER_SYSTEMS:
+        raise ValueError(f"unresolvable source {system!r}")
 
     episodes = (ep1,) if ep2 is None else tuple(range(ep1, int(ep2) + 1))
+    return Expectation(system=system, season=int(match.group("season")), episodes=episodes)
 
-    return Expectation(source=source, season=season, episodes=episodes)
 
+async def resolve_expectation(
+    exp: Expectation, maparr: MaparrClient, show_id: int
+) -> frozenset[int]:
+    """Resolve `exp` to the maparr episode ids it names, within the maparr
+    show `show_id`. `maparr:` expectations are the ids themselves. Raises
+    `ValueError` unless every number matches exactly one document."""
+    if exp.system == "maparr":
+        return frozenset(exp.ids)
 
-def resolve_expectation(exp: Expectation, episodes: list[dict]) -> frozenset[int]:
-    """Resolve `exp` to the Sonarr episode-id set it names, given the
-    series' episode rows (`impostarr.sonarr.types.Episode.model_dump()`
-    shape -- see `normalize.py`'s docstring). Raises `ValueError` if any
-    number in `exp.episodes` doesn't resolve (all-or-nothing)."""
-    ident = CandidateIdent(
-        series="claimed", season=exp.season, episodes=exp.episodes, source=exp.source
-    )
-    candidate = Candidate(confidence=1.0, ident=ident, evidence={})
-    ctx = SeriesContext(series={}, episodes=episodes, refsubs=None)
-    # `claimed` is unused by normalize() (kept for interface symmetry there);
-    # any well-formed ClaimedIdent satisfies the call. `source="tvdb"` here
-    # is a placeholder, not an assertion about exp.source -- ClaimedIdent's
-    # source is documented as "always tvdb in practice" (Sonarr's own
-    # numbering), so labeling it with exp.source would misrepresent it.
-    # `episode_ids=[-1]` is a deliberately out-of-range sentinel: no real
-    # Sonarr episode id is negative, and the field is unread by normalize().
-    claimed = ClaimedIdent(
-        season=exp.season, episodes=exp.episodes, episode_ids=[-1], source="tvdb"
-    )
-
-    result = normalize(candidate, ctx, claimed)
-    # ident.series == "claimed" and ident is never None here, so
-    # InSeriesCandidate is the only other outcome normalize() can produce
-    # (the alternative is Unnormalizable, whose .reason explains the miss).
-    if isinstance(result, InSeriesCandidate):
-        return result.episode_ids
-    raise ValueError(f"expectation {exp} does not resolve: {result.reason}")
+    episode_ids: set[int] = set()
+    for epnum in exp.episodes:
+        query = {"alt": {exp.system: {"season": exp.season, "episode": epnum}}}
+        docs = await maparr.find_episodes(query, show_id=show_id)
+        if len(docs) != 1:
+            raise ValueError(
+                f"expectation {exp.system}:S{exp.season:02d}E{epnum:02d} does not resolve: "
+                f"{len(docs)} maparr episodes match in show {show_id}"
+            )
+        episode_ids.add(docs[0]["id"])
+    return frozenset(episode_ids)
 
 
 def load_answers(path: Path) -> list[AnswerEntry]:

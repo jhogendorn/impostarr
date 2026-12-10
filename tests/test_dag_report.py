@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from impostarr.candidates import InSeriesCandidate, JunkCandidate
 from impostarr.dag import CandidateScore, NodeReport, NodeStats
-from impostarr.normalize import InSeriesCandidate, JunkCandidate
 
 
 def test_construct_ok_leaf_report():

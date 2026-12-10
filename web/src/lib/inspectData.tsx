@@ -14,28 +14,22 @@ import { formatSeasonEpisode } from './format'
 
 export interface CandidateIdent {
   series: unknown
-  season: number
-  episodes: number[]
-  /** Numbering source the season/episodes are expressed in ("tvdb", ...).
-   * Part of the number itself (impostarr.numbering); absent only on rows
-   * written before the source moved into the ident. */
-  source?: string
+  /** maparr episode ids; empty only for a cross-series candidate. */
+  episode_ids: number[]
 }
 
 export interface Candidate {
   confidence: number
   ident: CandidateIdent | null
-  /** Legacy pre-source rows carried the numbering scheme here, beside the
-   * ident instead of inside it. Read via candidateSource(). */
+  /** Legacy rows carried the numbering scheme here. Read via candidateSource(). */
   numbering?: string | null
   evidence?: Record<string, unknown>
 }
 
-/** The numbering source for a candidate: `ident.source` on current rows,
- * the legacy sibling `numbering` field on rows persisted before the source
- * moved into the ident. */
+/** The numbering source for a candidate: only legacy rows carry one (the
+ * sibling `numbering` field); maparr-id idents have no numbering scheme. */
 export function candidateSource(candidate: Candidate): string | null {
-  return candidate.ident?.source ?? candidate.numbering ?? null
+  return candidate.numbering ?? null
 }
 
 export interface RemediationStep {
@@ -83,7 +77,7 @@ export interface NormalizedCrossSeries {
 export function isCandidateIdent(value: unknown): value is CandidateIdent {
   if (typeof value !== 'object' || value === null) return false
   const record = value as Record<string, unknown>
-  return typeof record.season === 'number' && Array.isArray(record.episodes)
+  return Array.isArray(record.episode_ids)
 }
 
 export function isCandidate(value: unknown): value is Candidate {
@@ -128,7 +122,7 @@ export function normalizedAnnotation(entry: unknown): ReactNode | null {
 /** The Sonarr episode ids a plugin's `candidates[i]` normalized against,
  * from the parallel `normalized[i]` in-series entry (same index — both
  * describe the same candidate) — used to resolve each of
- * `candidates[i].ident.episodes`' tvdb ids via `episode_labels` for the
+ * `candidates[i].ident.episode_ids`' tvdb ids via `episode_labels` for the
  * plugin-results table's per-episode TVDB links (item A). `undefined`
  * when `normalized[i]` isn't an in-series entry (cross_series/junk/
  * unnormalizable) or is missing — candidates still render, just without
@@ -200,7 +194,7 @@ export function frameTimestampS(toolMeta: unknown): number | null {
  * "episode(s) N" string built from raw ids only if the lookup didn't
  * resolve every one of them. */
 export function labelledEpisodes(detail: JobDetail): EpisodeLabel[] {
-  return detail.file.episode_ids
+  return detail.claimed_episode_ids
     .map((id) => detail.episode_labels[String(id)])
     .filter((label): label is EpisodeLabel => label != null)
 }
@@ -230,16 +224,20 @@ export function episodeTitlesForIds(detail: JobDetail, ids: number[]): string | 
  * the title isn't known (never a dangling " - "). Used by every episode
  * picker in the panel (Apply Remap dropdown, Content Identity selector). */
 export function episodeOptionLabel(label: EpisodeLabel): string {
-  const se = formatSeasonEpisode(label.season, [label.episode])
+  const se = episodeCode(label)
+  if (se === null) return label.title ?? `episode ${label.id}`
   return label.title ? `${se} - ${label.title}` : se
+}
+
+/** "S01E01", or `null` when maparr has no tvdb numbering for the episode. */
+export function episodeCode(label: EpisodeLabel): string | null {
+  return label.season == null || label.episode == null ? null : formatSeasonEpisode(label.season, [label.episode])
 }
 
 // -- candidate / alternate collection --------------------------------------
 
 export interface AlternateCandidate {
   episodeIds: number[]
-  season: number
-  episodes: number[]
   confidence: number
 }
 
@@ -262,7 +260,7 @@ export function collectAlternates(detail: JobDetail, excludeIds: Set<number>): A
       const key = [...ids].sort((a, b) => a - b).join(',')
       const existing = byKey.get(key)
       if (!existing || cand.confidence > existing.confidence) {
-        byKey.set(key, { episodeIds: ids, season: cand.ident.season, episodes: cand.ident.episodes, confidence: cand.confidence })
+        byKey.set(key, { episodeIds: ids, confidence: cand.confidence })
       }
     }
   }
@@ -293,18 +291,23 @@ export function hasCuedRefsubsFor(detail: JobDetail, episodeId: number): boolean
  * the Proposed Action banner's own text, a separate concern from which
  * episode the RHS/badge/Apply-Remap-default treats as "currently
  * leading". */
+/** A human `is_other` ident in the current shape. A pre-v2 row carries
+ * `{season, episodes, source}` with no `episode_ids`; the backend refuses to
+ * approve it, so the UI treats it as no ident at all. */
+function hasHumanIdent(verdict: JobDetail['verdict']): boolean {
+  return verdict?.source === 'human' && Array.isArray(verdict.human_ident?.episode_ids)
+}
+
 export function leadingEpisodeId(detail: JobDetail, candidates: AlternateCandidate[]): number {
   const verdict = detail.verdict
-  if (verdict?.source === 'human' && verdict.human_ident) {
-    const { season, episodes } = verdict.human_ident
-    const match = (detail.series_episodes ?? []).find((ep) => ep.season === season && ep.episode === episodes[0])
-    if (match) return match.id
+  if (verdict && hasHumanIdent(verdict)) {
+    return verdict.human_ident!.episode_ids[0]
   }
   const sClaimed = verdict?.s_claimed ?? null
   const sAlt = verdict?.s_alt ?? null
   const claimedLeads = sClaimed !== null && (sAlt === null || sClaimed >= sAlt)
   if (!claimedLeads && candidates.length > 0) return candidates[0].episodeIds[0]
-  return detail.file.episode_ids[0]
+  return detail.claimed_episode_ids[0]
 }
 
 /** Default Apply Remap selection / RHS preview episode — layers item 13's
@@ -332,7 +335,7 @@ export function leadingEpisodeId(detail: JobDetail, candidates: AlternateCandida
 export function defaultPreviewEpisodeId(detail: JobDetail, candidates: AlternateCandidate[]): number {
   const leadingId = leadingEpisodeId(detail, candidates)
   const verdict = detail.verdict
-  const humanOverride = verdict?.source === 'human' && verdict.human_ident != null
+  const humanOverride = hasHumanIdent(verdict)
   const sClaimed = verdict?.s_claimed ?? null
   const sAlt = verdict?.s_alt ?? null
   const claimedLeads = sClaimed !== null && (sAlt === null || sClaimed >= sAlt)
@@ -342,7 +345,7 @@ export function defaultPreviewEpisodeId(detail: JobDetail, candidates: Alternate
   for (const candidate of candidates) {
     if (hasCuedRefsubsFor(detail, candidate.episodeIds[0])) return candidate.episodeIds[0]
   }
-  for (const id of detail.file.episode_ids) {
+  for (const id of detail.claimed_episode_ids) {
     if (hasCuedRefsubsFor(detail, id)) return id
   }
   for (const track of detail.reference_subtitles) {
@@ -403,7 +406,7 @@ export interface ProposedReplaceAction {
 export function hasProposal(detail: JobDetail): boolean {
   const verdict = detail.verdict
   if (!verdict) return false
-  return verdict.proposed_action != null || (verdict.source === 'human' && verdict.human_ident != null)
+  return verdict.proposed_action != null || hasHumanIdent(verdict)
 }
 
 export function proposalTone(detail: JobDetail): 'remap' | 'replace' | null {
@@ -413,7 +416,7 @@ export function proposalTone(detail: JobDetail): 'remap' | 'replace' | null {
     if (kind === 'remap') return 'remap'
     if (kind === 'replace') return 'replace'
   }
-  if (detail.verdict?.source === 'human' && detail.verdict.human_ident) return 'remap'
+  if (hasHumanIdent(detail.verdict)) return 'remap'
   return null
 }
 
@@ -450,7 +453,10 @@ export function defaultExplanation(detail: JobDetail): string {
  * `EpisodeRef`). Falls back to plain-language "episode(s) 684" only if the
  * resolution is incomplete (nothing to link there). */
 export function targetNode(job: JobDetail, targetIds: number[]): ReactNode {
-  const resolved = targetIds.map((id) => job.episode_labels[String(id)]).filter((label): label is EpisodeLabel => label != null)
+  // a human-picked id may not be referenced anywhere, so fall back to the full listing
+  const resolved = targetIds
+    .map((id) => job.episode_labels[String(id)] ?? (job.series_episodes ?? []).find((ep) => ep.id === id))
+    .filter((label): label is EpisodeLabel => label != null)
   if (targetIds.length === 0 || resolved.length !== targetIds.length) {
     return targetIds.length > 0 ? `episode(s) ${targetIds.join(', ')}` : 'the proposed episode'
   }
@@ -478,21 +484,8 @@ export function describeProposal(job: JobDetail): ReactNode | null {
       return 'Replace — no known episode of this series matched this file'
     }
   }
-  if (verdict.source === 'human' && verdict.human_ident) {
-    const { season, episodes } = verdict.human_ident
-    // human_ident carries season+episode NUMBERS (not ids) — resolve each
-    // to its tvdb id via series_episodes (the full episode list) rather
-    // than episode_labels (filtered to referenced ids only, which a raw
-    // human override may not be in).
-    const withTvdb = episodes.map((episodeNumber) => {
-      const match = (job.series_episodes ?? []).find((ep) => ep.season === season && ep.episode === episodeNumber)
-      return { episode: episodeNumber, tvdbId: match?.tvdb_id }
-    })
-    return (
-      <>
-        Remap to <EpisodeRef season={season} episodes={withTvdb} />
-      </>
-    )
+  if (hasHumanIdent(verdict)) {
+    return <>Remap to {targetNode(job, verdict.human_ident!.episode_ids)}</>
   }
   return null
 }

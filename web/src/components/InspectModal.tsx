@@ -65,7 +65,7 @@ function InspectModal({ jobId, open, onClose, onChanged }: InspectModalProps) {
   // hover/focus) and ProposedActionBanner (which reads it) are siblings.
   const [hoverKey, setHoverKey] = useState<string | null>(null)
 
-  const labelledIds = useMemo(() => new Set(detail?.file.episode_ids ?? []), [detail])
+  const labelledIds = useMemo(() => new Set(detail?.claimed_episode_ids ?? []), [detail])
   const candidates = useMemo(() => (detail ? collectAlternates(detail, labelledIds) : []), [detail, labelledIds])
   const allEpisodes = useMemo(
     () => (detail ? [...(detail.series_episodes ?? [])].sort((a, b) => a.season - b.season || a.episode - b.episode) : []),

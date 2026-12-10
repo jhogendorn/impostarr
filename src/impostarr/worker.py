@@ -147,19 +147,25 @@ class WorkerPool:
                 if job is not None:
                     self._rate_limiter.consume()
                     claimed = True
-                    await self._run_job(job.id, deps)
+                    if await self._run_job(job.id, deps):
+                        # maparr is down and the job is pending again; claiming
+                        # at once would spin on it.
+                        # shortcut: fixed POLL_EMPTY_SLEEP_S, no backoff; add one if
+                        # outage-time polling of maparr ever matters.
+                        await asyncio.sleep(POLL_EMPTY_SLEEP_S)
                     break
             if not claimed:
                 await asyncio.sleep(POLL_EMPTY_SLEEP_S)
 
-    async def _run_job(self, job_id: int, deps: PipelineDeps) -> None:
+    async def _run_job(self, job_id: int, deps: PipelineDeps) -> bool:
+        """True when `process_job` handed the job back for a maparr outage."""
         process_task = asyncio.create_task(process_job(job_id, deps))
         lease_lost = asyncio.Event()
         heartbeat_task = asyncio.create_task(
             self._heartbeat_loop(job_id, deps, process_task, lease_lost)
         )
         try:
-            await process_task
+            return await process_task
         except asyncio.CancelledError:
             if lease_lost.is_set():
                 logger.warning("job %s processing cancelled (lease lost)", job_id)
@@ -174,6 +180,7 @@ class WorkerPool:
         finally:
             heartbeat_task.cancel()
             await asyncio.gather(heartbeat_task, return_exceptions=True)
+        return False
 
     async def _heartbeat_loop(
         self,

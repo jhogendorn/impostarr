@@ -93,7 +93,10 @@ def media_file(tmp_path) -> Path:
     return path
 
 
-def make_stub(*, outcome: str, write_verdict: bool, ruling: dict | None = None):
+def make_stub(
+    *, outcome: str, write_verdict: bool, ruling: dict | None = None,
+    claimed_episode_ids: list[int] | None = None,
+):
     """A `process_job`-shaped stub: writes a `Verdict` (unless
     `write_verdict` is False) then releases the already-claimed job to
     `outcome` via the real `jobs` API, exactly as real `process_job`
@@ -108,6 +111,7 @@ def make_stub(*, outcome: str, write_verdict: bool, ruling: dict | None = None):
                     outcome=outcome,
                     source="auto",
                     ruling=ruling if ruling is not None else {"outcome": outcome},
+                    claimed_episode_ids=claimed_episode_ids,
                 )
                 session.add(verdict)
                 session.commit()
@@ -158,6 +162,21 @@ async def test_first_run_creates_file_and_job_and_returns_verdict(
         assert len(jobs_rows) == 1
         assert jobs_rows[0].id == outcome.job_id
         assert jobs_rows[0].status == "matched"
+
+
+async def test_claimed_ids_are_the_verdicts_maparr_ids_not_sonarrs(
+    tmp_path, settings, session_factory, media_file, monkeypatch
+):
+    deps = make_deps(tmp_path, settings, session_factory)
+    resolved = make_resolved(episode_ids=(100,))  # Sonarr's id
+    monkeypatch.setattr(
+        runner_mod, "process_job",
+        make_stub(outcome="matched", write_verdict=True, claimed_episode_ids=[7001]),
+    )
+
+    outcome = await run_file(deps, resolved, media_file)
+
+    assert outcome.claimed_ids == frozenset({7001})
 
 
 async def test_second_run_reuses_job_and_returns_this_runs_verdict(
@@ -213,6 +232,7 @@ async def test_error_release_with_no_verdict_yields_none(
     assert outcome.status == "error"
     assert outcome.verdict is None
     assert outcome.ruling is None
+    assert outcome.claimed_ids == frozenset()
 
 
 async def test_stale_verdict_not_returned_after_error_rerun(

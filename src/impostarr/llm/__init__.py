@@ -34,7 +34,6 @@ from impostarr.llm.identify import (
     clamp01,
     filter_usable_candidates,
     identify_episode,
-    same_season,
 )
 
 __all__ = [
@@ -56,5 +55,4 @@ __all__ = [
     "clamp01",
     "filter_usable_candidates",
     "identify_episode",
-    "same_season",
 ]

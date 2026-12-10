@@ -1,7 +1,6 @@
 import type { JobDetail } from '../api/types'
 import { formatPercent } from '../lib/format'
-import { candidateSource, isCandidate, normalizedAnnotation, normalizedInSeriesEpisodeIds, pluginReasoning } from '../lib/inspectData'
-import EpisodeRef from './EpisodeRef'
+import { candidateSource, isCandidate, normalizedAnnotation, pluginReasoning, targetNode } from '../lib/inspectData'
 
 /** Section D: own delineated section (own heading + card). The Reason
  * column is removed — a plugin's abstain/error reason now shows as a
@@ -50,19 +49,10 @@ function PluginResultsSection({ detail }: { detail: JobDetail }) {
                             </li>
                           )
                         }
-                        const episodeIds = normalizedInSeriesEpisodeIds(result.normalized, i)
                         return (
                           <li key={i} title={candidate.evidence ? JSON.stringify(candidate.evidence) : undefined}>
                             conf {formatPercent(candidate.confidence)} · {candidateSource(candidate) ?? '—'}{' '}
-                            {candidate.ident && (
-                              <EpisodeRef
-                                season={candidate.ident.season}
-                                episodes={candidate.ident.episodes.map((episode, j) => ({
-                                  episode,
-                                  tvdbId: episodeIds?.[j] != null ? detail.episode_labels[String(episodeIds[j])]?.tvdb_id : undefined,
-                                }))}
-                              />
-                            )}
+                            {candidate.ident && candidate.ident.episode_ids.length > 0 && targetNode(detail, candidate.ident.episode_ids)}
                           </li>
                         )
                       })}

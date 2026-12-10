@@ -17,10 +17,12 @@ concerns only: logging, per-instance `SonarrClient`/`Discoverer`/
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -33,9 +35,16 @@ from impostarr.api.routes import router
 from impostarr.bootstrap import build_engine
 from impostarr.config import Settings, SonarrInstance, load_settings
 from impostarr.discovery import Discoverer
+from impostarr.maparr import MaparrError
 from impostarr.pipeline import PipelineDeps
 from impostarr.sonarr import SonarrClient
 from impostarr.worker import WorkerPool
+
+logger = logging.getLogger(__name__)
+
+# Backoff for re-polling maparr health while the worker pool waits on it.
+MAPARR_RETRY_MIN_S = 5.0
+MAPARR_RETRY_MAX_S = 60.0
 
 
 @dataclass
@@ -130,18 +139,68 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else None
     )
 
-    @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def check_maparr(app: FastAPI) -> bool:
+        """One health poll; records the outcome as `/status.maparr`.
+        Caught as MaparrError (not just MaparrUnavailable) so any health
+        failure counts as "not reachable" rather than escaping the gate."""
+        try:
+            await parts.maparr.health()
+        except MaparrError as exc:
+            app.state.maparr_status = {
+                "reachable": False,
+                "checked_at": datetime.now(UTC).isoformat(),
+                "error": str(exc),
+            }
+            return False
+        app.state.maparr_status = {
+            "reachable": True,
+            "checked_at": datetime.now(UTC).isoformat(),
+            "error": None,
+        }
+        return True
+
+    async def start_when_maparr_healthy(app: FastAPI) -> None:
+        # maparr's health is 503 for minutes after its own restart, so the
+        # gate re-polls with a capped backoff until the first healthy answer.
+        delay = MAPARR_RETRY_MIN_S
+        while True:
+            await asyncio.sleep(delay)
+            if await check_maparr(app):
+                break
+            delay = min(delay * 2, MAPARR_RETRY_MAX_S)
+        logger.info("maparr reachable, starting worker pool")
         if worker_pool is not None:
             await worker_pool.start()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        gate: asyncio.Task | None = None
         try:
+            # maparr has no fallback mode (see bootstrap.build_engine's
+            # docstring): every job needs it for episode numbering, so the
+            # pool (workers, discovery, reaper) only starts once maparr has
+            # answered healthy. Until then a background task keeps polling;
+            # /status.maparr shows the latest outcome.
+            if await check_maparr(app):
+                if worker_pool is not None:
+                    await worker_pool.start()
+            else:
+                logger.error(
+                    "maparr unreachable at startup, worker pool waits for it: %s",
+                    app.state.maparr_status["error"],
+                )
+                gate = asyncio.create_task(start_when_maparr_healthy(app))
             yield
         finally:
+            if gate is not None:
+                gate.cancel()
+                await asyncio.gather(gate, return_exceptions=True)
             if worker_pool is not None:
                 await worker_pool.stop()
             for runtime in instances.values():
                 await runtime.client.close()
             await refsubs_http_client.aclose()
+            await parts.maparr_http_client.aclose()
             impostarr_logger.removeHandler(log_buffer)
 
     fastapi_app = FastAPI(lifespan=lifespan)
@@ -153,6 +212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     fastapi_app.state.pool_size = settings.workers.pool_size if deps_per_instance else 0
     fastapi_app.state.log_buffer = log_buffer
     fastapi_app.state.refsub_service = refsub_service
+    fastapi_app.state.maparr = parts.maparr
 
     fastapi_app.add_middleware(AuthMiddleware, settings=settings)
     fastapi_app.include_router(router)

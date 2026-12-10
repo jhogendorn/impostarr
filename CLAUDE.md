@@ -33,7 +33,9 @@ CI (`.github/workflows/build.yml`): ruff, pytest, vitest, `npm run build`, struc
 
 Single FastAPI process. `main.py` is the composition root (no module-level `app`): loads `Settings`, runs Alembic to
 head, activates the external-plugin venv overlay, loads plugins and the transcriber, builds one `PipelineDeps` per
-Sonarr instance, starts the `WorkerPool`, mounts `web/dist` at `/`.
+Sonarr instance, starts the `WorkerPool`, mounts `web/dist` at `/`. `maparr.py` is the client for the external maparr
+service; the worker pool fails closed on its health check (no workers until it has answered healthy once; the
+lifespan re-polls with a capped backoff, the API stays up and `/status.maparr` shows the latest poll).
 
 1. **`discovery.py`** — polls Sonarr history (`poll_once`) or walks the library (`backfill_step`), creating `files` +
    `jobs` rows; batch and watermark/cursor commit once together (so it builds `Job` objects rather than calling
@@ -48,8 +50,8 @@ Sonarr instance, starts the `WorkerPool`, mounts `web/dist` at `/`.
    `assets.extract.fingerprint()` in `assets`), dupe detection, then `dag.executor.run_court()` → `NodeReport`,
    `dag.adapter.sheet_from_ruling()` → `ScoreSheet`, `route()` → verdict; persistence, remediation, phash corpus. DB
    access is synchronous inside the coroutine.
-5. **`normalize.py`** — pure mapping of expert candidates to Sonarr episode ids (tvdb/tmdb/absolute/scene,
-   multi-episode all-or-nothing); called by the executor at leaves.
+5. **`candidates.py`** — `candidate_key_from_ident()`: the executor keys each expert candidate from its ident alone
+   (maparr episode ids); nothing normalises.
 6. **`scoring.py`** — `route()` only (thresholds + per-instance auto flags → `matched`/`quarantine`/`inconclusive`/
    `remediate`); pure. Confidence fusion lives in judges (`docs/scoring.md`).
 7. **`remediate.py`** — `remap` (hardlink to staging + Sonarr manual import) or `replace` (blocklist + delete +
@@ -69,9 +71,11 @@ Sonarr instance, starts the `WorkerPool`, mounts `web/dist` at `/`.
 - `dry_run` suppresses only Sonarr mutations and media-library writes; DB, assets and phash corpus still written,
   jobs still reach `remediated`, actions log `DRY-RUN: would ...`.
 - Remediation re-entry is blocked only by a successful, non-DRY-RUN step in `MUTATING_STEPS`.
-- Episode numbering is typed (season, episode, source) in `impostarr.numbering`; Sonarr episode-ids are the only
-  cross-source currency and `normalize.py` the only conversion. `"declared"` sources are record-only and excluded from
-  `ResolvableSource` (`docs/integrations.md` § OpenSubtitles).
+- An episode is a maparr id; a number is an `alt.<system>` entry read from a maparr document. Expert contract v2
+  (`plugins/base.py` `CONTRACT_VERSION`): idents, `verdicts.claimed_episode_ids`, ruling keys, `proposed_action`
+  targets and `phash_corpus.episode_ids` carry maparr ids. `files.*` keep Sonarr ids; the two meet only in
+  `pipeline.py` (fails the job rather than guessing) and `api/routes.py` (label degrades to `episode <sonarr id>`, a
+  verdict it cannot state in maparr ids is a 409). maparr (`impostarr.maparr`) is the only place numbers convert.
 - Module docstrings in `jobs.py`, `pipeline.py`, `worker.py`, `remediate.py`, `scoring.py` are the primary spec for
   these invariants.
 
@@ -82,6 +86,7 @@ transcript-llm), `impostarr.judges` (`src/impostarr_judge_*`: linear, logodds, c
 `impostarr.courts` (`src/impostarr_court_default/`, YAML only), `impostarr.transcribers` (factory functions,
 `plugins/transcribers.py`). Experts and judges import only `impostarr.plugins.*` and `impostarr.llm`. Court grammar:
 `dag/document.py`; executor: `dag/executor.py`. Expert contract: `plugins/base.py` (`identify()` never raises).
+Contract version 2 (`CONTRACT_VERSION`): experts declare `contract_version = 2`; the loader refuses any other.
 
 ### Config, database, frontend
 

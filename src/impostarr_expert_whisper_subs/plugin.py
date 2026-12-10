@@ -1,8 +1,19 @@
 """`whisper-subs` identifier plugin.
 
 Compares the job's whisper transcript against reference subtitles for
-episodes near the claimed episode number, scoring how well the transcript's
+episodes near the claimed episode, scoring how well the transcript's
 content matches each candidate episode's reference SRT.
+
+Candidate window: the `_MAX_CANDIDATES` episodes nearest the claimed ones
+**by index in `ctx.episodes`** -- the show's own aired order, specials
+included, as maparr returned it. Contract v2 removed season/episode numbers
+from this plugin entirely (`impostarr.plugins.base`), and index distance is
+the honest replacement: it needs no numbering system to be picked, it
+crosses a season boundary naturally (the episodes either side of a season
+premiere are its neighbours, which "same season, nearest episode number"
+never admitted), and it degrades sensibly for a show whose lane numbers
+nothing. Claimed episodes sort first, so they are never squeezed out of
+the window.
 
 Adapter strategy decision (spec approach 2 called for importing
 `mkv-episode-matcher`'s subtitle-matching internals): the library could not
@@ -73,7 +84,9 @@ yields no refsub at all rather than a wrong-episode comparison, which
 lands in the abstain paths below. The 1.0.0 -> 1.1.0 version bump exists
 to invalidate cached `status="ok"` results computed against that
 unverified refsub generation (plugin version is part of the executor's
-expert fingerprint).
+expert fingerprint); 2.0.0 -> 3.0.0 does the same for every result
+computed under contract v1, whose stored candidates carry season/episode
+numbers this plugin no longer emits.
 Results are zipped back against the window list in its original,
 distance-sorted order, so candidate ordering stays deterministic regardless
 of fetch completion order.
@@ -132,7 +145,6 @@ from typing import Any
 from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 
-from impostarr.numbering import EpisodeNumbering
 from impostarr.plugins.base import (
     AssetBundle,
     Candidate,
@@ -213,21 +225,42 @@ def _match_ratio(
     return 0.5 * full_ratio + 0.5 * hit_rate, len(norm_srt), full_ratio, hit_rate
 
 
-def _series_ext_ids(series: dict[str, Any]) -> dict[str, Any]:
-    ext_ids: dict[str, Any] = {}
-    for key, field in (("tvdb", "tvdb_id"), ("tmdb", "tmdb_id"), ("imdb", "imdb_id")):
-        value = series.get(field)
-        if value is not None:
-            ext_ids[key] = value
-    title = series.get("title")
-    if title:
-        ext_ids["title"] = title
-    return ext_ids
+def _candidate_window(
+    episodes: list[dict[str, Any]], claimed_ids: list[int], limit: int
+) -> list[dict[str, Any]]:
+    """The `limit` episodes nearest the claimed ones by index in
+    `episodes`, claimed episodes first. Ties (an episode equidistant from
+    the claim on either side) resolve by index, so the window is
+    deterministic. An episode id not present in `episodes` simply
+    contributes no anchor; with no anchors at all the window is the first
+    `limit` episodes, which is the same "compare something rather than
+    nothing" posture the old season-scoped window took."""
+    wanted = set(claimed_ids)
+    anchors = [i for i, doc in enumerate(episodes) if doc.get("id") in wanted]
+    if not anchors:
+        # maparr resolved the claim to these ids but its own listing for
+        # this show doesn't contain them -- the two answers disagree, and
+        # that is worth saying out loud rather than quietly comparing the
+        # first few episodes.
+        logger.warning(
+            "claimed episode(s) %s are not in this show's episode listing; "
+            "comparing the first %d episodes instead",
+            sorted(wanted), limit,
+        )
+        return episodes[:limit]
+
+    def distance(indexed_doc: tuple[int, dict[str, Any]]) -> tuple[int, int]:
+        index = indexed_doc[0]
+        return min(abs(index - anchor) for anchor in anchors), index
+
+    ranked = sorted(enumerate(episodes), key=distance)
+    return [doc for _, doc in ranked[:limit]]
 
 
 class WhisperSubsPlugin(IdentifierPlugin):
     name = "whisper-subs"
-    version = "2.0.0"
+    version = "3.0.0"
+    contract_version = 2
     config_model = WhisperSubsConfig
 
     def __init__(self, config: WhisperSubsConfig | None = None) -> None:
@@ -244,12 +277,8 @@ class WhisperSubsPlugin(IdentifierPlugin):
         if len(segments) < self.config.min_lines:
             return PluginResult(status="abstain", reason="transcript too short")
 
-        season_episodes = sorted(
-            (ep for ep in ctx.episodes if ep.get("season_number") == claimed.season),
-            key=lambda ep: min(abs(ep["episode_number"] - c) for c in claimed.episodes),
-        )[:_MAX_CANDIDATES]
+        window = _candidate_window(ctx.episodes, claimed.episode_ids, _MAX_CANDIDATES)
 
-        ext_ids = _series_ext_ids(ctx.series)
         # ISO 639-1 code the transcriber detected, or None (blank/missing)
         # to fall through to RefSubService's configured language order —
         # comparing e.g. a Japanese-audio transcript against Japanese subs
@@ -258,47 +287,39 @@ class WhisperSubsPlugin(IdentifierPlugin):
 
         candidates: list[Candidate] = []
         claimed_covered = False
+        claimed_ids = set(claimed.episode_ids)
         try:
             # Fetched concurrently — RefSubService's quota reservation is
             # lock-guarded for exactly this. gather() preserves per-input
-            # result order, so zipping back against season_episodes (already
+            # result order, so zipping back against the window (already
             # distance-sorted) keeps candidate ordering deterministic.
             all_titles = [e.get("title") for e in ctx.episodes if e.get("title")]
             srt_paths = await asyncio.gather(
                 *(
                     ctx.refsubs.get(
-                        ext_ids,
-                        EpisodeNumbering(
-                            season=claimed.season,
-                            episode=ep["episode_number"],
-                            source="tvdb",
-                        ),
+                        ep["id"],
                         language=transcript_language,
                         episode_title=ep.get("title"),
                         series_episode_titles=all_titles,
                     )
-                    for ep in season_episodes
+                    for ep in window
                 )
             )
-            for ep, srt_path in zip(season_episodes, srt_paths, strict=True):
+            for ep, srt_path in zip(window, srt_paths, strict=True):
                 if srt_path is None:
                     continue
-                ep_num = ep["episode_number"]
                 srt_text = Path(srt_path).read_text(encoding="utf-8", errors="replace")
                 srt_lines = parse_srt(srt_text)
                 ratio, compared, full_ratio, hit_rate = _match_ratio(segments, srt_lines)
                 discount = min(1.0, compared / self.config.min_compared)
                 discounted_ratio = ratio * discount
-                if ep_num in claimed.episodes:
+                if ep["id"] in claimed_ids:
                     claimed_covered = True
                 candidates.append(
                     Candidate(
                         confidence=discounted_ratio,
                         ident=CandidateIdent(
-                            series="claimed",
-                            season=claimed.season,
-                            episodes=[ep_num],
-                            source="tvdb",
+                            series="claimed", episode_ids=[ep["id"]]
                         ),
                         evidence={
                             "source": "subtitle-similarity",

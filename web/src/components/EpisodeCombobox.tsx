@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { EpisodeLabel } from '../api/types'
-import { type AlternateCandidate, episodeOptionLabel } from '../lib/inspectData'
-import { formatPercent, formatSeasonEpisode } from '../lib/format'
+import { type AlternateCandidate, episodeCode, episodeOptionLabel } from '../lib/inspectData'
+import { formatPercent } from '../lib/format'
 
 interface EpisodeComboboxProps {
   ariaLabel: string
@@ -43,7 +43,7 @@ function OptionLabel({ label }: { label: EpisodeLabel }) {
   return (
     <>
       <span className="shrink-0 font-mono text-[11px] font-medium text-slate-300">
-        {formatSeasonEpisode(label.season, [label.episode])}
+        {episodeCode(label) ?? `episode ${label.id}`}
       </span>
       <span className="truncate font-normal text-slate-200">{label.title ? ` - ${label.title}` : ''}</span>
     </>

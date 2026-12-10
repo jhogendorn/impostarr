@@ -66,19 +66,18 @@ shape reply still triggers the retry instead of failing outright.
 Identification itself is delegated to `impostarr.llm.identify_episode` (the
 whole-series opaque-ref roster + strict schema + ref-authoritative
 resolution engine shared with `transcript-llm`): this module's job is only
-to build a `Roster` from `ctx.episodes` and feed it subtitle cue text.
-Candidate assembly — season-filtering (`impostarr.llm.same_season`), the
-usable/abstain-reason decision (`impostarr.llm.filter_usable_candidates`),
-and mapping the returned `IdentifiedCandidate`s onto this plugin's
-`Candidate` contract including the derived claimed-dispute candidate
+to build a `Roster` from `ctx.episodes` (maparr episode documents) and feed
+it subtitle cue text. Candidate assembly — the usable/abstain-reason
+decision (`impostarr.llm.filter_usable_candidates`) and mapping the
+returned `IdentifiedCandidate`s onto this plugin's `Candidate` contract
+including the derived claimed-dispute candidate
 (`impostarr.llm.build_identified_candidates`) — is also shared with
 `transcript-llm` rather than duplicated here; see those functions'
-docstrings for the season-drop and derived-dispute rationale in full. An
-empty usable-candidate list (with or without `none_of_these`, including
-one emptied entirely by the cross-season drop) has no asserted alternative
-for a derived dispute to anchor its confidence on — inventing one would
-itself be fabrication — so it maps to `status="abstain"` instead, alongside
-this plugin's other abstain reasons.
+docstrings for the derived-dispute rationale in full. An empty
+usable-candidate list (with or without `none_of_these`) has no asserted
+alternative for a derived dispute to anchor its confidence on — inventing
+one would itself be fabrication — so it maps to `status="abstain"`
+instead, alongside this plugin's other abstain reasons.
 
 This package is a standalone, installable plugin — it depends on
 `impostarr` (for the `IdentifierPlugin` contract, `parse_srt`, and the
@@ -146,7 +145,8 @@ def _first_srt(sub_paths: list[str]) -> str | None:
 
 class SubsLlmPlugin(IdentifierPlugin):
     name = "subs-llm"
-    version = "2.0.0"
+    version = "3.0.0"
+    contract_version = 2
     config_model = SubsLlmConfig
 
     def __init__(
@@ -182,7 +182,7 @@ class SubsLlmPlugin(IdentifierPlugin):
 
         try:
             # `build_episode_roster` fails loudly (KeyError) on a malformed
-            # Sonarr episode dict -- kept inside this try so identify()'s
+            # maparr episode document -- kept inside this try so identify()'s
             # never-raises contract holds even then.
             roster = build_episode_roster(ctx.episodes)
             result = await identify_episode(
@@ -198,7 +198,7 @@ class SubsLlmPlugin(IdentifierPlugin):
             logger.exception("subs-llm identify failed")
             return PluginResult(status="error", reason=f"subs-llm failed: {exc}")
 
-        usable, abstain_reason = filter_usable_candidates(result, roster)
+        usable, abstain_reason = filter_usable_candidates(result)
         if abstain_reason is not None:
             # No decision was rendered when the response is completely
             # empty (or every candidate was unusable): a derived dispute
@@ -210,7 +210,7 @@ class SubsLlmPlugin(IdentifierPlugin):
 
         try:
             candidates = build_identified_candidates(
-                result, usable, roster, claimed, {"cue_count": len(cues)}
+                result, usable, claimed, {"cue_count": len(cues)}
             )
         except Exception as exc:
             logger.exception("subs-llm returned an unusable response")

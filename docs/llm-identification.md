@@ -54,16 +54,19 @@ confident mismatch.
 
 - **Opaque refs are the authoritative answer channel.** The model picks from
   a list we supply and answers with our own token; we map it back locally.
-  Numbering-convention ambiguity (production vs aired order, the whole reason
-  shows like American Dad are hard) becomes structurally impossible.
+  Each roster line is `[e<maparr episode id>] <title> — <synopsis>` (the
+  series' episodes in aired order, any season), so a ref *is* the maparr id and
+  nothing converts it. Numbering-convention ambiguity (production vs aired
+  order, the whole reason shows like American Dad are hard) becomes
+  structurally impossible.
 - **A declared season/episode + convention is worth requesting anyway**, as
-  recorded evidence for a human. It is a `"declared"`-source number
-  (`impostarr.numbering`): its convention is whatever the model used, so it
-  is never compared against the ref's tvdb numbering and never moves
-  confidence. (The original "record and penalise" version of this decision
-  penalised *correct* picks throughout the S05 benchmark — see the 2026-08-19
-  re-run below and `docs/american-dad-s05-ground-truth.md` — and was removed
-  when episode numbers became source-typed.)
+  recorded evidence for a human. Its convention is whatever the model used,
+  so it is never compared against any numbering system's number on the ref's
+  maparr episode document and never moves confidence. (The original "record
+  and penalise" version of this decision penalised *correct* picks throughout
+  the S05 benchmark — see the 2026-08-19 re-run below and
+  `docs/american-dad-s05-ground-truth.md` — and was removed when experts
+  moved to maparr episode ids.)
 - **Confidence needs an explicit rubric with anchors.** Without one every
   answer is 0.9. With one, experiment 2 produced honest hedging and
   experiment 3 produced calibrated ranking.

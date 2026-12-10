@@ -1,20 +1,38 @@
 from __future__ import annotations
 
 import logging
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
 
-from impostarr.config import ApiKeyEntry, AuthConfig, Settings
+from impostarr.config import ApiKeyEntry, AuthConfig, MaparrConfig, Settings
 from impostarr.jobs import create_job
 from impostarr.main import create_app
 from impostarr.models import File, Instance
 
 API_PREFIX = "/api/v1"
+MAPARR_URL = "http://maparr.test"
+
+
+@pytest.fixture(autouse=True)
+def _stub_maparr_health(monkeypatch):
+    # Every test here builds a real `create_app` + `with TestClient(app):`,
+    # which runs the startup health gate -- stub it so none of these need a
+    # real maparr instance reachable (see MaparrClient's contract in
+    # maparr.py). Not what this file is testing.
+    monkeypatch.setattr(
+        "impostarr.maparr.MaparrClient.health",
+        AsyncMock(return_value={"db": "ok", "instances": {}}),
+    )
 
 
 def _settings(tmp_path, **auth_kwargs) -> Settings:
-    return Settings(state_dir=tmp_path / "state", auth=AuthConfig(**auth_kwargs))
+    return Settings(
+        state_dir=tmp_path / "state",
+        auth=AuthConfig(**auth_kwargs),
+        maparr=MaparrConfig(url=MAPARR_URL),
+    )
 
 
 def _make_pending_job(session_factory) -> int:

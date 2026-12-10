@@ -75,9 +75,34 @@ this file as the record so it isn't rediscovered painfully.
   content) and refuses to serve results naming a different roster episode
   or naming nothing — see `impostarr.refsubs`.
 
+## gestdown (addic7ed proxy)
+
+Reference subtitles come from the `resources.subtitles` links maparr puts on
+each episode document (`addic7ed` links are gestdown URLs). Facts verified
+live 2026-09-03:
+
+- `https://api.gestdown.info`: no auth, no quota; send a `User-Agent`. It is
+  tried before OpenSubtitles (`refsubs.providers`).
+- Link shape: `GET /subtitles/get/{show uuid}/{S}/{E}/{Language}` (e.g.
+  `.../03252928-d96f-4daa-a37c-5f250a677022/5/16/English`) answers
+  `{"episode": {"season", "number", "title", ...}, "matchingSubtitles":
+  [{"subtitleId", "version", "completed", "downloadUri", "language",
+  "downloadCount", "source": "Addic7ed", ...}]}`. The numbers are addic7ed's
+  own positions, not TVDB's (American Dad addic7ed `(4, 9)` is TVDB S05E16).
+- A position outside addic7ed's editorial listing is answered anyway, with
+  strays and `"title": "N/A"`. We skip `N/A` and any `episode.title` that
+  does not match the expected episode title (compared on alphanumerics only,
+  at a 0.9 similarity ratio with identical digit runs: addic7ed writes
+  "Delorean StoryAn" where TVDB has "Delorean Story-An", "Choosy" for
+  "Choosey", "1600 Candle" for "1600 Candles"; "Part 1" never matches "Part 2").
+- The first `completed` subtitle is downloaded from
+  `https://api.gestdown.info` + `downloadUri`.
+- Season listings (`/shows/{id}/{season}/{Language}`) are maparr's concern,
+  not read here.
+
 ## Numbering databases (surveyed live 2026-09-03)
 
-Candidate columns for a per-series numbering atlas (see `docs/ROADMAP.md`).
+The numbering systems maparr maps between (`docs/specs/2026-09-03-maparr-design.md`).
 Each was tested against the American Dad ground truth, where TVDB S05E16 is
 "Delorean Story-An" and scene 5x16 is "Bully for Steve" — one query reveals
 which order a database follows.
@@ -103,7 +128,7 @@ which order a database follows.
   `scene_absolute_episode_number`).
 - **AniDB**: anime-only, absolute-numbering-first, registration + strict
   rate limits. The authority anime scene releases actually follow, so an
-  eventual anime atlas column — but Sonarr's anime instances already map
+  candidate anime numbering system for maparr — but Sonarr's anime instances already map
   absolute/scene via TheXEM, so it earns its integration cost only if the
   Mushoku Tensei probe (backlog item 10.3) shows TheXEM gaps.
 

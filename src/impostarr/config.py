@@ -75,6 +75,27 @@ class RefSubsConfig(BaseModel):
     # producing 429s in production once whisper-subs started gathering
     # several episodes' worth of lookups at once.
     min_request_interval_s: float = 1.1
+    # Provider order; each is fed the maparr episode's `resources.subtitles`
+    # links of the same name. gestdown (keyless, no quota) before the
+    # quota-limited OpenSubtitles.
+    providers: list[str] = Field(default_factory=lambda: ["gestdown", "opensubtitles"])
+
+
+class MaparrConfig(BaseModel):
+    # Base URL of the maparr service (e.g. "http://localhost:8585"). Required
+    # at startup -- `bootstrap.build_engine` refuses an empty url with a
+    # RuntimeError (there is no fallback mode; see
+    # docs/specs/2026-09-03-maparr-design.md). `load_settings` itself does
+    # not validate this, so tools/tests can build a bare `Settings` without
+    # maparr configured.
+    url: str = ""
+    # Sent as `X-Api-Key` on every maparr request except health.
+    api_key: str = ""
+    # How long `MaparrClient` memoises a successful document lookup before
+    # re-fetching it.
+    cache_ttl_s: int = 600
+    # Per-request HTTP timeout for the maparr client.
+    timeout_s: float = 5.0
 
 
 class ApiKeyEntry(BaseModel):
@@ -162,6 +183,7 @@ class Settings(BaseSettings):
     # `dag.loader.load_court`'s "Config merge rule").
     experts: dict[str, dict[str, Any]] = Field(default_factory=dict)
     refsubs: RefSubsConfig = Field(default_factory=RefSubsConfig)
+    maparr: MaparrConfig = Field(default_factory=MaparrConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
     db: DbConfig = Field(default_factory=DbConfig)
     workers: WorkersConfig = Field(default_factory=WorkersConfig)

@@ -1,9 +1,10 @@
-"""Tests for `impostarr.evaluate.answers`: expectation-tuple parsing,
-resolution to Sonarr episode ids, and answers-file loading.
+"""Tests for `impostarr.evaluate.answers`: expectation parsing, resolution
+to maparr episode ids through a stub client, and answers-file loading.
 
-Fixture episode dicts reuse `tests/test_normalize.py`'s `ep()` shape (that
-module is `normalize.py`'s own test suite and already exercises every
-`ResolvableSource` matcher) rather than re-deriving the field names here.
+The stub show's maparr ids (101..) are deliberately unrelated to its
+season/episode numbers, and tvdb and tvmaze number the same episodes
+differently (tvmaze S04E16 is tvdb S05E16), so a resolution that passed
+numbers through, or ignored the system, would return the wrong ids.
 """
 
 from __future__ import annotations
@@ -20,100 +21,115 @@ from impostarr.evaluate.answers import (
     parse_expectation,
     resolve_expectation,
 )
-from tests.test_normalize import ep
+from tests.plugins.conftest import SHOW_ID, StubMaparr, maparr_episode, maparr_show
 
 
-def test_parse_tvdb_single_episode():
-    exp = parse_expectation("tvdb:S05E18")
-
-    assert exp == Expectation(source="tvdb", season=5, episodes=(18,))
-
-
-def test_parse_tvdb_range_is_multi_episode():
-    exp = parse_expectation("tvdb:S05E01-E02")
-
-    assert exp == Expectation(source="tvdb", season=5, episodes=(1, 2))
+def _doc(episode_id: int, tvdb: tuple[int, int], tvmaze: tuple[int, int] | None = None, **kw):
+    doc = maparr_episode(episode_id, *tvdb, **kw)
+    if tvmaze is not None:
+        doc["alt"]["tvmaze"] = {
+            "id": 9000 + episode_id, "season": tvmaze[0], "episode": tvmaze[1], "join": "title",
+        }
+    return doc
 
 
-@pytest.mark.parametrize("source", ["tmdb", "scene", "absolute"])
-def test_parse_accepts_every_resolvable_source(source):
-    exp = parse_expectation(f"{source}:S01E01")
-
-    assert exp == Expectation(source=source, season=1, episodes=(1,))
-
-
-def test_parse_is_case_insensitive_on_the_number_part_only():
-    exp = parse_expectation("tvdb:s05e18")
-
-    assert exp == Expectation(source="tvdb", season=5, episodes=(18,))
-
-
-def test_parse_rejects_bare_number_with_no_source():
-    with pytest.raises(ValueError, match="no source"):
-        parse_expectation("S05E18")
+@pytest.fixture
+def maparr() -> StubMaparr:
+    return StubMaparr(
+        maparr_show(),
+        [
+            _doc(101, (5, 15), (4, 15)),
+            _doc(102, (5, 16), (4, 16)),
+            _doc(103, (5, 17), (4, 17)),
+            # same numbers under tvdb in a different show: must never match.
+            _doc(201, (5, 16), (4, 16), show=2),
+        ],
+    )
 
 
-def test_parse_rejects_declared_source():
-    with pytest.raises(ValueError, match="never resolvable"):
-        parse_expectation("declared:S05E18")
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("maparr:26", Expectation(system="maparr", ids=(26,))),
+        ("maparr:26+27", Expectation(system="maparr", ids=(26, 27))),
+        ("tvdb:S05E18", Expectation(system="tvdb", season=5, episodes=(18,))),
+        ("tvdb:s05e18", Expectation(system="tvdb", season=5, episodes=(18,))),
+        ("tvdb:S05E01-E02", Expectation(system="tvdb", season=5, episodes=(1, 2))),
+        ("tvmaze:S04E16", Expectation(system="tvmaze", season=4, episodes=(16,))),
+        ("scene:S04E16", Expectation(system="scene", season=4, episodes=(16,))),
+        ("addic7ed:S04E09", Expectation(system="addic7ed", season=4, episodes=(9,))),
+    ],
+)
+def test_parse_accepts(text, expected):
+    assert parse_expectation(text) == expected
 
 
-def test_parse_rejects_unknown_source():
-    with pytest.raises(ValueError, match="unresolvable source"):
-        parse_expectation("tvmaze:S05E18")
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("S05E18", "no source"),
+        ("declared:S05E18", "unresolvable source"),
+        ("nope:S05E18", "unresolvable source"),
+        ("TVDB:S05E18", "unresolvable source"),
+        ("tvdb:not-a-tuple", "not a valid expectation tuple"),
+        ("tvmaze:garbage", "not a valid expectation tuple"),
+        ("tvdb:S05E05-E02", "descending range"),
+        ("maparr:S05E18", "not a valid maparr expectation"),
+        ("maparr:", "not a valid maparr expectation"),
+        ("maparr:26+", "not a valid maparr expectation"),
+    ],
+)
+def test_parse_rejects(text, message):
+    with pytest.raises(ValueError, match=message):
+        parse_expectation(text)
 
 
-def test_parse_rejects_malformed_tuple():
-    with pytest.raises(ValueError):
-        parse_expectation("tvdb:not-a-tuple")
+async def test_resolve_maparr_ids_are_the_ids_themselves(maparr):
+    result = await resolve_expectation(parse_expectation("maparr:26+27"), maparr, SHOW_ID)
+
+    assert result == frozenset({26, 27})
 
 
-def test_parse_rejects_descending_range():
-    with pytest.raises(ValueError, match="descending range"):
-        parse_expectation("tvdb:S05E05-E02")
-
-
-def test_resolve_expectation_happy_path():
-    episodes = [ep(101, 5, 17), ep(102, 5, 18)]
-    exp = parse_expectation("tvdb:S05E18")
-
-    result = resolve_expectation(exp, episodes)
+async def test_resolve_returns_the_stub_documents_ids_not_the_numbers(maparr):
+    result = await resolve_expectation(parse_expectation("tvdb:S05E16"), maparr, SHOW_ID)
 
     assert result == frozenset({102})
 
 
-def test_resolve_expectation_multi_episode_union():
-    episodes = [ep(101, 5, 1), ep(102, 5, 2), ep(103, 5, 3)]
-    exp = parse_expectation("tvdb:S05E01-E02")
-
-    result = resolve_expectation(exp, episodes)
-
-    assert result == frozenset({101, 102})
+async def test_resolve_follows_the_named_system(maparr):
+    # tvmaze 4x16 and tvdb 5x16 are the same episode; tvdb 4x16 does not exist.
+    assert await resolve_expectation(parse_expectation("tvmaze:S04E16"), maparr, SHOW_ID) == {102}
+    with pytest.raises(ValueError, match="does not resolve"):
+        await resolve_expectation(parse_expectation("tvdb:S04E16"), maparr, SHOW_ID)
 
 
-def test_resolve_expectation_absolute_source():
-    episodes = [ep(101, 1, 1, absolute_episode_number=1), ep(201, 2, 1, absolute_episode_number=13)]
-    exp = parse_expectation("absolute:S01E13")
+async def test_resolve_range_is_the_union(maparr):
+    result = await resolve_expectation(parse_expectation("tvdb:S05E15-E17"), maparr, SHOW_ID)
 
-    result = resolve_expectation(exp, episodes)
+    assert result == frozenset({101, 102, 103})
+
+
+async def test_resolve_is_scoped_to_the_show(maparr):
+    result = await resolve_expectation(parse_expectation("tvdb:S05E16"), maparr, 2)
 
     assert result == frozenset({201})
 
 
-def test_resolve_expectation_unresolvable_raises():
-    episodes = [ep(101, 5, 1)]
-    exp = parse_expectation("tvdb:S05E99")
-
-    with pytest.raises(ValueError):
-        resolve_expectation(exp, episodes)
+async def test_resolve_unknown_number_raises(maparr):
+    with pytest.raises(ValueError, match="0 maparr episodes"):
+        await resolve_expectation(parse_expectation("tvdb:S05E99"), maparr, SHOW_ID)
 
 
-def test_resolve_expectation_partial_multi_episode_match_raises():
-    episodes = [ep(101, 5, 1)]
-    exp = parse_expectation("tvdb:S05E01-E02")
+async def test_resolve_partial_range_raises(maparr):
+    with pytest.raises(ValueError, match="does not resolve"):
+        await resolve_expectation(parse_expectation("tvdb:S05E17-E18"), maparr, SHOW_ID)
 
-    with pytest.raises(ValueError):
-        resolve_expectation(exp, episodes)
+
+async def test_resolve_ambiguous_number_raises():
+    ambiguous = StubMaparr(maparr_show(), [_doc(101, (5, 16)), _doc(102, (5, 16))])
+
+    with pytest.raises(ValueError, match="2 maparr episodes"):
+        await resolve_expectation(parse_expectation("tvdb:S05E16"), ambiguous, SHOW_ID)
 
 
 def test_load_answers_round_trip(tmp_path):
@@ -131,11 +147,11 @@ def test_load_answers_round_trip(tmp_path):
     assert entries == [
         AnswerEntry(
             path=Path("/media/tv/Show/S05E18.mkv"),
-            expect=Expectation(source="tvdb", season=5, episodes=(18,)),
+            expect=Expectation(system="tvdb", season=5, episodes=(18,)),
         ),
         AnswerEntry(
             path=Path("/media/tv/Show/S05E19.mkv"),
-            expect=Expectation(source="tvdb", season=5, episodes=(19,)),
+            expect=Expectation(system="tvdb", season=5, episodes=(19,)),
         ),
     ]
 

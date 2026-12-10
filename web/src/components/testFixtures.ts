@@ -162,6 +162,8 @@ export const jobDetailFixture: JobDetail = {
     tmdb_id: 1396,
     sonarr_url: 'http://sonarr.local/series/test-show',
   },
+  maparr_show_id: 7,
+  claimed_episode_ids: [100],
   file: {
     series_id: 10,
     episode_ids: [100],
@@ -187,7 +189,7 @@ export const jobDetailFixture: JobDetail = {
       candidates: [
         {
           confidence: 0.92,
-          ident: { series: 'claimed', season: 1, episodes: [1], source: 'tvdb' },
+          ident: { series: 'claimed', episode_ids: [100] },
           evidence: {},
         },
       ],
@@ -294,6 +296,7 @@ export const jobDetailFixture: JobDetail = {
  * approve-time), source: 'human'. */
 export const jobDetailHumanIdentFixture: JobDetail = {
   ...jobDetailFixture,
+  series_episodes: [...jobDetailFixture.series_episodes, { id: 700, season: 2, episode: 3, title: 'Human Pick', tvdb_id: null }],
   verdict: {
     s_claimed: null,
     s_alt: null,
@@ -301,7 +304,7 @@ export const jobDetailHumanIdentFixture: JobDetail = {
     proposed_action: null,
     remediation_log: null,
     source: 'human',
-    human_ident: { season: 2, episodes: [3, 4] },
+    human_ident: { episode_ids: [700] },
     dupe_info: null,
     apply_at: null,
   },

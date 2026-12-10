@@ -99,6 +99,7 @@ def test_insert_query_one_row_per_table(engine):
             s_alt=None,
             outcome="matched",
             source="auto",
+            claimed_episode_ids=[8085],
         )
         session.add(verdict)
 
@@ -115,8 +116,7 @@ def test_insert_query_one_row_per_table(engine):
         phash_entry = PhashCorpusEntry(
             frame_hash_id=frame_hash.id,
             external_ids={"tvdb": 12345},
-            season=1,
-            episodes=[1],
+            episode_ids=[8085],
             confidence=1.0,
             source="human",
         )
@@ -132,6 +132,8 @@ def test_insert_query_one_row_per_table(engine):
         assert session.query(Verdict).count() == 1
         assert session.query(FrameHash).count() == 1
         assert session.query(PhashCorpusEntry).count() == 1
+        assert session.query(Verdict).one().claimed_episode_ids == [8085]
+        assert session.query(PhashCorpusEntry).one().episode_ids == [8085]
 
 
 def test_files_uniqueness_constraint(engine):

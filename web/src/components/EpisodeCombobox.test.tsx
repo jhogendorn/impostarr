@@ -13,7 +13,7 @@ const allEpisodes: EpisodeLabel[] = [
   { id: 400, season: 4, episode: 1, title: 'Fourth Season Opener', tvdb_id: null },
 ]
 const episodeLabels: Record<string, EpisodeLabel> = Object.fromEntries(allEpisodes.map((ep) => [String(ep.id), ep]))
-const candidates: AlternateCandidate[] = [{ episodeIds: [501], season: 5, episodes: [9], confidence: 0.91 }]
+const candidates: AlternateCandidate[] = [{ episodeIds: [501], confidence: 0.91 }]
 
 function Wrapper({ onChange }: { onChange: (id: number) => void }) {
   const [value, setValue] = useState(100)

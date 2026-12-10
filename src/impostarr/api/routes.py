@@ -1,10 +1,29 @@
 """REST + SSE routes, all JSON under `/api/v1` (except `/api/v1/events`,
 which is `text/event-stream`).
 
-Runtime state (DB session factory, the `EventBus`, and per-instance Sonarr
-clients/configs/discoverers) is looked up from `request.app.state`, set up
-by `main.create_app` — this module has no composition-root concerns of its
-own, only request handling.
+Runtime state (DB session factory, the `EventBus`, the maparr client, and
+per-instance Sonarr clients/configs/discoverers) is looked up from
+`request.app.state`, set up by `main.create_app` — this module has no
+composition-root concerns of its own, only request handling.
+
+Two id spaces meet here, and never mix (CLAUDE.md's numbering invariant).
+`files.series_id`, `files.episode_ids`, `files.episode_file_id` and every
+trash row's ids are **Sonarr's** — that is the file's identity in Sonarr.
+Everything an operator reads or names an episode by is **maparr's**:
+`episode_labels` (keyed by maparr id), `series_episodes`,
+`claimed_episode_ids`, `human_ident.episode_ids`,
+`proposed_action.target_episode_ids`, `normalized.episode_ids` and the
+`ruling` tree's keys. `maparr.show_by_sonarr`/`episodes_by_sonarr` are the
+only crossings, and every label on a response is read from a maparr
+document at render time — nothing numbering-shaped is stored on an
+Impostarr row. The single exception is `external_ids.sonarr_url`, which
+needs Sonarr's own title slug and so keeps one `client.series()` GET.
+
+maparr is a hard dependency of the worker pool but not of this module's
+read endpoints: a lookup that fails degrades one label to its raw-id
+fallback and logs at WARNING rather than failing the page. Writes are the
+exception — `post_verdict` refuses (409) rather than recording a verdict
+whose claim it could not state in maparr's ids.
 """
 
 from __future__ import annotations
@@ -16,14 +35,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 import psutil
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from impostarr import __version__, jobs, trash
 from impostarr.jobs import InvalidTransition
+from impostarr.maparr import MaparrError, label_from_document, sonarr_episode_id
 from impostarr.models import (
     JOB_STATUSES,
     Asset,
@@ -36,8 +57,10 @@ from impostarr.models import (
     Verdict,
 )
 from impostarr.models import PluginResult as PluginResultRow
+from impostarr.pipeline import ClaimUnresolvable, claimed_episode_docs, write_phash_corpus
 from impostarr.plugins.subtitles import parse_srt_timed
 from impostarr.remediate import Remediator
+from impostarr.sonarr import SonarrError
 from impostarr.trash import RestoreConflict
 
 logger = logging.getLogger(__name__)
@@ -66,13 +89,13 @@ _MEDIA_TYPES = {
 
 
 class HumanIdent(BaseModel):
-    season: int
-    episodes: list[int]
-    # Numbering source (impostarr.numbering). Defaults to "tvdb" because
-    # the UI displays and collects Sonarr's numbering -- the default keeps
-    # the existing request payload valid while making the source explicit
-    # in the model rather than implicit in the resolver.
-    source: Literal["tvdb"] = "tvdb"
+    """Which episode(s) a human says the file actually is, as maparr
+    episode ids. The UI picks them out of `series_episodes` (job detail),
+    so a typed number is a client-side filter over that list, never a
+    server-side resolution -- there is no season/episode pair on the wire
+    and nothing here to resolve."""
+
+    episode_ids: list[int] = Field(min_length=1)
 
 
 class VerdictRequest(BaseModel):
@@ -125,68 +148,94 @@ def _iso(dt: Any) -> str | None:
     return dt.isoformat() if dt is not None else None
 
 
+def _episode_label(labels: list[dict[str, Any]]) -> str | None:
+    """"S05E17" for one episode, "S05E17-E18" for several — from label
+    dicts (`maparr.label_from_document(...).as_dict()`), which carry the
+    `alt.tvdb` numbers Impostarr displays in. `None` when any of them has
+    no tvdb numbering: a label is never half-resolved."""
+    if not labels or any(la["season"] is None or la["episode"] is None for la in labels):
+        return None
+    season = labels[0]["season"]
+    numbers = [la["episode"] for la in labels]
+    return f"S{season:02d}E{numbers[0]:02d}" + "".join(f"-E{n:02d}" for n in numbers[1:])
+
+
 class _SeriesLabelCache:
-    """Per-request memo of (instance_name, series_id) -> (series title,
-    live episode list) — one Sonarr round trip per DISTINCT series on a
-    queue/trash page, not one per row (item 17). Shared by `get_queue` and
-    `list_trash`, both of which resolve many rows that commonly repeat the
-    same series."""
+    """Per-request memo over the maparr lookups a queue/trash page needs:
+    the show document per (instance, Sonarr series id) for its title, and
+    the episode document per (instance, Sonarr episode id) for its label.
+    Rows on one page commonly repeat both. The client memoises across
+    requests too (TTL, see `maparr.py`); this keeps a single page from
+    asking twice.
+
+    Every lookup is best-effort — an unreachable maparr degrades that row
+    to the raw-id fallback rather than 500-ing the whole page."""
 
     def __init__(self, request: Request) -> None:
-        self._request = request
-        self._cache: dict[tuple[str, int], tuple[str | None, list[Any]]] = {}
+        self._maparr = request.app.state.maparr
+        self._shows: dict[tuple[str, int], dict | None] = {}
+        self._episodes: dict[tuple[str, int], dict | None] = {}
 
-    async def get(self, instance_name: str | None, series_id: int) -> tuple[str | None, list[Any]]:
-        if instance_name is None:
-            return None, []
+    async def show(self, instance_name: str, series_id: int) -> dict | None:
         key = (instance_name, series_id)
-        if key not in self._cache:
-            self._cache[key] = await self._fetch(instance_name, series_id)
-        return self._cache[key]
+        if key not in self._shows:
+            try:
+                self._shows[key] = await self._maparr.show_by_sonarr(instance_name, series_id)
+            except MaparrError:
+                logger.warning(
+                    "maparr show lookup failed (instance=%s series_id=%s)",
+                    instance_name, series_id, exc_info=True,
+                )
+                self._shows[key] = None
+        return self._shows[key]
 
-    async def _fetch(self, instance_name: str, series_id: int) -> tuple[str | None, list[Any]]:
-        runtime = self._request.app.state.instances.get(instance_name)
-        if runtime is None:
-            return None, []
-        try:
-            series = await runtime.client.series(series_id)
-            episodes = await runtime.client.episodes(series_id)
-            return series.title, episodes
-        except Exception:
-            # Non-critical enrichment (same rationale as
-            # `_series_external_ids`) — a Sonarr hiccup degrades this one
-            # row's title/label to the raw-id fallback, never a 500 for
-            # the whole queue/trash page.
-            logger.warning(
-                "queue/trash label resolution failed (instance=%s series_id=%s)", instance_name, series_id, exc_info=True
-            )
-            return None, []
-
-
-def _episode_label_and_tvdb_ids(episodes: list[Any], episode_ids: list[int]) -> tuple[str | None, list[int | None] | None]:
-    """"S05E17" for a single claimed episode, "S05E17-E18" for multiple —
-    resolved from a live episode list (see `_SeriesLabelCache`). `None`
-    when any claimed id didn't resolve (never mixes a resolved label with
-    unresolved ids)."""
-    by_id = {ep.id: ep for ep in episodes}
-    ordered = [by_id[eid] for eid in episode_ids if eid in by_id]
-    if not episode_ids or len(ordered) != len(episode_ids):
-        return None, None
-    season = ordered[0].season_number
-    numbers = [ep.episode_number for ep in ordered]
-    label = f"S{season:02d}E{numbers[0]:02d}" + "".join(f"-E{n:02d}" for n in numbers[1:])
-    return label, [ep.tvdb_id for ep in ordered]
+    async def episodes(self, instance_name: str, sonarr_ids: list[int]) -> dict[int, dict | None]:
+        missing = [i for i in sonarr_ids if (instance_name, i) not in self._episodes]
+        if missing:
+            try:
+                fetched = await self._maparr.episodes_by_sonarr(instance_name, missing)
+            except MaparrError:
+                # The whole batch is treated as lost, including ids that
+                # resolved before the failure: `episodes_by_sonarr` gives
+                # back nothing on a raise, and re-fetching the lot on the
+                # next request is cheap under the client's own memo.
+                logger.warning(
+                    "maparr episode lookup failed (instance=%s episode_ids=%s)",
+                    instance_name, missing, exc_info=True,
+                )
+                fetched = dict.fromkeys(missing)
+            for sonarr_id, doc in fetched.items():
+                self._episodes[(instance_name, sonarr_id)] = doc
+        return {i: self._episodes[(instance_name, i)] for i in sonarr_ids}
 
 
 async def _resolve_series_label(
     cache: _SeriesLabelCache, instance_name: str | None, series_id: int, episode_ids: list[int]
 ) -> tuple[str | None, str | None, list[int | None] | None]:
     """(series_title, episode_label, episode_tvdb_ids) for one queue/trash
-    row — any/all `None` when resolution failed, so the frontend falls
-    back to raw-id rendering rather than the request erroring (item 17)."""
-    title, episodes = await cache.get(instance_name, series_id)
-    label, tvdb_ids = _episode_label_and_tvdb_ids(episodes, episode_ids)
-    return title, label, tvdb_ids
+    row, read from maparr documents. The row's own `series_id`/`episode_ids`
+    stay Sonarr's — this only names them.
+
+    A row maparr can't fully resolve still gets a label: `episode <sonarr
+    id>` per id, and `None` tvdb ids. That beats the frontend rendering a
+    bare id, and it is honest about which id space the number is in — where
+    a half-resolved `SxxEyy` would not be."""
+    title = None
+    if instance_name is not None:
+        show = await cache.show(instance_name, series_id)
+        title = show.get("title") if show is not None else None
+    if not episode_ids:
+        return title, None, None
+    docs = (
+        await cache.episodes(instance_name, list(episode_ids))
+        if instance_name is not None
+        else {}
+    )
+    labels = [label_from_document(docs[i]).as_dict() for i in episode_ids if docs.get(i)]
+    label = _episode_label(labels) if len(labels) == len(episode_ids) else None
+    if label is None:
+        return title, ", ".join(f"episode {i}" for i in episode_ids), None
+    return title, label, [la["tvdb_id"] for la in labels]
 
 
 def _instance_runtime_for_file(request: Request, file: File):
@@ -196,23 +245,6 @@ def _instance_runtime_for_file(request: Request, file: File):
     if runtime is None:
         raise HTTPException(500, f"no runtime configured for instance {instance.name!r}")
     return runtime
-
-
-async def _resolve_human_ident_ids(request: Request, file: File, ident: HumanIdent) -> set[int] | None:
-    """Map a human-entered (season, episodes) ident to Sonarr episode ids,
-    tvdb-standard-numbering only (what the human verdict UI collects)."""
-    runtime = _instance_runtime_for_file(request, file)
-    episodes = await runtime.client.episodes(file.series_id)
-    ids: set[int] = set()
-    for number in ident.episodes:
-        match = next(
-            (ep for ep in episodes if ep.season_number == ident.season and ep.episode_number == number),
-            None,
-        )
-        if match is None:
-            return None
-        ids.add(match.id)
-    return ids
 
 
 # -- healthz / status -----------------------------------------------------
@@ -297,6 +329,11 @@ def get_status(request: Request) -> dict:
         "trash_count": trash_count,
         "paused": request.app.state.settings.throttle.paused,
         "refsubs_quota": refsub_service.quota_status() if refsub_service is not None else None,
+        "maparr": getattr(
+            request.app.state,
+            "maparr_status",
+            {"reachable": False, "checked_at": None, "error": "not checked"},
+        ),
     }
 
 
@@ -467,47 +504,95 @@ async def get_queue(
     return {"total": total, "page_size": page_size, "items": items}
 
 
-async def _series_external_ids(request: Request, file: File) -> dict[str, Any] | None:
-    """Best-effort live lookup of the claimed series' cross-database ids
-    (for the inspect modal's TVDB/IMDB links + title), via the same
-    per-instance runtime `_instance_runtime_for_file` resolves for approve.
-    Broad except is deliberate: this is a non-critical enrichment of the
-    job-detail response — an unreachable/misconfigured instance, or the
-    file's instance having no runtime, should degrade to `None`, not fail
-    the whole job-detail request.
+async def _show_and_episodes(
+    request: Request, instance_name: str | None, series_id: int
+) -> tuple[dict | None, list[dict[str, Any]]]:
+    """The maparr show document for a Sonarr series, plus its full episode
+    listing (specials included) in maparr's own aired order — one pair of
+    lookups feeding `external_ids`, `maparr_show_id`, `episode_labels` and
+    `series_episodes`, so job detail crosses to maparr once.
 
-    `sonarr_url` is this instance's own series page (base URL + title
-    slug) — used as the dupe-info "other file" fallback link, which has no
-    single episode to deep-link to. Per-*episode* TVDB deep links (every
-    rendered SxxEyy in the inspect panel) use the episode's own `tvdb_id`
-    instead — see `Episode.tvdb_id` (sonarr/types.py) and
-    `_episode_label_dict` below, which is where that per-episode id enters
-    `episode_labels`/`series_episodes`."""
+    Best-effort: no instance name, a series maparr doesn't know, or maparr
+    unreachable all degrade to `(None, [])` and the response renders raw
+    ids, rather than a 500 for the whole job-detail request."""
+    if instance_name is None:
+        return None, []
+    maparr = request.app.state.maparr
+    try:
+        show = await maparr.show_by_sonarr(instance_name, series_id)
+        if show is None:
+            logger.warning(
+                "maparr does not know Sonarr series %s on instance %r", series_id, instance_name
+            )
+            return None, []
+        return show, await maparr.episodes_for_show(show["id"], specials=True)
+    except MaparrError:
+        logger.warning("maparr series lookup failed (series_id=%s)", series_id, exc_info=True)
+        return None, []
+
+
+async def _series_sonarr_url(request: Request, file: File) -> str | None:
+    """This instance's own series page (base URL + Sonarr's title slug) —
+    the dupe-info "other file" fallback link, which has no single episode
+    to deep-link to.
+
+    The one field on this response maparr cannot supply: the slug is
+    Sonarr's own, and Sonarr's UI has no by-id series route, so this keeps
+    a single `client.series()` GET. Best-effort — an unreachable or
+    misconfigured instance degrades this one field to `None` and logs at
+    WARNING, never the request."""
     try:
         runtime = _instance_runtime_for_file(request, file)
         series = await runtime.client.series(file.series_id)
-    except Exception:
-        logger.warning("series lookup failed for external_ids (series_id=%s)", file.series_id, exc_info=True)
+    except (HTTPException, SonarrError, httpx.HTTPError):
+        # HTTPException: the file's instance has no runtime configured.
+        # SonarrError: any non-2xx. httpx.HTTPError: transport/timeout,
+        # after SonarrClient has exhausted its own retries.
+        logger.warning(
+            "sonarr series lookup failed for sonarr_url (series_id=%s)",
+            file.series_id, exc_info=True,
+        )
         return None
+    return f"{runtime.cfg.url.rstrip('/')}/series/{series.title_slug}"
+
+
+def _series_external_ids(show: dict, sonarr_url: str | None) -> dict[str, Any]:
+    """The claimed series' cross-database ids (the inspect modal's
+    TVDB/IMDB links and title), read straight off the maparr show
+    document's `alt` — the same `alt` the rest of the payload's numbering
+    comes from. The caller emits `None` for the whole object when the show
+    document wasn't resolved (see `_show_and_episodes`).
+
+    Per-*episode* TVDB deep links (every rendered SxxEyy in the inspect
+    panel) use the episode's own `alt.tvdb.id` instead — see
+    `maparr.label_from_document`, which is where that per-episode id enters
+    `episode_labels`/`series_episodes`."""
+    alt = show.get("alt") or {}
     return {
-        "title": series.title,
-        "tvdb_id": series.tvdb_id,
-        "imdb_id": series.imdb_id,
-        "tmdb_id": series.tmdb_id,
-        "sonarr_url": f"{runtime.cfg.url.rstrip('/')}/series/{series.title_slug}",
+        "title": show.get("title"),
+        "tvdb_id": (alt.get("tvdb") or {}).get("id"),
+        "imdb_id": (alt.get("imdb") or {}).get("id"),
+        "tmdb_id": (alt.get("tmdb") or {}).get("id"),
+        "sonarr_url": sonarr_url,
     }
 
 
 def _referenced_episode_ids(
-    file: File, verdict: Verdict | None, plugin_results: list[PluginResultRow]
+    claimed_episode_ids: list[int], verdict: Verdict | None, plugin_results: list[PluginResultRow]
 ) -> set[int]:
-    """Every Sonarr episode id referenced anywhere in a job-detail payload:
-    the file's own claimed episode(s), a proposed remap's target(s), and
-    every in-series candidate any plugin normalized against — the inputs
-    `_episode_labels` resolves to `{id, season, episode, title}` so the UI
-    never has to render a bare episode id (P0.5)."""
-    ids: set[int] = set(file.episode_ids)
-    if verdict is not None and isinstance(verdict.proposed_action, dict):
+    """Every maparr episode id referenced anywhere in a job-detail payload:
+    the claim (already translated out of Sonarr's ids), a proposed remap's
+    target(s), and every in-series candidate any expert keyed against — the
+    inputs `_episode_labels` resolves to `{id, season, episode, title,
+    tvdb_id}` so the UI never has to render a bare episode id (P0.5)."""
+    ids: set[int] = set(claimed_episode_ids)
+    # A verdict without `claimed_episode_ids` predates maparr ids: its targets
+    # are Sonarr ids, and labelling them here could silently hit another episode.
+    if (
+        verdict is not None
+        and verdict.claimed_episode_ids is not None
+        and isinstance(verdict.proposed_action, dict)
+    ):
         targets = verdict.proposed_action.get("target_episode_ids")
         if isinstance(targets, list):
             ids.update(i for i in targets if isinstance(i, int))
@@ -522,41 +607,21 @@ def _referenced_episode_ids(
     return ids
 
 
-async def _series_episodes(request: Request, file: File) -> list[Any]:
-    """Best-effort full episode list for `file.series_id`, via the same
-    per-instance Sonarr episode lookup `_resolve_human_ident_ids` uses.
-    Degrades to `[]` on any failure (same broad-except rationale as
-    `_series_external_ids`) — shared by `_episode_labels` (filtered to
-    referenced ids) and the job-detail `series_episodes` field (every
-    episode, for the frontend's episode picker), so both derive from a
-    single Sonarr round-trip."""
-    try:
-        runtime = _instance_runtime_for_file(request, file)
-        return await runtime.client.episodes(file.series_id)
-    except Exception:
-        logger.warning("episode lookup failed for series_episodes (series_id=%s)", file.series_id, exc_info=True)
-        return []
-
-
-def _episode_label_dict(ep: Any) -> dict[str, Any]:
-    return {
-        "id": ep.id,
-        "season": ep.season_number,
-        "episode": ep.episode_number,
-        "title": ep.title,
-        "tvdb_id": ep.tvdb_id,
-    }
-
-
-def _episode_labels(episodes: list[Any], target_ids: set[int]) -> dict[int, dict[str, Any]]:
-    """`{episode_id: {id, season, episode, title}}` for every id in
-    `target_ids`, filtered from an already-fetched `episodes` list (see
-    `_series_episodes`) — a raw id is still better than a broken job-detail
-    request, though the frontend prefers the resolved label whenever one is
-    present."""
+def _episode_labels(
+    episodes: list[dict[str, Any]], target_ids: set[int]
+) -> dict[int, dict[str, Any]]:
+    """`{maparr episode id: {id, season, episode, title, tvdb_id}}` for
+    every id in `target_ids`, filtered from the already-fetched show
+    listing (see `_show_and_episodes`) — an id the listing doesn't carry is
+    simply absent, and the frontend falls back to rendering it raw rather
+    than the request failing."""
     if not target_ids:
         return {}
-    return {ep.id: _episode_label_dict(ep) for ep in episodes if ep.id in target_ids}
+    return {
+        doc["id"]: label_from_document(doc).as_dict()
+        for doc in episodes
+        if doc.get("id") in target_ids
+    }
 
 
 def _embedded_subs_payload(asset: Asset) -> dict[str, Any] | None:
@@ -579,8 +644,8 @@ def _embedded_subs_payload(asset: Asset) -> dict[str, Any] | None:
     return {"cues": parse_srt_timed(text), "language": language}
 
 
-async def _reference_subtitles(
-    request: Request, file: File, plugin_results: list[PluginResultRow]
+def _reference_subtitles(
+    plugin_results: list[PluginResultRow], episode_labels: dict[int, dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Reference-subtitle text for the three-way comparison's right column,
     sourced from whisper-subs candidates' `evidence.refsub_path` (the only
@@ -591,13 +656,13 @@ async def _reference_subtitles(
     mounted degrades that one entry to being omitted, not a failed
     request.
 
-    `episode_ids` resolves each candidate's `ident.season`/`ident.episodes`
-    to actual Sonarr episode ids via `_resolve_human_ident_ids` (the same
-    season+episode-numbers -> episode-id-set resolver human-ident verdicts
-    use), so the frontend can match a track to a selected episode without
-    parsing `label`. Resolution failing (or the ident being malformed)
-    degrades that one candidate's `episode_ids` to `[]` — the track is
-    still included, not dropped."""
+    `episode_ids` is the candidate's own `ident.episode_ids` (maparr ids
+    under contract v2 — nothing to resolve), so the frontend can match a
+    track to a selected episode without parsing `label`. A malformed or
+    absent ident degrades that one track to `[]` ids and the generic label
+    — the track is still included, not dropped. `label` is named from
+    `episode_labels`, so an episode outside the show's listing shows the
+    generic label rather than a half-resolved number."""
     seen_paths: set[str] = set()
     tracks: list[dict[str, Any]] = []
     for pr in plugin_results:
@@ -616,18 +681,11 @@ async def _reference_subtitles(
             ident = candidate.get("ident")
             label = "reference subtitle"
             episode_ids: list[int] = []
-            if isinstance(ident, dict) and isinstance(ident.get("season"), int) and isinstance(ident.get("episodes"), list):
-                season = ident["season"]
-                episode_numbers = [ep for ep in ident["episodes"] if isinstance(ep, int)]
-                label = f"S{season:02d}{''.join(f'E{ep:02d}' for ep in episode_numbers)}"
-                try:
-                    human_ident = HumanIdent(season=season, episodes=episode_numbers)
-                    resolved = await _resolve_human_ident_ids(request, file, human_ident)
-                except Exception:
-                    logger.warning("episode_ids resolution failed for reference subtitle candidate", exc_info=True)
-                    resolved = None
-                if resolved is not None:
-                    episode_ids = sorted(resolved)
+            if isinstance(ident, dict) and isinstance(ident.get("episode_ids"), list):
+                episode_ids = [i for i in ident["episode_ids"] if isinstance(i, int)]
+                named = [episode_labels[i] for i in episode_ids if i in episode_labels]
+                if len(named) == len(episode_ids):
+                    label = _episode_label(named) or label
             try:
                 text = Path(path).read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -668,16 +726,39 @@ async def get_job_detail(job_id: int, request: Request) -> dict:
             if frame_hash is not None
             else None
         )
-        external_ids = await _series_external_ids(request, file)
-        series_episodes_raw = await _series_episodes(request, file)
+        instance_name = instance_row.name if instance_row is not None else None
+        show, series_episode_docs = await _show_and_episodes(
+            request, instance_name, file.series_id
+        )
+        # Read out of the show listing already fetched rather than through
+        # `claimed_episode_docs`: no extra round trip, and a claimed id can
+        # never come back without a label. Best-effort here (unlike
+        # `post_verdict`, which refuses): an episode the listing doesn't
+        # carry is simply absent, so an operator can still open the job and
+        # read why. `file.episode_ids`' order is preserved.
+        claimed_sonarr_ids = set(file.episode_ids)
+        claimed_by_sonarr_id = {
+            sid: doc["id"]
+            for doc in series_episode_docs
+            if (sid := sonarr_episode_id(doc, instance_name)) in claimed_sonarr_ids
+        }
+        claimed_episode_ids = [
+            claimed_by_sonarr_id[sid] for sid in file.episode_ids if sid in claimed_by_sonarr_id
+        ]
+        external_ids = (
+            _series_external_ids(show, await _series_sonarr_url(request, file))
+            if show is not None
+            else None
+        )
         episode_labels = _episode_labels(
-            series_episodes_raw, _referenced_episode_ids(file, verdict, plugin_results)
+            series_episode_docs,
+            _referenced_episode_ids(claimed_episode_ids, verdict, plugin_results),
         )
-        series_episodes = sorted(
-            (_episode_label_dict(ep) for ep in series_episodes_raw),
-            key=lambda ep: (ep["season"], ep["episode"]),
-        )
-        reference_subtitles = await _reference_subtitles(request, file, plugin_results)
+        # maparr's own order, which is aired order — not re-sorted here:
+        # season/episode are `alt.tvdb` numbers that an episode may not
+        # have at all, and Impostarr does not get to reorder a show.
+        series_episodes = [label_from_document(doc).as_dict() for doc in series_episode_docs]
+        reference_subtitles = _reference_subtitles(plugin_results, episode_labels)
         return {
             "job": {
                 "id": job.id,
@@ -686,8 +767,14 @@ async def get_job_detail(job_id: int, request: Request) -> dict:
                 "created_at": job.created_at.isoformat(),
                 "updated_at": job.updated_at.isoformat(),
             },
-            "instance": instance_row.name if instance_row is not None else None,
+            "instance": instance_name,
             "external_ids": external_ids,
+            "maparr_show_id": show["id"] if show is not None else None,
+            # The file's claim in maparr's id space -- the space
+            # `episode_labels`, `series_episodes`, `report_tree`'s keys and
+            # `proposed_action.target_episode_ids` are all in. `file.
+            # episode_ids` below stays Sonarr's.
+            "claimed_episode_ids": claimed_episode_ids,
             "file": {
                 "series_id": file.series_id,
                 "episode_ids": file.episode_ids,
@@ -924,34 +1011,6 @@ def _latest_frame_hash(session, file_id: int) -> FrameHash | None:
     )
 
 
-def _write_phash_corpus_for_verdict(
-    session, file: File, frame_hash: FrameHash, episodes: list, confidence: float, source: str
-) -> None:
-    # external_ids is left empty here (unlike pipeline.py's auto corpus
-    # write, which has series context on hand already): fetching
-    # client.series() just for tvdb/tmdb/imdb ids would be a second Sonarr
-    # call on every human is_claimed verdict for comparatively low value —
-    # season/episode numbers (the corpus lookup key) are still populated.
-    ids = set(file.episode_ids)
-    matched = [ep for ep in episodes if ep.id in ids]
-    if not matched:
-        logger.warning("phash corpus write: no episodes matched ids %s", sorted(ids))
-        return
-    season = matched[0].season_number
-    numbers = sorted(ep.episode_number for ep in matched)
-    entry = PhashCorpusEntry(
-        frame_hash_id=frame_hash.id,
-        external_ids={},
-        season=season,
-        episodes=numbers,
-        numbering_source="tvdb",
-        confidence=confidence,
-        source=source,
-    )
-    session.add(entry)
-    session.commit()
-
-
 @router.post("/jobs/{job_id}/verdict")
 async def post_verdict(job_id: int, body: VerdictRequest, request: Request) -> dict:
     with _session_factory(request)() as session:
@@ -966,6 +1025,26 @@ async def post_verdict(job_id: int, body: VerdictRequest, request: Request) -> d
         if body.verdict == "is_other" and body.ident is None:
             raise HTTPException(400, "ident is required for is_other")
         file = session.get(File, job.file_id)
+        instance_row = session.get(Instance, file.instance_id)
+        if instance_row is None:
+            raise HTTPException(500, f"file {file.id} has no instance row")
+
+        # Resolve the claim into maparr's id space BEFORE the fenced
+        # transition below: every verdict row records the claim it was cast
+        # against (`claimed_episode_ids`, the id space `human_ident` and
+        # `proposed_action` are in), and a claim maparr can't state is a
+        # 409 that leaves the job exactly as it was — not a moved job with
+        # no verdict row behind it. Unlike a render-time label, a verdict is
+        # a durable record: guessing here would be a lie on disk, so this
+        # takes the all-or-nothing crossing rather than job detail's
+        # best-effort read of the show listing.
+        try:
+            claimed_docs = await claimed_episode_docs(
+                request.app.state.maparr, instance_row.name, list(file.episode_ids)
+            )
+        except (ClaimUnresolvable, MaparrError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        claimed_ids = [doc["id"] for doc in claimed_docs]
 
         # Fence the status transition FIRST, before writing the verdict row:
         # if a concurrent verdict submission already moved the job off
@@ -983,14 +1062,18 @@ async def post_verdict(job_id: int, body: VerdictRequest, request: Request) -> d
         proposed_remap: dict[str, Any] | None = None
 
         if body.verdict == "is_claimed":
-            verdict = Verdict(job_id=job_id, outcome="matched", source="human", s_claimed=1.0)
+            verdict = Verdict(
+                job_id=job_id,
+                outcome="matched",
+                source="human",
+                s_claimed=1.0,
+                claimed_episode_ids=claimed_ids,
+            )
             session.add(verdict)
             session.commit()
             frame_hash = _latest_frame_hash(session, file.id)
             if frame_hash is not None:
-                runtime = _instance_runtime_for_file(request, file)
-                episodes = await runtime.client.episodes(file.series_id)
-                _write_phash_corpus_for_verdict(session, file, frame_hash, episodes, 1.0, "human")
+                write_phash_corpus(session, frame_hash, claimed_docs, 1.0, "human")
 
         elif body.verdict == "is_other":
             verdict = Verdict(
@@ -998,15 +1081,22 @@ async def post_verdict(job_id: int, body: VerdictRequest, request: Request) -> d
                 outcome="quarantine",
                 source="human",
                 human_ident=body.ident.model_dump(),
+                claimed_episode_ids=claimed_ids,
             )
             session.add(verdict)
             session.commit()
-            target_ids = await _resolve_human_ident_ids(request, file, body.ident)
-            if target_ids is not None:
-                proposed_remap = {"kind": "remap", "target_episode_ids": sorted(target_ids)}
+            proposed_remap = {
+                "kind": "remap",
+                "target_episode_ids": sorted(body.ident.episode_ids),
+            }
 
         else:  # ignore
-            verdict = Verdict(job_id=job_id, outcome="inconclusive", source="human")
+            verdict = Verdict(
+                job_id=job_id,
+                outcome="inconclusive",
+                source="human",
+                claimed_episode_ids=claimed_ids,
+            )
             session.add(verdict)
             session.commit()
 
@@ -1033,12 +1123,26 @@ async def approve_job(job_id: int, request: Request) -> dict:
         action: dict[str, Any] | None = None
         if verdict is not None and verdict.proposed_action is not None:
             action = verdict.proposed_action
+            # `claimed_episode_ids` is NULL only on rows written before
+            # contract v2, whose remap targets are Sonarr ids; the remediator
+            # would read them as maparr ids and could remap to another episode.
+            if action.get("kind") == "remap" and verdict.claimed_episode_ids is None:
+                raise HTTPException(409, "verdict predates maparr ids; requeue the job")
         elif verdict is not None and verdict.source == "human" and verdict.human_ident is not None:
+            # Already maparr ids the human picked out of `series_episodes`
+            # — nothing to resolve. Translating them back to Sonarr's ids
+            # is the remediator's job (`remediate.py`).
+            #
+            # A row written before contract v2 carries `{season, episodes,
+            # source}` instead. Nothing converts it: the conversion needs
+            # maparr, which a migration has no access to, and guessing the
+            # episode a human meant is exactly what this whole id space
+            # exists to stop. Refuse, and let them re-submit against the
+            # current picker.
+            if "episode_ids" not in verdict.human_ident:
+                raise HTTPException(409, "verdict predates maparr ids; re-submit the verdict")
             ident = HumanIdent.model_validate(verdict.human_ident)
-            target_ids = await _resolve_human_ident_ids(request, file, ident)
-            if target_ids is None:
-                raise HTTPException(409, "human ident does not resolve to known episodes")
-            action = {"kind": "remap", "target_episode_ids": sorted(target_ids)}
+            action = {"kind": "remap", "target_episode_ids": sorted(ident.episode_ids)}
 
         if action is None:
             raise HTTPException(409, "no proposed action or human ident to approve")
@@ -1052,7 +1156,7 @@ async def approve_job(job_id: int, request: Request) -> dict:
     runtime = _instance_runtime_for_file(request, file)
     dry_run = request.app.state.settings.dry_run
     remediator = Remediator(
-        runtime.client, runtime.cfg, session_factory,
+        runtime.client, runtime.cfg, session_factory, request.app.state.maparr,
         dry_run=dry_run, trash_cfg=request.app.state.settings.trash,
     )
     if action["kind"] == "remap":
@@ -1116,7 +1220,7 @@ async def replace_job(job_id: int, request: Request) -> dict:
     runtime = _instance_runtime_for_file(request, file)
     dry_run = request.app.state.settings.dry_run
     remediator = Remediator(
-        runtime.client, runtime.cfg, session_factory,
+        runtime.client, runtime.cfg, session_factory, request.app.state.maparr,
         dry_run=dry_run, trash_cfg=request.app.state.settings.trash,
     )
     await remediator.replace(job, worker_id)

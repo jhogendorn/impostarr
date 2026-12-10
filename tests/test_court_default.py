@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from impostarr.config import Thresholds
 from impostarr.dag.document import CourtNode
 from impostarr.dag.loader import build_registry, load_court
 from impostarr.plugins.loader import load_judges, load_plugins
@@ -49,10 +50,11 @@ def test_default_court_tree_shape():
 
     root: CourtNode = doc.root
     assert root.kind == "judge"
-    assert root.plugin == "logodds"
-    assert root.config == {"reject_outliers": True}
+    assert root.plugin == "tier"
+    # The tier stops once the claimed episode already routes to matched; if the
+    # routing bar moves, this threshold must move with it.
+    assert root.config == {"satisfied_when": {"claimed": Thresholds().quarantine}}
 
-    heard = {child.plugin for child in root.hears}
-    assert heard == {"whisper-subs", "subs-llm", "transcript-llm"}
+    assert [child.plugin for child in root.hears] == ["whisper-subs", "subs-llm", "transcript-llm"]
     assert all(child.kind == "expert" for child in root.hears)
     assert all(child.config == {} for child in root.hears)

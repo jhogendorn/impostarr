@@ -130,7 +130,7 @@ describe('ActionBar', () => {
           version: '1.0.0',
           status: 'ok' as const,
           reason: null,
-          candidates: [{ confidence: 0.7, ident: { series: 'claimed', season: 1, episodes: [5] }, numbering: 'tvdb', evidence: {} }],
+          candidates: [{ confidence: 0.7, ident: { series: 'claimed', episode_ids: [999] }, evidence: {} }],
           normalized: [{ kind: 'in_series', episode_ids: [999] }],
           node_path: null,
           parent_path: null,
@@ -178,7 +178,7 @@ describe('ActionBar', () => {
     const button = screen.getByRole('button', { name: 'Apply Remap to S01E05' })
     await user.click(button)
 
-    await waitFor(() => expect(postVerdictMock).toHaveBeenCalledWith(42, { verdict: 'is_other', ident: { season: 1, episodes: [5] } }))
+    await waitFor(() => expect(postVerdictMock).toHaveBeenCalledWith(42, { verdict: 'is_other', ident: { episode_ids: [999] } }))
     await waitFor(() => expect(approveJobMock).toHaveBeenCalledWith(42))
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
   })

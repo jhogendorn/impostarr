@@ -43,7 +43,7 @@ function ComparisonSection({
   selectedEpisodeId: number
   candidates: AlternateCandidate[]
 }) {
-  const labelledIds = useMemo(() => new Set(detail.file.episode_ids), [detail])
+  const labelledIds = useMemo(() => new Set(detail.claimed_episode_ids), [detail])
 
   // One-shot flash on the RHS "Content Identity" pane when the preview
   // selection CHANGES — never on the section's initial mount (a fresh job
@@ -101,7 +101,7 @@ function ComparisonSection({
       <div className="glow-panel row-span-4 grid grid-rows-subgrid rounded-lg p-4" style={{ gridRow: '1 / span 4' }}>
         <LhsPanel
           instanceName={detail.instance}
-          episodeIds={detail.file.episode_ids}
+          episodeIds={detail.claimed_episode_ids}
           labelledEpisodes={labelledEpisodes(detail)}
           titleText={labelledTitles(detail)}
           externalIds={detail.external_ids}

@@ -8,8 +8,11 @@ from dataclasses import dataclass
 from importlib.metadata import entry_points
 from typing import Any
 
+import pytest
+
 from impostarr.plugins import loader
-from impostarr.plugins.loader import ENTRY_POINT_GROUP
+from impostarr.plugins.base import CONTRACT_VERSION
+from impostarr.plugins.loader import ENTRY_POINT_GROUP, PluginLoadError
 from impostarr_expert_subs_llm import SubsLlmPlugin
 from impostarr_expert_transcript_llm import TranscriptLlmPlugin
 from impostarr_expert_whisper_subs import WhisperSubsPlugin
@@ -47,6 +50,33 @@ def test_load_plugins_discovers_via_entry_point(monkeypatch):
     assert len(loaded) == 1
     assert isinstance(loaded[0].plugin, FakePlugin)
     assert loaded[0].config.confidence == 0.9  # FakePluginConfig default -- the ONLY source now
+
+
+def test_load_plugins_refuses_a_stale_contract_version(monkeypatch):
+    """A v1 expert handed contract-v2 maparr documents doesn't fail, it
+    quietly identifies the wrong episodes -- so this is the one loader
+    failure that propagates instead of being logged and skipped."""
+
+    class StaleContractPlugin(FakePlugin):
+        name = "stale"
+        version = "0.9.0"
+        contract_version = 1
+
+    _patch_entry_points(monkeypatch, [FakeEntryPoint("stale", StaleContractPlugin)])
+
+    with pytest.raises(PluginLoadError) as excinfo:
+        loader.load_plugins()
+
+    message = str(excinfo.value)
+    assert "stale" in message
+    assert "0.9.0" in message
+    assert "contract_version=1" in message
+    assert str(CONTRACT_VERSION) in message
+
+
+def test_in_tree_experts_declare_the_current_contract_version():
+    for plugin_cls in (WhisperSubsPlugin, SubsLlmPlugin, TranscriptLlmPlugin):
+        assert plugin_cls.contract_version == CONTRACT_VERSION
 
 
 def test_loader_survives_entry_point_load_error(monkeypatch, caplog):
