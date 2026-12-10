@@ -13,9 +13,10 @@ One `MaparrClient` per process, sharing one `httpx.AsyncClient` (mirrors
 itself. Every read is memoised in-process by `(method, args)` for
 `cfg.cache_ttl_s`: maparr's documents change rarely (an operator editing a
 mapping, or a new episode airing), so re-fetching them on every plugin call
-within a job (often several) would be pure waste. A 404 (unknown id, or a
-show/episode search with no results) is deliberately never cached --
-caching "not found" would freeze a job's view of maparr stale for the full
+within a job (often several) would be pure waste. "Not found" is
+deliberately never cached -- a 404 (unknown id) or an empty list (maparr
+answers a show/episode search with no match as `200 []`) -- because
+caching it would freeze a job's view of maparr stale for the full
 TTL right when an operator is most likely to be fixing exactly that gap.
 Startup fails closed (`health()` raises `MaparrUnavailable` on anything but
 a 200, including transport errors and timeouts) because a healthy-looking
@@ -92,7 +93,7 @@ class MaparrClient:
         self.http = http
         self._clock = clock
         # (method_name, args) -> (expires_at, value). See module docstring
-        # for why 404s never land here.
+        # for why 404s and empty lists never land here.
         self._memo: dict[tuple[str, Any], tuple[float, Any]] = {}
 
     def invalidate(self) -> None:
@@ -204,7 +205,8 @@ class MaparrClient:
                 f"maparr response malformed: {url} -> expected {expected_type.__name__}, "
                 f"got {type(result).__name__}"
             )
-        self._memo[key] = (self._clock() + self.cfg.cache_ttl_s, result)
+        if result != []:
+            self._memo[key] = (self._clock() + self.cfg.cache_ttl_s, result)
         return result
 
     async def _request(self, url: str, params: dict | None) -> Any:

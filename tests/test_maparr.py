@@ -464,6 +464,27 @@ async def test_find_shows_404_returns_empty_list_and_is_not_cached():
     assert route.call_count == 2
 
 
+@pytest.mark.parametrize("method", ["find_shows", "find_episodes"])
+@respx.mock
+async def test_empty_search_result_is_not_cached(method):
+    """maparr answers a search with no match as `200 []`, not 404 (its
+    `list_shows`/`list_episodes` routes), so the 404 escape alone would
+    memoise "not found" for the whole TTL."""
+    query = {"alt": {"sonarr": {"main": {"id": 42}}}}
+    path = "show" if method == "find_shows" else "episode"
+    route = respx.get(
+        f"{BASE_URL}/api/v1/{path}/", params={"query": json.dumps(query, sort_keys=True)}
+    ).mock(return_value=httpx.Response(200, json=[]))
+    client = make_client()
+
+    first = await getattr(client, method)(query)
+    second = await getattr(client, method)(query)
+
+    assert first == []
+    assert second == []
+    assert route.call_count == 2
+
+
 # -- sonarr helpers ---------------------------------------------------------
 
 
