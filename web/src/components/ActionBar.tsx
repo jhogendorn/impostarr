@@ -134,7 +134,7 @@ function ActionBar({
     const label = findEpisodeLabel(allEpisodes, job, selectedEpisodeId)
     if (!label) return
     void run(async () => {
-      await postVerdict(job.job.id, { verdict: 'is_other', ident: { season: label.season, episodes: [label.episode] } })
+      await postVerdict(job.job.id, { verdict: 'is_other', ident: { episode_ids: [label.id] } })
       await approveJob(job.job.id)
     })
   }

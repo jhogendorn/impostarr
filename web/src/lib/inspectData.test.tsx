@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { AlternateCandidate, Candidate } from './inspectData'
-import { defaultExplanation, defaultPreviewEpisodeId, EXPLAINERS, leadingEpisodeId, NO_PROPOSAL_EXPLANATION, pluginReasoning } from './inspectData'
+import { defaultExplanation, defaultPreviewEpisodeId, EXPLAINERS, labelledEpisodes, leadingEpisodeId, NO_PROPOSAL_EXPLANATION, pluginReasoning } from './inspectData'
 import { jobDetailFixture, jobDetailHumanIdentFixture } from '../components/testFixtures'
 
-const altCandidate: AlternateCandidate = { episodeIds: [200], season: 5, episodes: [2], confidence: 0.468 }
+const altCandidate: AlternateCandidate = { episodeIds: [200], confidence: 0.468 }
 
 describe('leadingEpisodeId (item 16: claimed-vs-alternate display bug)', () => {
   it('leads with the CLAIMED episode when s_claimed >= s_alt (job 14 case: 0.600 vs 0.468)', () => {
@@ -27,15 +27,12 @@ describe('leadingEpisodeId (item 16: claimed-vs-alternate display bug)', () => {
   })
 
   it('an explicit human is_other override always wins regardless of s_claimed/s_alt', () => {
-    // human_ident targets season 2 episode 3; series_episodes must resolve it to an id.
-    const job = {
-      ...jobDetailHumanIdentFixture,
-      series_episodes: [
-        ...jobDetailHumanIdentFixture.series_episodes,
-        { id: 700, season: 2, episode: 3, title: 'Human Pick', tvdb_id: null },
-      ],
-    }
-    expect(leadingEpisodeId(job, [altCandidate])).toBe(700)
+    expect(leadingEpisodeId(jobDetailHumanIdentFixture, [altCandidate])).toBe(700)
+  })
+
+  it('the claimed episode is claimed_episode_ids[0] (maparr id), not file.episode_ids[0] (Sonarr id)', () => {
+    const job = { ...jobDetailFixture, claimed_episode_ids: [555], file: { ...jobDetailFixture.file, episode_ids: [100] } }
+    expect(leadingEpisodeId(job, [])).toBe(555)
   })
 })
 
@@ -61,7 +58,7 @@ describe('defaultPreviewEpisodeId (item 13 layered on item 16)', () => {
       // claimed episode (100) has no cached track; the alternate (200) does.
       reference_subtitles: [{ label: 'S01E02', language: 'en', cues: [{ start_s: 0, text: 'x' }], episode_ids: [200] }],
     }
-    const altWithRefsubs: AlternateCandidate = { episodeIds: [200], season: 1, episodes: [2], confidence: 0.468 }
+    const altWithRefsubs: AlternateCandidate = { episodeIds: [200], confidence: 0.468 }
     expect(defaultPreviewEpisodeId(job, [altWithRefsubs])).toBe(job.file.episode_ids[0])
   })
 
@@ -96,8 +93,7 @@ describe('defaultExplanation (item 2: Proposed Action banner second line default
 describe('pluginReasoning (evidence_quotes fallback for the rebuilt LLM experts)', () => {
   const candidate = (evidence: Record<string, unknown>): Candidate => ({
     confidence: 0.9,
-    ident: { series: 'claimed', season: 1, episodes: [5] },
-    numbering: 'tvdb',
+    ident: { series: 'claimed', episode_ids: [999] },
     evidence,
   })
 
@@ -125,5 +121,17 @@ describe('pluginReasoning (evidence_quotes fallback for the rebuilt LLM experts)
 
   it('returns null for an empty evidence_quotes array', () => {
     expect(pluginReasoning([candidate({ evidence_quotes: [] })])).toBeNull()
+  })
+})
+
+describe('labelledEpisodes', () => {
+  it('resolves the claimed label from claimed_episode_ids when it differs from file.episode_ids', () => {
+    const job = {
+      ...jobDetailFixture,
+      claimed_episode_ids: [555],
+      file: { ...jobDetailFixture.file, episode_ids: [100] },
+      episode_labels: { ...jobDetailFixture.episode_labels, '555': { id: 555, season: 3, episode: 9, title: 'Maparr', tvdb_id: null } },
+    }
+    expect(labelledEpisodes(job).map((l) => l.id)).toEqual([555])
   })
 })

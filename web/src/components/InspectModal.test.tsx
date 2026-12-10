@@ -280,7 +280,7 @@ describe('InspectModal (v4)', () => {
           version: '1.0.0',
           status: 'ok',
           reason: null,
-          candidates: [{ confidence: 0.1, ident: { series: 'claimed', season: 1, episodes: [5], source: 'tvdb' }, evidence: {} }],
+          candidates: [{ confidence: 0.1, ident: { series: 'claimed', episode_ids: [999] }, evidence: {} }],
           normalized: [{ kind: 'in_series', episode_ids: [999] }],
         },
       ],
@@ -308,7 +308,7 @@ describe('InspectModal (v4)', () => {
           version: '1.0.0',
           status: 'ok',
           reason: null,
-          candidates: [{ confidence: 0.9, ident: { series: 'claimed', season: 1, episodes: [5], source: 'tvdb' }, evidence: {} }],
+          candidates: [{ confidence: 0.9, ident: { series: 'claimed', episode_ids: [999] }, evidence: {} }],
           normalized: [{ kind: 'in_series', episode_ids: [999] }],
         },
       ],
@@ -466,7 +466,7 @@ describe('InspectModal (v4)', () => {
           version: '1.0.0',
           status: 'ok',
           reason: null,
-          candidates: [{ confidence: 0.6, ident: { series: { tvdb: 555 }, season: 1, episodes: [1], source: 'tvdb' }, evidence: {} }],
+          candidates: [{ confidence: 0.6, ident: { series: { tvdb: 555 }, episode_ids: [] }, evidence: {} }],
           normalized: [{ kind: 'cross_series', external_ids: { tvdb: 555, imdb: 'tt9999999' } }],
         },
       ],
@@ -536,7 +536,7 @@ describe('InspectModal (v4)', () => {
     getJobMock.mockResolvedValue(jobDetailHumanIdentFixture)
     render(<InspectModal jobId={42} open onClose={vi.fn()} onChanged={vi.fn()} />)
 
-    expect(await screen.findByText((_, el) => el?.tagName === 'SPAN' && el.textContent === 'Remap to S02E03E04')).toBeInTheDocument()
+    expect(await screen.findByText((_, el) => el?.tagName === 'SPAN' && el.textContent === 'Remap to S02E03')).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Apply Remap' })).toBeInTheDocument()
   })
 })

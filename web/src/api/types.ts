@@ -212,9 +212,9 @@ export interface NodeReportNode {
   stats: NodeStats
 }
 
+/** maparr episode ids, picked out of `series_episodes` client-side. */
 export interface HumanIdent {
-  season: number
-  episodes: number[]
+  episode_ids: number[]
 }
 
 export interface DupeInfo {
@@ -255,7 +255,7 @@ export interface SeriesExternalIds {
   tvdb_id: number | null
   imdb_id: string | null
   tmdb_id: number | null
-  sonarr_url: string
+  sonarr_url: string | null
 }
 
 export interface FrameHashSummary {
@@ -309,6 +309,10 @@ export interface JobDetail {
   job: JobDetailJob
   instance: string | null
   external_ids: SeriesExternalIds | null
+  maparr_show_id: number | null
+  /** The file's claim in maparr ids (the id space of `episode_labels`,
+   * `series_episodes` and `report_tree`); `file.episode_ids` stays Sonarr's. */
+  claimed_episode_ids: number[]
   file: JobDetailFile
   plugin_results: PluginResult[]
   verdict: JobDetailVerdict | null
