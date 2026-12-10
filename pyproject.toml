@@ -38,6 +38,7 @@ calibrate = "impostarr_judge_calibrate:CalibrateJudge"
 tier = "impostarr_judge_tier:TierJudge"
 fallback = "impostarr_judge_fallback:FallbackJudge"
 gate = "impostarr_judge_gate:GateJudge"
+check = "impostarr_judge_check:CheckJudge"
 
 [project.entry-points."impostarr.courts"]
 default = "impostarr_court_default:court.yml"
@@ -77,6 +78,7 @@ packages = [
     "src/impostarr_judge_tier",
     "src/impostarr_judge_fallback",
     "src/impostarr_judge_gate",
+    "src/impostarr_judge_check",
     "src/impostarr_court_default",
 ]
 
