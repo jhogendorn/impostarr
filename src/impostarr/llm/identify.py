@@ -10,9 +10,11 @@ top of).
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from pydantic import BaseModel, Field
+from rapidfuzz import fuzz
 
 from impostarr.llm.client import LlmAttempt, LlmClient, LlmProvider
 from impostarr.plugins.base import Candidate, CandidateIdent, ClaimedIdent
@@ -411,6 +413,58 @@ async def identify_episode(
         provider=provider_name,
         attempts=attempts,
     )
+
+
+_MIN_QUOTE_CHARS = 12  # below this a fuzzy match proves nothing: exact substring or unverified
+# rapidfuzz partial_ratio (best same-length window). Measured: a one-word ASR
+# variant scores 98 and a reworded line 94; synopsis-style sentences score 47-51.
+_QUOTE_MATCH_SCORE = 90
+
+
+def _normalise(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+
+
+def _quote_verified(quote: str, norm_text: str) -> bool:
+    q = _normalise(str(quote))
+    if not q:
+        return False
+    if q in norm_text:
+        return True
+    return len(q) >= _MIN_QUOTE_CHARS and fuzz.partial_ratio(q, norm_text) >= _QUOTE_MATCH_SCORE
+
+
+def verify_quotes(
+    candidates: list[IdentifiedCandidate], evidence_text: str, discount: float
+) -> list[IdentifiedCandidate]:
+    """Checks each candidate's `evidence_quotes` against the text actually
+    sent to the model. A candidate with quotes of which fewer than half
+    verify has its confidence multiplied by `discount` (1.0 disables); any
+    candidate with a failed quote carries them in `evidence["unverified_quotes"]`.
+    No quotes: untouched. Run on the asserted candidates *before*
+    `build_identified_candidates`, so the derived claimed-key entry
+    (`1 - top confidence`) is computed from the discounted value: an
+    unsupported assertion refutes the claim only as strongly as it is supported."""
+    norm_text = _normalise(evidence_text)
+    out = []
+    for c in candidates:
+        quotes = c.evidence.get("evidence_quotes") or []
+        failed = [q for q in quotes if not _quote_verified(q, norm_text)]
+        if not failed:
+            out.append(c)
+            continue
+        confidence = c.confidence
+        if (len(quotes) - len(failed)) * 2 < len(quotes):
+            confidence = clamp01(confidence * discount)
+        out.append(
+            c.model_copy(
+                update={
+                    "confidence": confidence,
+                    "evidence": {**c.evidence, "unverified_quotes": failed},
+                }
+            )
+        )
+    return out
 
 
 def filter_usable_candidates(

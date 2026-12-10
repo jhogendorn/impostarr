@@ -22,6 +22,7 @@ from .conftest import (
 )
 
 BASE_URL = "https://llm.test/v1"
+QUOTE = "hello there"  # present in the fixture subtitle text
 
 
 def make_config(**overrides: Any) -> SubsLlmConfig:
@@ -50,7 +51,7 @@ async def test_match_case_single_claimed_candidate(tmp_path):
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
             {
-                "candidates": [make_candidate(["e1005"], 0.9, season=1, episode=5, quotes=["matches"])],
+                "candidates": [make_candidate(["e1005"], 0.9, season=1, episode=5, quotes=["hello there"])],
                 "none_of_these": False,
             }
         )
@@ -66,7 +67,7 @@ async def test_match_case_single_claimed_candidate(tmp_path):
     assert candidate.ident.series == "claimed"
     assert candidate.ident.episode_ids == [1005]
     assert candidate.confidence == 0.9
-    assert candidate.evidence["evidence_quotes"] == ["matches"]
+    assert candidate.evidence["evidence_quotes"] == [QUOTE]
     assert candidate.evidence["model"] == "test-model"
     assert candidate.evidence["source"] == "llm"
 
@@ -84,7 +85,7 @@ async def test_mislabel_case_two_candidates_with_derived_dispute(tmp_path):
         return_value=llm_response(
             {
                 "candidates": [
-                    make_candidate(["e1007"], 0.8, season=1, episode=7, quotes=["actually ep7"])
+                    make_candidate(["e1007"], 0.8, season=1, episode=7, quotes=["hello there"])
                 ],
                 "none_of_these": False,
             }
@@ -123,7 +124,7 @@ async def test_multi_ref_candidate_maps_multiple_episode_numbers(tmp_path):
                         "season": None,
                         "episode": None,
                         "numbering_convention": "aired",
-                        "evidence_quotes": ["combined episode"],
+                        "evidence_quotes": ["hello there"],
                     }
                 ],
                 "none_of_these": False,
@@ -165,7 +166,7 @@ async def test_cross_season_multi_ref_candidate_survives_intact(tmp_path):
                         "season": None,
                         "episode": None,
                         "numbering_convention": "aired",
-                        "evidence_quotes": ["spans two seasons"],
+                        "evidence_quotes": ["hello there"],
                     }
                 ],
                 "none_of_these": False,
@@ -204,9 +205,9 @@ async def test_cross_season_multi_ref_does_not_disturb_other_candidates(tmp_path
                         "season": None,
                         "episode": None,
                         "numbering_convention": "aired",
-                        "evidence_quotes": ["spans two seasons"],
+                        "evidence_quotes": ["hello there"],
                     },
-                    make_candidate(["e1010"], 0.6, season=1, episode=10, quotes=["good one"]),
+                    make_candidate(["e1010"], 0.6, season=1, episode=10, quotes=["hello there"]),
                 ],
                 "none_of_these": False,
             }
@@ -237,8 +238,8 @@ async def test_derived_dispute_anchors_on_max_confidence_not_rank_order(tmp_path
         return_value=llm_response(
             {
                 "candidates": [
-                    make_candidate(["e1007"], 0.4, season=1, episode=7, quotes=["listed first"]),
-                    make_candidate(["e1003"], 0.9, season=1, episode=3, quotes=["actually higher"]),
+                    make_candidate(["e1007"], 0.4, season=1, episode=7, quotes=["hello there"]),
+                    make_candidate(["e1003"], 0.9, season=1, episode=3, quotes=["hello there"]),
                 ],
                 "none_of_these": False,
             }
@@ -268,7 +269,7 @@ async def test_declared_numbers_recorded_not_penalized(tmp_path):
     respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
             {
-                "candidates": [make_candidate(["e1005"], 0.9, season=1, episode=4, quotes=["x"])],
+                "candidates": [make_candidate(["e1005"], 0.9, season=1, episode=4, quotes=["hello there"])],
                 "none_of_these": False,
             }
         )
@@ -343,7 +344,7 @@ async def test_malformed_json_then_retry_succeeds(tmp_path):
     bad_response = httpx.Response(200, json={"choices": [{"message": {"content": "not json"}}]})
     good_response = llm_response(
         {
-            "candidates": [make_candidate(["e1005"], 0.7, season=1, episode=5, quotes=["ok"])],
+            "candidates": [make_candidate(["e1005"], 0.7, season=1, episode=5, quotes=["hello there"])],
             "none_of_these": False,
         }
     )
@@ -440,7 +441,7 @@ async def test_prompt_contains_whole_series_titles_and_synopses(tmp_path):
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
             {
-                "candidates": [make_candidate(["e1002"], 0.5, season=1, episode=2, quotes=["r"])],
+                "candidates": [make_candidate(["e1002"], 0.5, season=1, episode=2, quotes=["hello there"])],
                 "none_of_these": False,
             }
         )
@@ -472,7 +473,7 @@ async def test_response_format_is_strict_json_schema(tmp_path):
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
             {
-                "candidates": [make_candidate(["e1005"], 0.5, season=1, episode=5, quotes=["r"])],
+                "candidates": [make_candidate(["e1005"], 0.5, season=1, episode=5, quotes=["hello there"])],
                 "none_of_these": False,
             }
         )
@@ -540,7 +541,7 @@ async def test_unresolvable_ref_dropped_falls_back_to_derived_dispute(tmp_path):
     respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
             {
-                "candidates": [make_candidate(["e9999"], 0.9, season=1, episode=5, quotes=["x"])],
+                "candidates": [make_candidate(["e9999"], 0.9, season=1, episode=5, quotes=["hello there"])],
                 "none_of_these": False,
             }
         )
@@ -569,7 +570,7 @@ async def test_providers_list_takes_precedence_and_falls_through(tmp_path):
     respx.post("https://backup.test/v1/chat/completions").mock(
         return_value=llm_response(
             {
-                "candidates": [make_candidate(["e1005"], 0.6, season=1, episode=5, quotes=["r"])],
+                "candidates": [make_candidate(["e1005"], 0.6, season=1, episode=5, quotes=["hello there"])],
                 "none_of_these": False,
             },
             model="model-2",
@@ -620,7 +621,7 @@ async def test_omits_authorization_header_when_api_key_empty(tmp_path):
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
             {
-                "candidates": [make_candidate(["e1005"], 0.5, season=1, episode=5, quotes=["r"])],
+                "candidates": [make_candidate(["e1005"], 0.5, season=1, episode=5, quotes=["hello there"])],
                 "none_of_these": False,
             }
         )
@@ -639,7 +640,7 @@ async def _sent_cues(tmp_path, n, **cfg):
     ctx = make_ctx(maparr_show(), [maparr_episode(1001, 1, 1)])
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
-            {"candidates": [make_candidate(["e1001"], 0.5, season=1, episode=1, quotes=["r"])],
+            {"candidates": [make_candidate(["e1001"], 0.5, season=1, episode=1, quotes=["hello there"])],
              "none_of_these": False}
         )
     )
@@ -664,3 +665,53 @@ async def test_over_budget_sends_four_spaced_blocks_not_the_head(tmp_path):
     assert user.count("\n[...]\n") == 3
     assert "cue number 0\n" in user and "cue number 999" in user
     assert "cue number 500\n" not in user
+
+
+SYNOPSIS_ECHO = "Stan becomes convinced his neighbour is a Russian spy and enlists Roger"
+
+
+async def _identify_with_quotes(tmp_path, claimed_ids, picks, **cfg):
+    srt = tmp_path / "S01E01.srt"
+    write_srt(srt, ["hello there", "general kenobi"])
+    ctx = make_ctx(maparr_show(), [maparr_episode(1000 + n, 1, n) for n in range(1, 8)])
+    respx.post(f"{BASE_URL}/chat/completions").mock(
+        return_value=llm_response({"candidates": picks, "none_of_these": False})
+    )
+    plugin = SubsLlmPlugin(make_config(**cfg))
+    return await plugin.identify(make_claimed(claimed_ids), AssetBundle(sub_paths=[str(srt)]), ctx)
+
+
+@respx.mock
+async def test_synopsis_echo_quotes_discount_and_annotate(tmp_path):
+    pick = make_candidate(["e1003"], 0.95, season=1, episode=3, quotes=[SYNOPSIS_ECHO])
+    result = await _identify_with_quotes(tmp_path, [1003], [pick])
+    (c,) = result.candidates
+    assert c.confidence == pytest.approx(0.475)
+    assert c.evidence["unverified_quotes"] == [SYNOPSIS_ECHO]
+
+
+@respx.mock
+async def test_verified_quote_leaves_confidence_alone(tmp_path):
+    pick = make_candidate(["e1003"], 0.95, season=1, episode=3, quotes=["General Kenobi!"])
+    (c,) = (await _identify_with_quotes(tmp_path, [1003], [pick])).candidates
+    assert c.confidence == 0.95 and "unverified_quotes" not in c.evidence
+
+
+@respx.mock
+async def test_discount_option_one_keeps_annotation_only(tmp_path):
+    pick = make_candidate(["e1003"], 0.95, season=1, episode=3, quotes=[SYNOPSIS_ECHO])
+    result = await _identify_with_quotes(tmp_path, [1003], [pick], unverified_quote_discount=1.0)
+    (c,) = result.candidates
+    assert c.confidence == 0.95 and c.evidence["unverified_quotes"] == [SYNOPSIS_ECHO]
+
+
+@respx.mock
+async def test_derived_claimed_candidate_uses_discounted_alternate(tmp_path):
+    # An unsupported assertion refutes the claim only as strongly as it is supported.
+    pick = make_candidate(["e1003"], 0.9, season=1, episode=3, quotes=[SYNOPSIS_ECHO])
+    result = await _identify_with_quotes(tmp_path, [1005], [pick])
+    asserted, derived = result.candidates
+    assert asserted.confidence == pytest.approx(0.45)
+    assert derived.evidence["derived"] is True
+    assert derived.confidence == pytest.approx(0.55)
+    assert "unverified_quotes" not in derived.evidence

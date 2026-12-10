@@ -21,6 +21,7 @@ from .conftest import (
 )
 
 BASE_URL = "https://llm.test/v1"
+QUOTE = "line 3"  # present in the fixture transcript
 
 
 def make_config(**overrides: Any) -> TranscriptLlmConfig:
@@ -48,7 +49,7 @@ async def test_match_case_single_claimed_candidate():
 
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
-            {"candidates": [make_candidate(["e1005"], 0.9, season=1, episode=5, quotes=["matches"])],
+            {"candidates": [make_candidate(["e1005"], 0.9, season=1, episode=5, quotes=["line 3"])],
              "none_of_these": False}
         )
     )
@@ -63,7 +64,7 @@ async def test_match_case_single_claimed_candidate():
     assert candidate.ident.series == "claimed"
     assert candidate.ident.episode_ids == [1005]
     assert candidate.confidence == 0.9
-    assert candidate.evidence["evidence_quotes"] == ["matches"]
+    assert candidate.evidence["evidence_quotes"] == [QUOTE]
     assert candidate.evidence["model"] == "test-model"
     assert candidate.evidence["source"] == "llm"
     assert candidate.evidence["segment_count"] == 25
@@ -79,7 +80,7 @@ async def test_mislabel_case_two_candidates_with_derived_dispute():
 
     respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
-            {"candidates": [make_candidate(["e1007"], 0.8, season=1, episode=7, quotes=["actually ep7"])],
+            {"candidates": [make_candidate(["e1007"], 0.8, season=1, episode=7, quotes=["line 3"])],
              "none_of_these": False}
         )
     )
@@ -115,7 +116,7 @@ async def test_multi_ref_candidate_maps_multiple_episode_numbers():
                         "season": None,
                         "episode": None,
                         "numbering_convention": "aired",
-                        "evidence_quotes": ["combined episode"],
+                        "evidence_quotes": ["line 3"],
                     }
                 ],
                 "none_of_these": False,
@@ -156,7 +157,7 @@ async def test_cross_season_multi_ref_candidate_survives_intact():
                         "season": None,
                         "episode": None,
                         "numbering_convention": "aired",
-                        "evidence_quotes": ["spans two seasons"],
+                        "evidence_quotes": ["line 3"],
                     }
                 ],
                 "none_of_these": False,
@@ -194,9 +195,9 @@ async def test_cross_season_multi_ref_does_not_disturb_other_candidates():
                         "season": None,
                         "episode": None,
                         "numbering_convention": "aired",
-                        "evidence_quotes": ["spans two seasons"],
+                        "evidence_quotes": ["line 3"],
                     },
-                    make_candidate(["e1010"], 0.6, season=1, episode=10, quotes=["good one"]),
+                    make_candidate(["e1010"], 0.6, season=1, episode=10, quotes=["line 3"]),
                 ],
                 "none_of_these": False,
             }
@@ -226,8 +227,8 @@ async def test_derived_dispute_anchors_on_max_confidence_not_rank_order():
         return_value=llm_response(
             {
                 "candidates": [
-                    make_candidate(["e1007"], 0.4, season=1, episode=7, quotes=["listed first"]),
-                    make_candidate(["e1003"], 0.9, season=1, episode=3, quotes=["actually higher"]),
+                    make_candidate(["e1007"], 0.4, season=1, episode=7, quotes=["line 3"]),
+                    make_candidate(["e1003"], 0.9, season=1, episode=3, quotes=["line 3"]),
                 ],
                 "none_of_these": False,
             }
@@ -255,7 +256,7 @@ async def test_declared_numbers_recorded_not_penalized():
     # Model picks the right ref (e1005) but declares the wrong number for it.
     respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
-            {"candidates": [make_candidate(["e1005"], 0.9, season=1, episode=4, quotes=["x"])],
+            {"candidates": [make_candidate(["e1005"], 0.9, season=1, episode=4, quotes=["line 3"])],
              "none_of_these": False}
         )
     )
@@ -325,7 +326,7 @@ async def test_malformed_json_then_retry_succeeds():
 
     bad_response = httpx.Response(200, json={"choices": [{"message": {"content": "not json"}}]})
     good_response = llm_response(
-        {"candidates": [make_candidate(["e1005"], 0.7, season=1, episode=5, quotes=["ok"])],
+        {"candidates": [make_candidate(["e1005"], 0.7, season=1, episode=5, quotes=["line 3"])],
          "none_of_these": False}
     )
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
@@ -418,7 +419,7 @@ async def test_prompt_contains_whole_series_titles_synopses_and_asr_disclaimer()
 
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
-            {"candidates": [make_candidate(["e1002"], 0.5, season=1, episode=2, quotes=["r"])],
+            {"candidates": [make_candidate(["e1002"], 0.5, season=1, episode=2, quotes=["line 3"])],
              "none_of_these": False}
         )
     )
@@ -444,7 +445,7 @@ async def _sent_segments(lines, **cfg):
     ctx = make_ctx(maparr_show(), [maparr_episode(1 * 1000 + 1, 1, 1)])
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
-            {"candidates": [make_candidate(["e1001"], 0.5, season=1, episode=1, quotes=["r"])],
+            {"candidates": [make_candidate(["e1001"], 0.5, season=1, episode=1, quotes=["line 3"])],
              "none_of_these": False}
         )
     )
@@ -486,7 +487,7 @@ async def test_response_format_is_strict_json_schema():
 
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
-            {"candidates": [make_candidate(["e1005"], 0.5, season=1, episode=5, quotes=["r"])],
+            {"candidates": [make_candidate(["e1005"], 0.5, season=1, episode=5, quotes=["line 3"])],
              "none_of_these": False}
         )
     )
@@ -549,7 +550,7 @@ async def test_unresolvable_ref_dropped_falls_back_to_derived_dispute():
 
     respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
-            {"candidates": [make_candidate(["e9999"], 0.9, season=1, episode=5, quotes=["x"])],
+            {"candidates": [make_candidate(["e9999"], 0.9, season=1, episode=5, quotes=["line 3"])],
              "none_of_these": False}
         )
     )
@@ -575,7 +576,7 @@ async def test_providers_list_takes_precedence_and_falls_through():
     respx.post("https://primary.test/v1/chat/completions").mock(return_value=httpx.Response(429))
     respx.post("https://backup.test/v1/chat/completions").mock(
         return_value=llm_response(
-            {"candidates": [make_candidate(["e1005"], 0.6, season=1, episode=5, quotes=["r"])],
+            {"candidates": [make_candidate(["e1005"], 0.6, season=1, episode=5, quotes=["line 3"])],
              "none_of_these": False},
             model="model-2",
         )
@@ -622,7 +623,7 @@ async def test_omits_authorization_header_when_api_key_empty():
 
     route = respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response(
-            {"candidates": [make_candidate(["e1005"], 0.5, season=1, episode=5, quotes=["r"])],
+            {"candidates": [make_candidate(["e1005"], 0.5, season=1, episode=5, quotes=["line 3"])],
              "none_of_these": False}
         )
     )
@@ -632,3 +633,22 @@ async def test_omits_authorization_header_when_api_key_empty():
 
     assert result.status == "ok"
     assert "authorization" not in {h.lower() for h in route.calls[0].request.headers}
+
+
+@respx.mock
+async def test_synopsis_echo_quotes_discount_and_annotate_and_asr_disclaimer_is_not_evidence():
+    ctx = make_ctx(maparr_show(), [maparr_episode(1000 + n, 1, n) for n in range(1, 8)])
+    echo = "expect errors misheard words run-on or truncated sentences"  # only in the disclaimer
+    pick = make_candidate(["e1003"], 0.9, season=1, episode=3, quotes=[echo])
+    respx.post(f"{BASE_URL}/chat/completions").mock(
+        return_value=llm_response({"candidates": [pick], "none_of_these": False})
+    )
+    plugin = TranscriptLlmPlugin(make_config())
+    result = await plugin.identify(
+        make_claimed([1005]),
+        AssetBundle(transcript=make_transcript([f"line {i}" for i in range(25)])),
+        ctx,
+    )
+    asserted, derived = result.candidates
+    assert asserted.confidence == 0.45 and asserted.evidence["unverified_quotes"] == [echo]
+    assert derived.confidence == 0.55

@@ -59,6 +59,7 @@ from impostarr.llm import (
     identify_episode,
     render_blocks,
     sample_blocks,
+    verify_quotes,
 )
 from impostarr.plugins.base import (
     AssetBundle,
@@ -87,6 +88,9 @@ class TranscriptLlmConfig(BaseModel):
     max_segments: int = Field(default=400, ge=4)
     min_segments: int = Field(default=20, ge=1)
     timeout_s: float = Field(default=60, gt=0)
+    # Confidence multiplier for a candidate whose evidence quotes mostly do not
+    # occur in the text sent (1.0 disables; the annotation is kept either way).
+    unverified_quote_discount: float = Field(default=0.5, ge=0, le=1)
     # Ordered provider failover list; takes precedence over base_url/model/
     # api_key above when set (those remain the single-provider degenerate
     # case for config back-compat).
@@ -164,6 +168,7 @@ class TranscriptLlmPlugin(IdentifierPlugin):
             # this abstains instead of guessing at a confidence.
             return PluginResult(status="abstain", reason=abstain_reason)
 
+        usable = verify_quotes(usable, transcript_text, self.config.unverified_quote_discount)
         try:
             candidates = build_identified_candidates(
                 result, usable, claimed, {"segment_count": sum(len(b) for b in blocks), "segment_total": len(segments)}

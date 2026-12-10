@@ -37,6 +37,7 @@ from impostarr.llm.identify import (
     identify_episode,
     render_blocks,
     sample_blocks,
+    verify_quotes,
 )
 
 __all__ = [
@@ -61,4 +62,5 @@ __all__ = [
     "identify_episode",
     "render_blocks",
     "sample_blocks",
+    "verify_quotes",
 ]

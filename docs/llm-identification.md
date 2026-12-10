@@ -93,6 +93,26 @@ episode shares, which is not where the identifying content is. The evidence
 reports `cue_count`/`segment_count` (sent) and `cue_total`/`segment_total`
 (available).
 
+## Quote verification
+
+Wrong picks came back at 0.95 with "evidence quotes" that occur nowhere in the
+input (the candidate's own synopsis, echoed). After the model answers, every
+`evidence_quotes` entry is checked against the text actually sent (the
+subtitle or transcript text, not the prompt scaffolding). Both sides are
+lower-cased, stripped of punctuation and whitespace-collapsed; a quote
+verifies if it is a substring, or if its best same-length window in the input
+scores at least 90 on rapidfuzz `partial_ratio` (a one-word ASR variant scores
+about 98, synopsis-style sentences 47 to 51). Quotes under 12 normalised
+characters verify only as exact substrings.
+
+A candidate with quotes of which fewer than half verify has its confidence
+multiplied by the expert option `unverified_quote_discount` (default 0.5;
+1.0 disables). Any candidate with a failed quote carries them as
+`evidence["unverified_quotes"]`. A candidate with no quotes is untouched.
+Verification runs before the derived claimed-key candidate is built, so that
+candidate's `1 - top confidence` sees the discounted value: an unsupported
+assertion refutes the claim only as strongly as it is supported.
+
 ## Interpreting the American Dad trial
 
 17 of 20 episodes landed in quarantine. Two independent defects produced
