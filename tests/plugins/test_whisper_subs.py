@@ -21,6 +21,7 @@ class StubRefSubs:
         self.calls: list[int] = []
         self.language_calls: list[str | None] = []
         self.title_calls: list[tuple[str | None, list[str] | None]] = []
+        self.spend_quota_calls: dict[int, bool] = {}
 
     async def get(
         self,
@@ -28,8 +29,10 @@ class StubRefSubs:
         language: str | None = None,
         episode_title: str | None = None,
         series_episode_titles: list[str] | None = None,
+        spend_quota: bool = True,
     ) -> Path | None:
         self.calls.append(episode_id)
+        self.spend_quota_calls[episode_id] = spend_quota
         self.language_calls.append(language)
         self.title_calls.append((episode_title, series_episode_titles))
         return self.mapping.get(episode_id)
@@ -393,7 +396,9 @@ async def test_candidate_window_capped_at_ten_nearest(tmp_path):
     claimed = make_claimed([1015])
     assets = AssetBundle(transcript=make_transcript(["shared content line", "extra"]))
 
-    plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=2))
+    # min_compared=1: the one-line references are not discounted, so the
+    # claim matches and the first pass is all that runs.
+    plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=2, min_compared=1))
     result = await plugin.identify(claimed, assets, ctx)
 
     assert result.status == "ok"
@@ -591,3 +596,79 @@ def test_parse_srt_skips_malformed_cue_without_arrow():
 def test_parse_srt_handles_missing_index_line():
     text = "00:00:01,000 --> 00:00:02,000\nHello there\n"
     assert whisper_subs.parse_srt(text) == ["Hello there"]
+
+
+# ---------------------------------------------------------------------------
+# wide pass: no match in the first window -> compare a wider window
+# ---------------------------------------------------------------------------
+
+TRUE_LINES = [f"the crew boards the ship number {n} at dawn and sails away" for n in range(12)]
+OTHER_LINES = [f"zebra quokka narwhal xylophone banjo {n} turnip festival" for n in range(12)]
+
+
+def _wide_setup(tmp_path, *, true_ep: int, refs: dict[int, list[str]] | None = None):
+    episodes = [maparr_episode(1000 + n, 1, n) for n in range(1, 41)]
+    mapping = {}
+    for n in range(1, 41):
+        ep = 1000 + n
+        path = tmp_path / f"{ep}.srt"
+        write_srt(path, TRUE_LINES if ep == true_ep else OTHER_LINES)
+        mapping[ep] = path
+    refsubs = StubRefSubs(mapping)
+    ctx = make_ctx(maparr_show(), episodes, refsubs=refsubs)
+    assets = AssetBundle(transcript=make_transcript(TRUE_LINES))
+    return refsubs, ctx, assets
+
+
+async def test_no_match_in_first_window_compares_the_wide_window(tmp_path):
+    refsubs, ctx, assets = _wide_setup(tmp_path, true_ep=1030)  # 20 away from the claim
+    plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=3))
+    result = await plugin.identify(make_claimed([1010]), assets, ctx)
+
+    assert result.status == "ok"
+    top = result.candidates[0]
+    assert top.ident.episode_ids == [1030]
+    assert top.confidence >= 0.8
+    assert len(refsubs.calls) == len(set(refsubs.calls)) == 40  # each episode fetched once
+    first_pass = set(refsubs.calls[:10])
+    # The wide pass never spends the daily-quota provider; the first pass may.
+    assert all(refsubs.spend_quota_calls[e] for e in first_pass)
+    assert not any(refsubs.spend_quota_calls[e] for e in set(refsubs.calls) - first_pass)
+
+
+async def test_match_in_first_window_skips_the_wide_pass(tmp_path):
+    refsubs, ctx, assets = _wide_setup(tmp_path, true_ep=1012)
+    plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=3))
+    result = await plugin.identify(make_claimed([1010]), assets, ctx)
+
+    assert result.candidates[0].ident.episode_ids == [1012]
+    assert len(refsubs.calls) == 10
+
+
+async def test_wide_window_zero_disables_the_wide_pass(tmp_path):
+    refsubs, ctx, assets = _wide_setup(tmp_path, true_ep=1030)
+    plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=3, wide_window=0))
+    result = await plugin.identify(make_claimed([1010]), assets, ctx)
+
+    assert result.status == "ok"
+    assert 1030 not in {c.ident.episode_ids[0] for c in result.candidates}
+    assert len(refsubs.calls) == 10
+
+
+async def test_wide_window_bounds_the_wide_pass(tmp_path):
+    refsubs, ctx, assets = _wide_setup(tmp_path, true_ep=1040)
+    plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=3, wide_window=20))
+    result = await plugin.identify(make_claimed([1010]), assets, ctx)
+
+    assert len(refsubs.calls) == 20
+    assert 1040 not in {c.ident.episode_ids[0] for c in result.candidates}
+
+
+async def test_claim_without_reference_abstains_before_any_wide_pass(tmp_path):
+    refsubs, ctx, assets = _wide_setup(tmp_path, true_ep=1030)
+    del refsubs.mapping[1010]
+    plugin = WhisperSubsPlugin(WhisperSubsConfig(min_lines=3))
+    result = await plugin.identify(make_claimed([1010]), assets, ctx)
+
+    assert result.status == "abstain"
+    assert len(refsubs.calls) == 10

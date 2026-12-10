@@ -93,6 +93,8 @@ experts:
   whisper-subs:
     min_lines: 20 # minimum transcript segments required to attempt a comparison
     min_compared: 10 # reference lines below which match confidence is discounted
+    match_at: 0.8 # no match this good near the claim -> compare wide_window episodes
+    wide_window: 60 # episodes nearest the claim the wide pass compares; 0 disables
   subs-llm:
     base_url: http://ollama:11434/v1
     model: llama3

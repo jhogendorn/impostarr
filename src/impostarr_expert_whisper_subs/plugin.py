@@ -15,6 +15,16 @@ never admitted), and it degrades sensibly for a show whose lane numbers
 nothing. Claimed episodes sort first, so they are never squeezed out of
 the window.
 
+Wide pass: when the claimed episode was measured but nothing in that first
+window reaches `match_at` (a mislabel whose true episode is further away),
+the plugin compares the rest of the `wide_window` nearest episodes too, so
+the true episode can be found by measurement rather than left to the LLM
+experts' opinions. It fetches with `spend_quota=False` (cache and keyless
+providers only), so a mislabel never burns the OpenSubtitles daily quota
+that claimed-episode lookups depend on. A correct claim matches in the
+first window and never pays for it. 3.0.0 -> 3.1.0 invalidates cached
+results computed without the wide pass.
+
 Adapter strategy decision (spec approach 2 called for importing
 `mkv-episode-matcher`'s subtitle-matching internals): the library could not
 be trial-installed under this project's pinned `requires-python = ">=3.12"`.
@@ -183,6 +193,22 @@ def _refsub_language(path: str) -> str | None:
 class WhisperSubsConfig(BaseModel):
     min_lines: int = Field(default=20, ge=1)
     min_compared: int = Field(default=10, ge=1)
+    match_at: float = Field(
+        default=0.8,
+        description=(
+            "A comparison at or above this is a match. When nothing in the first "
+            "window reaches it, the wide pass compares up to wide_window episodes."
+        ),
+    )
+    wide_window: int = Field(
+        default=60,
+        ge=0,
+        description=(
+            "Episodes nearest the claim (by aired order) compared when the first "
+            "window has no match; 0 disables. 60 covers the claim's whole season "
+            "and its neighbours for seasons up to 30 episodes."
+        ),
+    )
 
 
 def _normalize(text: str) -> str:
@@ -259,7 +285,7 @@ def _candidate_window(
 
 class WhisperSubsPlugin(IdentifierPlugin):
     name = "whisper-subs"
-    version = "3.0.0"
+    version = "3.1.0"
     contract_version = 2
     config_model = WhisperSubsConfig
 
@@ -284,16 +310,14 @@ class WhisperSubsPlugin(IdentifierPlugin):
         # comparing e.g. a Japanese-audio transcript against Japanese subs
         # first rather than always assuming English.
         transcript_language = transcript.get("language") or None
-
-        candidates: list[Candidate] = []
-        claimed_covered = False
+        all_titles = [e.get("title") for e in ctx.episodes if e.get("title")]
         claimed_ids = set(claimed.episode_ids)
-        try:
+
+        async def compare(episodes: list[dict[str, Any]], spend_quota: bool) -> list[Candidate]:
             # Fetched concurrently — RefSubService's quota reservation is
             # lock-guarded for exactly this. gather() preserves per-input
             # result order, so zipping back against the window (already
             # distance-sorted) keeps candidate ordering deterministic.
-            all_titles = [e.get("title") for e in ctx.episodes if e.get("title")]
             srt_paths = await asyncio.gather(
                 *(
                     ctx.refsubs.get(
@@ -301,37 +325,33 @@ class WhisperSubsPlugin(IdentifierPlugin):
                         language=transcript_language,
                         episode_title=ep.get("title"),
                         series_episode_titles=all_titles,
+                        spend_quota=spend_quota,
                     )
-                    for ep in window
+                    for ep in episodes
                 )
             )
-            for ep, srt_path in zip(window, srt_paths, strict=True):
-                if srt_path is None:
-                    continue
-                srt_text = Path(srt_path).read_text(encoding="utf-8", errors="replace")
-                srt_lines = parse_srt(srt_text)
-                ratio, compared, full_ratio, hit_rate = _match_ratio(segments, srt_lines)
-                discount = min(1.0, compared / self.config.min_compared)
-                discounted_ratio = ratio * discount
-                if ep["id"] in claimed_ids:
-                    claimed_covered = True
-                candidates.append(
-                    Candidate(
-                        confidence=discounted_ratio,
-                        ident=CandidateIdent(
-                            series="claimed", episode_ids=[ep["id"]]
-                        ),
-                        evidence={
-                            "source": "subtitle-similarity",
-                            "match_ratio": ratio,
-                            "full_ratio": full_ratio,
-                            "hit_rate": hit_rate,
-                            "compared_lines": compared,
-                            "refsub_path": str(srt_path),
-                            "refsub_language": _refsub_language(str(srt_path)),
-                            "thin_refsub_discount": discount,
-                        },
-                    )
+            measured = [(ep, p) for ep, p in zip(episodes, srt_paths, strict=True) if p]
+            # Off the event loop: a wide pass is tens of CPU-bound comparisons.
+            return await asyncio.to_thread(
+                lambda: [self._candidate(ep, srt_path, segments) for ep, srt_path in measured]
+            )
+
+        try:
+            candidates = await compare(window, spend_quota=True)
+            claimed_covered = any(c.ident.episode_ids[0] in claimed_ids for c in candidates)
+            if (
+                claimed_covered
+                and self.config.wide_window > len(window)
+                and all(c.confidence < self.config.match_at for c in candidates)
+            ):
+                # No match near the claim: look further, by measurement, but
+                # never spend the reference provider's daily quota on it.
+                seen = {ep["id"] for ep in window}
+                wide = _candidate_window(
+                    ctx.episodes, claimed.episode_ids, self.config.wide_window
+                )
+                candidates += await compare(
+                    [ep for ep in wide if ep["id"] not in seen], spend_quota=False
                 )
         except Exception as exc:
             logger.exception("whisper-subs comparison failed")
@@ -352,3 +372,24 @@ class WhisperSubsPlugin(IdentifierPlugin):
 
         candidates.sort(key=lambda c: c.confidence, reverse=True)
         return PluginResult(status="ok", candidates=candidates)
+
+    def _candidate(
+        self, ep: dict[str, Any], srt_path: Path, segments: list[dict[str, Any]]
+    ) -> Candidate:
+        srt_text = Path(srt_path).read_text(encoding="utf-8", errors="replace")
+        ratio, compared, full_ratio, hit_rate = _match_ratio(segments, parse_srt(srt_text))
+        discount = min(1.0, compared / self.config.min_compared)
+        return Candidate(
+            confidence=ratio * discount,
+            ident=CandidateIdent(series="claimed", episode_ids=[ep["id"]]),
+            evidence={
+                "source": "subtitle-similarity",
+                "match_ratio": ratio,
+                "full_ratio": full_ratio,
+                "hit_rate": hit_rate,
+                "compared_lines": compared,
+                "refsub_path": str(srt_path),
+                "refsub_language": _refsub_language(str(srt_path)),
+                "thin_refsub_discount": discount,
+            },
+        )

@@ -217,6 +217,8 @@ subtitles for nearby episodes.
 |---|---|---|
 | `min_lines` | 20 | Minimum transcript segments required to attempt a comparison; shorter transcripts abstain. |
 | `min_compared` | 10 | Reference-subtitle line count below which the match confidence is discounted (a near-empty reference is weak evidence even at a high match ratio). |
+| `match_at` | 0.8 | A comparison at or above this is a match. If none of the 10 episodes nearest the claim reaches it, the wide pass runs. |
+| `wide_window` | 60 | Episodes nearest the claim compared by the wide pass (cached and keyless references only, never the OpenSubtitles quota); `0` disables. |
 
 Needs reference subtitles to compare against: either OpenSubtitles
 credentials (`refsubs.username`/`refsubs.password`/`refsubs.api_key`) for

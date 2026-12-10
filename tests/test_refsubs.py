@@ -224,6 +224,17 @@ async def test_api_success_path_caches_file_and_increments_quota(tmp_path):
 
 
 @respx.mock
+async def test_spend_quota_false_skips_the_quota_limited_provider(tmp_path):
+    cfg = make_cfg(tmp_path)
+    service = await make_service(cfg)
+    result = await service.get(1002, spend_quota=False)
+
+    assert result is None
+    assert len(respx.calls) == 0
+    assert not (Path(cfg.cache_dir) / "quota.json").exists()
+
+
+@respx.mock
 async def test_quota_exhausted_returns_none_with_no_http_calls(tmp_path):
     cfg = make_cfg(tmp_path)
     quota_path = Path(cfg.cache_dir) / "quota.json"
