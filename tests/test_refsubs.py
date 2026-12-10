@@ -1324,6 +1324,37 @@ async def test_gestdown_na_title_is_skipped(tmp_path):
     assert not download.called
 
 
+@pytest.mark.parametrize(
+    ("expected", "gestdown", "accepted"),
+    [
+        ("Choosey Wives Choose Smith", "Choosy Wives Choose Smith", True),
+        ("1600 Candles", "1600 Candle", True),
+        ("The One That Got Away", "The One That Got Away", True),
+        ("Stan's Night Out", "Stans Night Out", True),
+        ("Choosey Wives Choose Smith", "Return of the Bling", False),
+        ("1600 Candles", "Chimdale", False),
+        ("The Finale Part 1", "The Finale Part 2", False),
+        ("Stan Time", "Star Trek", False),
+        ("Pilot", "N/A", False),
+        ("Pilot", "", False),
+    ],
+)
+@respx.mock
+async def test_gestdown_title_tolerance(tmp_path, expected, gestdown, accepted):
+    cfg = make_cfg(tmp_path, providers=["gestdown"])
+    respx.get(GD_PAYLOAD_URL).mock(
+        return_value=httpx.Response(200, json=gd_payload(gestdown, gd_sub("a1")))
+    )
+    respx.get(f"{GESTDOWN}/subtitles/download/a1").mock(
+        return_value=httpx.Response(200, text="gestdown content")
+    )
+    service = await make_service(cfg, maparr=gd_maparr())
+
+    result = await service.get(5016, episode_title=expected)
+
+    assert (result is not None) is accepted
+
+
 @respx.mock
 async def test_gestdown_takes_first_completed_subtitle(tmp_path):
     cfg = make_cfg(tmp_path, providers=["gestdown"])

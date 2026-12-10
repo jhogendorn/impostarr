@@ -91,8 +91,10 @@ live 2026-09-03:
   own positions, not TVDB's (American Dad addic7ed `(4, 9)` is TVDB S05E16).
 - A position outside addic7ed's editorial listing is answered anyway, with
   strays and `"title": "N/A"`. We skip `N/A` and any `episode.title` that
-  does not match the expected episode title (compared on alphanumerics only:
-  addic7ed writes "Delorean StoryAn" where TVDB has "Delorean Story-An").
+  does not match the expected episode title (compared on alphanumerics only,
+  at a 0.9 similarity ratio with identical digit runs: addic7ed writes
+  "Delorean StoryAn" where TVDB has "Delorean Story-An", "Choosy" for
+  "Choosey", "1600 Candle" for "1600 Candles"; "Part 1" never matches "Part 2").
 - The first `completed` subtitle is downloaded from
   `https://api.gestdown.info` + `downloadUri`.
 - Season listings (`/shows/{id}/{season}/{Language}`) are maparr's concern,

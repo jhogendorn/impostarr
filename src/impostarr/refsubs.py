@@ -19,7 +19,7 @@ subtitle wins.
   its links under `resources.subtitles.addic7ed`): the link
   answers `{"episode": {"title"}, "matchingSubtitles": [...]}`. A row whose
   `episode.title` is `N/A` (gestdown's stray answer for a position outside
-  its editorial listing) or does not match the expected title is skipped;
+  its editorial listing) or does not (nearly) match the expected title is skipped;
   the first `completed` subtitle is downloaded from `downloadUri`.
 - OpenSubtitles (JWT-authenticated, paced, daily-quota-reserved): the link
   URL is the `/subtitles` search itself. Results are title-verified against
@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import difflib
 import hashlib
 import json
 import logging
@@ -92,6 +93,18 @@ def _title_tokens(text: str) -> list[str]:
     'American.Dad.S05E16.Delorean.Story-An.DVDRip' regardless of the
     separator/punctuation style a release name uses."""
     return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _titles_match(a: str, b: str) -> bool:
+    """Same episode title, tolerating one-letter spelling drift between
+    TVDB and addic7ed ('Choosey'/'Choosy', '1600 Candles'/'1600 Candle').
+    Joined tokens, not token runs: addic7ed titles drop punctuation that
+    other databases split on ("Delorean StoryAn" vs "Story-An"). Digits must
+    agree exactly so 'Part 1' never matches 'Part 2'."""
+    ja, jb = "".join(_title_tokens(a)), "".join(_title_tokens(b))
+    if ja == jb:
+        return bool(ja)
+    return re.findall(r"\d+", ja) == re.findall(r"\d+", jb) and difflib.SequenceMatcher(None, ja, jb).ratio() >= 0.9
 
 
 def _contains_tokens(haystack: list[str], needle: list[str]) -> bool:
@@ -284,9 +297,7 @@ class RefSubService:
         if not title or title == "N/A":
             logger.info("gestdown answered an untitled position, skipping: %s", url)
             return None
-        # Joined tokens, not token runs: addic7ed titles drop punctuation
-        # that other databases split on ("Delorean StoryAn" vs "Story-An").
-        if episode_title and "".join(_title_tokens(title)) != "".join(_title_tokens(episode_title)):
+        if episode_title and not _titles_match(title, episode_title):
             logger.info("gestdown title %r is not %r, skipping: %s", title, episode_title, url)
             return None
         for subtitle in payload.get("matchingSubtitles") or []:
