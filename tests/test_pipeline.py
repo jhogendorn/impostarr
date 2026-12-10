@@ -564,6 +564,35 @@ async def test_verdict_records_the_claimed_maparr_episode_ids(tmp_path, session_
     assert get_verdicts(session_factory, job_id)[0].claimed_episode_ids == [9555]
 
 
+async def test_series_cache_expires_after_maparr_cache_ttl(tmp_path, session_factory, monkeypatch):
+    """A document an operator corrects in maparr must reach the next job
+    once the TTL has passed, not only after a process restart."""
+    from impostarr import pipeline
+
+    now = [1000.0]
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: now[0])
+    maparr = make_maparr()
+    calls = []
+    original = maparr.show_by_sonarr
+
+    async def counting(instance, sonarr_series_id):
+        calls.append(sonarr_series_id)
+        return await original(instance, sonarr_series_id)
+
+    maparr.show_by_sonarr = counting
+    deps = make_deps(session_factory, tmp_path, [], maparr=maparr)
+    ttl = deps.settings.maparr.cache_ttl_s
+
+    await pipeline._get_series_context(deps, 42)
+    now[0] += ttl - 1
+    await pipeline._get_series_context(deps, 42)
+    assert len(calls) == 1
+    now[0] += 2
+    await pipeline._get_series_context(deps, 42)
+    assert len(calls) == 2
+    await deps.sonarr_client.close()
+
+
 @respx.mock
 async def test_unknown_series_fails_the_job_to_error(tmp_path, session_factory, caplog):
     """A Sonarr series maparr doesn't know is not something to guess at:

@@ -394,11 +394,23 @@ async def test_cross_series_and_junk_candidates_key_from_the_ident_alone(session
     assert report.candidates[2].evidence.get("claimed") is True
 
 
-async def test_series_digest_tracks_the_episode_id_list_not_the_whole_document(
-    session_factory,
+@pytest.mark.parametrize(
+    "edit, reruns",
+    [
+        ({"title": "Corrected title"}, True),
+        ({"synopsis": "Rewritten upstream."}, True),
+        ({"alt": {"tvdb": {"id": 1, "season": 9, "episode": 9}}}, True),
+        ({"resources": {"subtitles": {"addic7ed": {"en": "https://x"}}}}, True),
+        ({"air_date": "1999-01-01"}, False),
+    ],
+    ids=["title", "synopsis", "alt", "resources", "unread-field"],
+)
+async def test_series_digest_tracks_the_document_fields_experts_read(
+    session_factory, edit, reruns
 ):
-    """A synopsis edit upstream in maparr must not invalidate every cached
-    expert result; an episode joining or leaving the show must."""
+    """An operator correcting a maparr document and requeueing the job
+    must get a fresh expert run, not the cached rows from the old
+    documents; a field no expert reads must not invalidate them."""
     from impostarr.dag.document import CourtDocument
 
     job_id = make_job(session_factory)
@@ -409,15 +421,34 @@ async def test_series_digest_tracks_the_episode_id_list_not_the_whole_document(
 
     await run_court(doc, _registry({}), make_job_ctx(job_id), session_factory)
 
-    retitled = SeriesContext(
+    edited = SeriesContext(
+        series=maparr_show(),
+        episodes=[maparr_episode(100, 1, 1, **edit), maparr_episode(200, 1, 2)],
+    )
+    await run_court(doc, _registry({}), make_job_ctx(job_id, series_ctx=edited), session_factory)
+    assert CALL_LOG.count("digest") == (2 if reruns else 1)
+
+
+async def test_series_digest_tracks_membership_and_ignores_key_order(session_factory):
+    from impostarr.dag.document import CourtDocument
+
+    job_id = make_job(session_factory)
+    doc = CourtDocument(
+        name="test",
+        root=_node("court[0]", "expert", "fake-expert", config={"tag": "digest"}),
+    )
+
+    await run_court(doc, _registry({}), make_job_ctx(job_id), session_factory)
+
+    reordered = SeriesContext(
         series=maparr_show(),
         episodes=[
-            maparr_episode(100, 1, 1, synopsis="Rewritten upstream."),
-            maparr_episode(200, 1, 2),
+            dict(reversed(maparr_episode(100, 1, 1).items())),
+            dict(reversed(maparr_episode(200, 1, 2).items())),
         ],
     )
     await run_court(
-        doc, _registry({}), make_job_ctx(job_id, series_ctx=retitled), session_factory
+        doc, _registry({}), make_job_ctx(job_id, series_ctx=reordered), session_factory
     )
     assert CALL_LOG.count("digest") == 1
 

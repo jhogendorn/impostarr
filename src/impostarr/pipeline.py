@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -114,9 +115,14 @@ class PipelineDeps:
     transcriber: Transcriber
     refsubs: Any
     worker_id: str
-    # In-process series-context cache, one entry per (instance, series_id)
-    # for this process's lifetime (no TTL needed for the PoC).
-    series_cache: dict[tuple[str, int], SeriesContext] = field(default_factory=dict)
+    # In-process series-context cache, one `(expires_at, ctx)` entry per
+    # (instance, series_id), kept for `settings.maparr.cache_ttl_s` so an
+    # operator's correction in maparr reaches later jobs.
+    # shortcut: a correction waits out the TTL (up to ~2x behind MaparrClient's memo);
+    # call maparr.invalidate() on requeue if operators need it sooner.
+    series_cache: dict[tuple[str, int], tuple[float, SeriesContext]] = field(
+        default_factory=dict
+    )
     series_cache_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Optional: when set, `_publish` notifies SSE subscribers at each
     # terminal point in `process_job` (Task 15). None in existing tests and
@@ -149,13 +155,13 @@ class ClaimUnresolvable(Exception):
 
 async def _get_series_context(deps: PipelineDeps, series_id: int) -> SeriesContext:
     """maparr documents for the Sonarr series `series_id`. Cached per
-    `(instance, sonarr series id)` for the process's lifetime, exactly as
-    the Sonarr-backed version was."""
+    `(instance, sonarr series id)` for `settings.maparr.cache_ttl_s`, the
+    same TTL `MaparrClient` memoises the underlying reads for."""
     key = (deps.instance_cfg.name, series_id)
     async with deps.series_cache_lock:
         cached = deps.series_cache.get(key)
-        if cached is not None:
-            return cached
+        if cached is not None and time.monotonic() < cached[0]:
+            return cached[1]
         instance = deps.instance_cfg.name
         show = await deps.maparr.show_by_sonarr(instance, series_id)
         if show is None:
@@ -169,7 +175,7 @@ async def _get_series_context(deps: PipelineDeps, series_id: int) -> SeriesConte
             refsubs=deps.refsubs,
             maparr=deps.maparr,
         )
-        deps.series_cache[key] = ctx
+        deps.series_cache[key] = (time.monotonic() + deps.settings.maparr.cache_ttl_s, ctx)
         return ctx
 
 

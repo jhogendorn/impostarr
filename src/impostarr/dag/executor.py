@@ -60,10 +60,12 @@ cache hit reconstructs the raw `PluginResult` from the stored row (so
 rule against it, unconditionally -- exactly mirroring `_run_plugin_stage`'s
 shape, and necessary because those derivations are node-report concerns,
 not something worth caching separately. `series_digest` is a hash of the
-maparr episode documents' `id` list rather than of the whole
-`SeriesContext` dump: the roster's *membership* is what can change an
-expert's answer, whereas a synopsis edit upstream in maparr is not worth
-invalidating every cached result in the database for.
+series title and, per maparr episode document in roster order, the fields
+experts read (`_EXPERT_DOC_FIELDS`: the LLM roster's id/title/synopsis/
+season/episode, `alt` numbering, refsubs' `resources`) rather than of the
+whole `SeriesContext` dump: an operator correcting any of those in maparr
+and requeueing the job must get a fresh expert run, while a field no
+expert reads (air date, runtime) must not throw the cached rows away.
 
 `stats.cached` on the returned report is the evaluate harness's scorecard
 signal for "computed this run" vs "cache-served", and is deliberately
@@ -268,6 +270,11 @@ async def run_court(
     return report
 
 
+# Episode-document fields an expert's answer can depend on; see the module
+# docstring's `series_digest` note.
+_EXPERT_DOC_FIELDS = ("id", "title", "synopsis", "season", "episode", "alt", "resources")
+
+
 def _hash_json(payload: Any) -> str:
     encoded = json.dumps(payload, sort_keys=True)
     return xxhash.xxh64(encoded.encode()).hexdigest()
@@ -389,8 +396,15 @@ class _Executor:
     # -- expert leaves -----------------------------------------------------
 
     def _expert_fingerprint(self, plugin_name: str, plugin_version: str, node_config_fp: str) -> str:
+        series_ctx = self.job_ctx.series_ctx
         series_digest = _hash_json(
-            [doc.get("id") for doc in self.job_ctx.series_ctx.episodes]
+            {
+                "title": series_ctx.series.get("title"),
+                "episodes": [
+                    {field: doc.get(field) for field in _EXPERT_DOC_FIELDS}
+                    for doc in series_ctx.episodes
+                ],
+            }
         )
         payload = {
             "plugin_name": plugin_name,
