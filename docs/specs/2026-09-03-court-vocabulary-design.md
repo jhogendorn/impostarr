@@ -266,10 +266,19 @@ line; a full correlation-aware judge remains that spike's deliverable.
   double-episode claim (the transcript covers only the first 15 minutes);
   failures are errors, never a fabricated zero. Spike (14 labelled American
   Dad S05 files, 3000 sampled characters, Clef-Flash Q4 on a CPU): the true
-  episode scored 0.40 to 0.90, adjacent episodes at most 0.04. An episode
-  with a generic synopsis (the series pilot) scored up to 0.75 against
-  another episode's transcript, so a confirmation is weaker evidence than a
-  refutation. About 40 s per single question at 2000 characters.
+  episode scored 0.40 to 0.90, adjacent episodes at most 0.04. About 40 s
+  per single question at 2000 characters.
+  *Corrected after a wider measurement* (20 labelled files of one season
+  plus 8 deliberately mislabelled ones): a high score is evidence for an
+  episode, a low score is **not** evidence against it. The true episode
+  scored 0.40 to 0.90 (median 0.80) on one show, but 0.24 and 0.67 on two
+  files of a second show whose synopses are thin; adjacent episodes scored
+  at most 0.11 (38 answers) and wrong LLM picks at most 0.34, except one
+  episode with a generic synopsis at 0.75 (40 answers). The verifier
+  therefore speaks only to confirm: no `pass_below` on its gate, and a
+  `check` reads its score only as corroboration. Under a `CandidateScope`
+  it asks about the scoped single-episode candidates that have a synopsis,
+  not the claim or its neighbours (built: `accepts_scope = True`).
 - **`retriever`** (`src/impostarr_expert_retriever/`) — pure code, no
   LLM, no network, `advisory = True`. Scores the transcript/subs text
   against every episode overview in `SeriesContext.episodes` with a

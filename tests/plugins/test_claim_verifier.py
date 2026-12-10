@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 import pytest
 
-from impostarr.plugins.base import AssetBundle
+from impostarr.plugins.base import AssetBundle, CandidateScope
 from impostarr_expert_claim_verifier.plugin import (
     CRIT,
     INSTR,
@@ -203,3 +203,73 @@ def test_sample_three_slices_when_long():
     text = "".join(chr(65 + (i // 10) % 26) for i in range(10000))
     out = sample_transcript(text, 300)
     assert out == " ... ".join(text[o : o + 100] for o in (1500, 4500, 7500))
+
+
+# -- under a scope: ask about the scoped candidates only -------------------
+
+
+def scope(*entries) -> CandidateScope:
+    return CandidateScope(candidates=tuple(frozenset(e) for e in entries))
+
+
+async def scoped(server: Server, s: CandidateScope, ids=(11,), c=None, a=None, **cfg):
+    return await plugin(server, **cfg).identify(
+        make_claimed(list(ids)), a or assets(), c or ctx(), scope=s
+    )
+
+
+def test_accepts_scope():
+    assert ClaimVerifierPlugin.accepts_scope is True
+
+
+async def test_scope_asks_only_the_scoped_candidates_not_the_claim_or_neighbours():
+    server = Server({"e20": 0.66, "e13": 0.1})
+    result = await scoped(server, scope({20}, {13}), neighbours=1)
+
+    (body,) = server.bodies
+    assert list(body["questions"]) == ["e20", "e13"]
+    doc = episodes()[4]
+    assert body["questions"]["e20"] == {
+        "type": "noul",
+        "instructions": INSTR.format(title=doc["title"], overview=doc["synopsis"]),
+        "criteria": CRIT,
+    }
+    assert result.status == "ok"
+    got = [(c.ident.series, c.ident.episode_ids, c.confidence) for c in result.candidates]
+    assert got == [("claimed", [20], 0.66), ("claimed", [13], 0.1)]
+
+
+async def test_scope_skips_multi_episode_and_synopsis_less_entries():
+    eps = episodes()
+    eps[3]["synopsis"] = ""  # 13
+    server = Server({"e12": 0.4})
+    result = await scoped(server, scope({20, 10}, {13}, {12}, {999}), c=ctx(eps))
+
+    assert list(server.bodies[0]["questions"]) == ["e12"]
+    assert [c.ident.episode_ids for c in result.candidates] == [[12]]
+
+
+async def test_scope_with_nothing_askable_abstains_without_a_request():
+    server = Server({})
+    result = await scoped(server, scope({20, 10}, {999}))
+
+    assert result.status == "abstain"
+    assert result.reason == "no scoped candidate is one episode with a synopsis"
+    assert server.bodies == []
+
+
+async def test_scope_ignores_a_double_episode_claim():
+    """The claim is not asked about, so its episode count does not matter."""
+    result = await scoped(Server({"e20": 0.7}), scope({20}), ids=(11, 12))
+    assert result.status == "ok"
+
+
+async def test_scope_still_needs_an_endpoint_and_a_transcript():
+    no_url = await scoped(Server({}), scope({20}), base_url="")
+    no_transcript = await scoped(Server({}), scope({20}), a=AssetBundle())
+    assert (no_url.status, no_transcript.status) == ("abstain", "abstain")
+
+
+async def test_scope_without_any_answer_is_an_error():
+    result = await scoped(Server({"e99": 0.5}), scope({20}))
+    assert result.status == "error"

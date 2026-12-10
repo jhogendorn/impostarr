@@ -7,8 +7,18 @@ model is non-generative, so there is no prompt to drift and no JSON to
 repair. The wire format is System One-compatible; it needs an endpoint that
 speaks it and abstains without one.
 
-A confirmation is weaker evidence than a refutation: a generic synopsis can
-score high against another episode's dialogue, while a clear no is reliable.
+A high score is evidence for an episode; a low score is not evidence against
+it, so a court should let this expert speak only to confirm (a `gate` with no
+`pass_below`, a `check`). Measured on 20 labelled files of one season and 8
+deliberately mislabelled ones: the true episode scored 0.40 to 0.90 (median
+0.80) on one show, but 0.24 and 0.67 on two files of a second show whose
+synopses are thin. Adjacent episodes scored at most 0.11 (38 answers) and
+wrong LLM picks at most 0.34, except one episode with a generic synopsis at
+0.75 (40 answers).
+
+Unscoped, it asks about the claim and its same-season neighbours. Under a
+`CandidateScope` (from a `check` judge) it asks about the scoped candidates
+only, each one episode with a synopsis, and not about the claim.
 """
 
 from __future__ import annotations
@@ -23,6 +33,7 @@ from impostarr.plugins.base import (
     AssetBundle,
     Candidate,
     CandidateIdent,
+    CandidateScope,
     ClaimedIdent,
     IdentifierPlugin,
     PluginResult,
@@ -78,9 +89,10 @@ def _question(doc: dict[str, Any]) -> dict[str, Any]:
 
 class ClaimVerifierPlugin(IdentifierPlugin):
     name = "claim-verifier"
-    version = "1.0.0"
+    version = "1.1.0"
     contract_version = 2
     config_model = ClaimVerifierConfig
+    accepts_scope = True
 
     def __init__(
         self, config: ClaimVerifierConfig | None = None, http: httpx.AsyncClient | None = None
@@ -116,18 +128,34 @@ class ClaimVerifierPlugin(IdentifierPlugin):
         ]
         return claimed_doc, asked
 
+    @staticmethod
+    def _scoped_docs(scope: CandidateScope, ctx: SeriesContext) -> list[dict[str, Any]]:
+        """The scoped candidates that name one episode with a synopsis, in scope order."""
+        by_id = {d.get("id"): d for d in ctx.episodes}
+        docs = [by_id.get(next(iter(ids))) for ids in scope.candidates if len(ids) == 1]
+        return [d for d in docs if d is not None and _overview(d)]
+
     async def identify(
-        self, claimed: ClaimedIdent, assets: AssetBundle, ctx: SeriesContext
+        self,
+        claimed: ClaimedIdent,
+        assets: AssetBundle,
+        ctx: SeriesContext,
+        *,
+        scope: CandidateScope | None = None,
     ) -> PluginResult:
         try:
-            return await self._identify(claimed, assets, ctx)
+            return await self._identify(claimed, assets, ctx, scope)
         except Exception as exc:
             # Belt-and-braces: an identifier plugin must never raise out of identify().
             logger.exception("claim-verifier identify failed")
             return PluginResult(status="error", reason=f"claim-verifier failed: {exc}")
 
     async def _identify(
-        self, claimed: ClaimedIdent, assets: AssetBundle, ctx: SeriesContext
+        self,
+        claimed: ClaimedIdent,
+        assets: AssetBundle,
+        ctx: SeriesContext,
+        scope: CandidateScope | None,
     ) -> PluginResult:
         if not self.config.base_url:
             return PluginResult(status="abstain", reason="no decision model configured")
@@ -136,16 +164,24 @@ class ClaimVerifierPlugin(IdentifierPlugin):
         segments: list[dict[str, Any]] = assets.transcript.get("segments") or []
         if len(segments) < self.config.min_segments:
             return PluginResult(status="abstain", reason="transcript too short")
-        # shortcut: the transcript covers only the first 15 minutes, so the second half of a
-        # double episode cannot be measured; upgrade when transcripts span the whole file.
-        if len(claimed.episode_ids) != 1:
-            return PluginResult(status="abstain", reason="claim names more than one episode")
-        claimed_id = claimed.episode_ids[0]
-        claimed_doc, asked = self._candidate_docs(claimed_id, ctx)
-        if claimed_doc is None:
-            return PluginResult(
-                status="abstain", reason="claimed episode has no overview in the series data"
-            )
+        if scope is not None:
+            # Only the scoped candidates are asked; the claim is checked elsewhere.
+            claimed_doc, asked = None, self._scoped_docs(scope, ctx)
+            if not asked:
+                return PluginResult(
+                    status="abstain",
+                    reason="no scoped candidate is one episode with a synopsis",
+                )
+        else:
+            # shortcut: the transcript covers only the first 15 minutes, so the second half
+            # of a double episode cannot be measured; upgrade when transcripts span the file.
+            if len(claimed.episode_ids) != 1:
+                return PluginResult(status="abstain", reason="claim names more than one episode")
+            claimed_doc, asked = self._candidate_docs(claimed.episode_ids[0], ctx)
+            if claimed_doc is None:
+                return PluginResult(
+                    status="abstain", reason="claimed episode has no overview in the series data"
+                )
 
         text = sample_transcript(
             "\n".join((seg.get("text") or "").strip() for seg in segments), self.config.max_chars
@@ -181,5 +217,9 @@ class ClaimVerifierPlugin(IdentifierPlugin):
                     ident=CandidateIdent(series="claimed", episode_ids=[doc["id"]]),
                     evidence={"p_yes": p, "chars_sent": len(text), "model": model},
                 )
+            )
+        if not candidates:
+            return PluginResult(
+                status="error", reason="decision model gave no answer for the scoped candidates"
             )
         return PluginResult(status="ok", candidates=candidates)
