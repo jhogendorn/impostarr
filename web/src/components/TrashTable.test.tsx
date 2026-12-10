@@ -55,8 +55,10 @@ describe('TrashTable', () => {
     })
     expect(screen.getByText('14d 00h')).toBeInTheDocument()
 
+    // Half an hour, not a whole one: shouldAdvanceTime leaks real milliseconds
+    // into the fake clock, so an exact hour lands on either side of the boundary.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3600_000)
+      await vi.advanceTimersByTimeAsync(1800_000)
     })
 
     expect(screen.getByText('13d 23h')).toBeInTheDocument()
