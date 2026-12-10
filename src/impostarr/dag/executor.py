@@ -21,9 +21,8 @@ judge reports without re-executing anything or creating a second
 are keyed once, here, at the leaf boundary
 (`candidates.candidate_key_from_ident()`). Under contract v2 that is a pure
 read of the candidate's own ident -- experts name episodes by maparr id, so
-there is no numbering left to resolve and no `Unnormalizable` outcome to
-drop (this used to call `normalize.normalize()` against the Sonarr episode
-list; see `plugins/base.py` on why the numbers went away). Every candidate
+there is no numbering left to resolve and no candidate to drop (see
+`plugins/base.py` on why the numbers went away). Every candidate
 whose key equals the job's claimed episode-id set gets
 `evidence["claimed"] = True` stamped on it -- this is the flag
 `impostarr_judge_tier` (and any future tiering judge) reads off a fused
