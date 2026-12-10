@@ -220,11 +220,13 @@ class RefSubService:
         language: str | None = None,
         episode_title: str | None = None,
         series_episode_titles: list[str] | None = None,
+        spend_quota: bool = True,
     ) -> Path | None:
         """`episode_id` is a maparr episode id. `episode_title` verifies a
         result and `series_episode_titles` (every title in the series) is
         what lets OpenSubtitles recognise results naming a *different*
-        episode (module docstring)."""
+        episode (module docstring). `spend_quota=False` skips the
+        daily-quota provider (OpenSubtitles), for speculative lookups."""
         try:
             doc = await self.maparr.episode(episode_id)
         except MaparrError:
@@ -258,6 +260,8 @@ class RefSubService:
             for provider in self.cfg.providers:
                 if provider not in LINK_KEY:
                     logger.warning("unknown refsubs provider %r ignored", provider)
+                    continue
+                if provider == "opensubtitles" and not spend_quota:
                     continue
                 for link in links.get(LINK_KEY[provider]) or []:
                     if link.get("language") != lang or not link.get("url"):

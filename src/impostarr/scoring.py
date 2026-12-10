@@ -62,6 +62,9 @@ class ScoreSheet(BaseModel):
     alt_key: CandidateKey | None = None
     alt_kind: Literal["in_series", "cross_series", "junk"] | None = None
     applicable_count: int
+    # ok experts whose own top pick is `alt_key`: the evidence an auto remap
+    # counts against `auto_min_evidence` (dag/adapter.py).
+    alt_support: int = 0
     per_candidate: dict[str, float] = Field(default_factory=dict)
     # Plugins whose report on a given candidate was excluded as an outlier
     # (see the logodds judge's `reject_outliers` config) -- one dict per
@@ -136,23 +139,27 @@ def route(sheet: ScoreSheet, thresholds: Thresholds, flags: InstanceFlags) -> Ro
             reason=f"s_claimed={s_claimed:.3f} >= quarantine threshold {thresholds.quarantine}",
         )
 
-    if s_claimed >= thresholds.auto:
-        return RoutingDecision(
-            outcome="quarantine",
-            action=None,
-            auto=False,
-            reason=(
-                f"s_claimed={s_claimed:.3f} in [{thresholds.auto}, {thresholds.quarantine}) "
-                "- human review"
-            ),
-        )
-
-    # s_claimed < thresholds.auto: remediation path.
     credible = (
         sheet.s_alt is not None
         and sheet.s_alt >= thresholds.alt
         and (sheet.s_alt - s_claimed) >= thresholds.alt_margin
     )
+
+    if s_claimed >= thresholds.auto:
+        # Human review; a credible in-series alternate is proposed, never applied.
+        remap = credible and sheet.alt_kind == "in_series"
+        return RoutingDecision(
+            outcome="quarantine",
+            action=Remap(target_episode_ids=sheet.alt_key) if remap else None,
+            auto=False,
+            reason=(
+                f"s_claimed={s_claimed:.3f} in [{thresholds.auto}, {thresholds.quarantine}) "
+                "- human review"
+                + (f"; proposing remap (s_alt={sheet.s_alt:.3f})" if remap else "")
+            ),
+        )
+
+    # s_claimed < thresholds.auto: remediation path.
 
     if credible and sheet.alt_kind == "in_series":
         action: Remap | Replace = Remap(target_episode_ids=sheet.alt_key)
@@ -162,8 +169,12 @@ def route(sheet: ScoreSheet, thresholds: Thresholds, flags: InstanceFlags) -> Ro
         action_kind = "replace"
 
     flag = flags.auto_remap if action_kind == "remap" else flags.auto_replace
+    # A remap moves the file to the alternate, so only experts backing that
+    # alternate count; a replace rests on the claim's failure, so all do.
+    evidence_count = sheet.alt_support if action_kind == "remap" else sheet.applicable_count
+    evidence_name = "alt_support" if action_kind == "remap" else "applicable_count"
     auto = (
-        sheet.applicable_count >= thresholds.auto_min_evidence
+        evidence_count >= thresholds.auto_min_evidence
         and flag
         and not flags.approval_required
     )
@@ -180,7 +191,7 @@ def route(sheet: ScoreSheet, thresholds: Thresholds, flags: InstanceFlags) -> Ro
             reason += "; not auto (approval_required mode: awaiting human approval)"
         else:
             reason += (
-                f"; not auto (applicable_count={sheet.applicable_count} vs "
+                f"; not auto ({evidence_name}={evidence_count} vs "
                 f"auto_min_evidence={thresholds.auto_min_evidence}, {action_kind} flag={flag})"
             )
 

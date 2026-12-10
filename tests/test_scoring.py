@@ -22,6 +22,7 @@ def sheet(
     alt_key=None,
     alt_kind=None,
     applicable_count: int,
+    alt_support: int = 0,
 ) -> ScoreSheet:
     return ScoreSheet(
         s_claimed=s_claimed,
@@ -29,6 +30,7 @@ def sheet(
         alt_key=alt_key,
         alt_kind=alt_kind,
         applicable_count=applicable_count,
+        alt_support=alt_support,
     )
 
 
@@ -76,7 +78,10 @@ def test_route_mid_band_quarantine():
 
 
 def test_route_low_credible_same_series_alt_both_flags_on_remediate_remap():
-    s = sheet(s_claimed=0.075, s_alt=0.875, alt_key=ALT, alt_kind="in_series", applicable_count=2)
+    s = sheet(
+        s_claimed=0.075, s_alt=0.875, alt_key=ALT, alt_kind="in_series", applicable_count=2,
+        alt_support=2,
+    )
     decision = route(s, DEFAULT_THRESHOLDS, FLAGS_ON)
     assert decision.outcome == "remediate"
     assert decision.auto is True
@@ -198,3 +203,51 @@ def test_route_boundary_alt_margin_exact_is_credible():
     # Credible (boundary satisfied) + in_series alt -> Remap, regardless of auto.
     assert isinstance(decision.action, Remap)
     assert decision.action.target_episode_ids == ALT
+
+
+# ---------------------------------------------------------------------------
+# remap evidence counts the alternate's backers, not every applicable expert
+# ---------------------------------------------------------------------------
+
+
+def test_route_auto_remap_needs_auto_min_evidence_backers_of_the_alternate():
+    # Three experts measured something, but only one of them backs ALT.
+    s = sheet(
+        s_claimed=0.075, s_alt=0.904, alt_key=ALT, alt_kind="in_series", applicable_count=3,
+        alt_support=1,
+    )
+    decision = route(s, DEFAULT_THRESHOLDS, FLAGS_ON)
+    assert decision.outcome == "quarantine"
+    assert decision.auto is False
+    assert isinstance(decision.action, Remap)
+    assert "alt_support=1" in decision.reason
+
+
+def test_route_auto_replace_still_counts_applicable_experts():
+    s = sheet(s_claimed=0.075, applicable_count=2, alt_support=0)
+    decision = route(s, DEFAULT_THRESHOLDS, FLAGS_ON)
+    assert decision.outcome == "remediate"
+    assert isinstance(decision.action, Replace)
+
+
+def test_route_review_band_proposes_credible_remap_never_auto():
+    # Measured claim 0.454 sits in [auto, quarantine); a measured 0.904 elsewhere.
+    s = sheet(
+        s_claimed=0.454, s_alt=0.904, alt_key=ALT, alt_kind="in_series", applicable_count=3,
+        alt_support=3,
+    )
+    decision = route(s, DEFAULT_THRESHOLDS, FLAGS_ON)
+    assert decision.outcome == "quarantine"
+    assert decision.auto is False
+    assert isinstance(decision.action, Remap)
+    assert decision.action.target_episode_ids == ALT
+
+
+def test_route_review_band_without_credible_alt_proposes_nothing():
+    s = sheet(
+        s_claimed=0.5, s_alt=0.475, alt_key=ALT, alt_kind="in_series", applicable_count=3,
+        alt_support=1,
+    )
+    decision = route(s, DEFAULT_THRESHOLDS, FLAGS_ON)
+    assert decision.outcome == "quarantine"
+    assert decision.action is None

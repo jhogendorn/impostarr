@@ -76,6 +76,9 @@ lifespan re-polls with a capped backoff, the API stays up and `/status.maparr` s
   targets and `phash_corpus.episode_ids` carry maparr ids. `files.*` keep Sonarr ids; the two meet only in
   `pipeline.py` (fails the job rather than guessing) and `api/routes.py` (label degrades to `episode <sonarr id>`, a
   verdict it cannot state in maparr ids is a 409). maparr (`impostarr.maparr`) is the only place numbers convert.
+- A remap target is corroborated: named by two experts, or one expert's measured match (`logodds`
+  `uncorroborated_alt_discount`/`corroborate_at`, `docs/scoring.md`); auto-remap counts the alternate's backers
+  (`ScoreSheet.alt_support`), not every `ok` expert.
 - Module docstrings in `jobs.py`, `pipeline.py`, `worker.py`, `remediate.py`, `scoring.py` are the primary spec for
   these invariants.
 
