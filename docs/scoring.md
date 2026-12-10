@@ -149,6 +149,35 @@ quarantine threshold.
 | logodds alone                  | ≈0.542    | quarantine (mid-band) |
 | logodds + outlier rejection    | ≈0.900    | **matched**            |
 
+## Uncorroborated alternates
+
+`uncorroborated_alt_discount` (default `0.5`, `1.0` disables;
+`docs/specs/2026-09-03-court-vocabulary-design.md`). With at least two
+`ok` children, a non-claimed key reported by exactly one of them is
+*uncorroborated*: its fused confidence is multiplied by the discount
+(`evidence["uncorroborated"] = {reporter, discount}`), and that reporter's
+derived claimed-key dispute (the executor's derived zero, or an LLM
+expert's `1 - top_confidence`) leaves the claimed key's pool when its top
+pick is the uncorroborated key (`evidence["uncorroborated_disputes_
+excluded"]`), unless the disputes are all the claimed key has.
+
+One exception, `corroborate_at` (default `0.8`): a lone reporter that
+measured the claimed key itself (no derived mark) and scored the
+alternate at or above `corroborate_at` is a measured match, not an
+opinion, and is not discounted; nor is it diluted when another expert
+names the same key more weakly (an LLM's 0.35 third pick would otherwise
+pool a 0.892 measurement down to 0.678; `evidence["measured_match"]`).
+Measured on American Dad S05 whisper-subs
+scores: true episode 0.86-0.94, every other compared episode <= 0.643.
+So a whisper-subs match at 0.904 outranks one LLM's self-reported 0.95
+(discounted to 0.475, below `thresholds.alt`), and an LLM pick only
+becomes a credible remap when a second expert names the same episode.
+
+`route()` then counts only the experts whose own top pick is the
+alternate (`ScoreSheet.alt_support`) against `auto_min_evidence` before
+auto-applying a remap, and proposes (never applies) a credible remap in the
+`[auto, quarantine)` review band.
+
 ## Configuration
 
 ```yaml

@@ -27,6 +27,9 @@ Derivation (mirrors `scoring.aggregate()`, which this replaces):
   `s_claimed`/`s_alt` above) -- this is the one field that legitimately
   needs the whole tree, since a fusing judge's own `status`/`candidates`
   don't tell you how many leaves actually measured something.
+- `alt_support` = the `ok` experts anywhere in the tree whose own top
+  pick (highest-confidence candidate) is `alt_key` -- what `route()` counts
+  against `auto_min_evidence` before auto-applying a remap.
 - Zero `ok` experts anywhere in the tree -> the all-`None` sheet, matching
   today's `aggregate()`'s `applicable_count == 0` branch exactly (inconclusive
   routing, no candidates).
@@ -65,6 +68,14 @@ def _count_ok_experts(report: NodeReport) -> int:
     for child in report.children:
         count += _count_ok_experts(child)
     return count
+
+
+def _count_backers(report: NodeReport, alt_key: CandidateKey) -> int:
+    count = 0
+    if report.kind == "expert" and report.status == "ok" and report.candidates:
+        top = max(report.candidates, key=lambda c: c.confidence)
+        count = 1 if candidate_key(top.key) == alt_key else 0
+    return count + sum(_count_backers(child, alt_key) for child in report.children)
 
 
 def _pool_keys(report: NodeReport) -> dict[CandidateKey, float]:
@@ -113,6 +124,7 @@ def sheet_from_ruling(ruling: NodeReport, claimed_key: CandidateKey) -> ScoreShe
         alt_key=alt_key,
         alt_kind=alt_kind,
         applicable_count=applicable_count,
+        alt_support=_count_backers(ruling, alt_key) if alt_key is not None else 0,
         per_candidate=per_candidate,
         outliers_excluded=[],
     )

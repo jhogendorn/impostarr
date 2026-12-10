@@ -172,3 +172,28 @@ def test_within_ruling_dedupe_takes_max():
     sheet = sheet_from_ruling(ruling, CLAIMED_KEY)
     assert sheet.s_claimed == 0.9
     assert sheet.applicable_count == 1
+
+
+def test_alt_support_counts_ok_experts_whose_top_pick_is_the_alternate():
+    def leaf(path, cands):
+        return NodeReport(
+            node_path=path, plugin="e", kind="expert", status="ok", candidates=cands,
+        )
+
+    claim = CandidateScore(key=IN(CLAIMED), confidence=0.3, evidence={"claimed": True})
+    ruling = _report(
+        candidates=[claim, CandidateScore(key=IN(ALT), confidence=0.9)],
+        children=[
+            leaf("a", [CandidateScore(key=IN(ALT), confidence=0.9), claim]),
+            leaf("b", [CandidateScore(key=IN(ALT), confidence=0.85), claim]),
+            # Names ALT, but its own top pick is something else.
+            leaf("c", [CandidateScore(key=IN(frozenset({12})), confidence=0.7),
+                       CandidateScore(key=IN(ALT), confidence=0.2), claim]),
+            # Top pick is the claim.
+            leaf("d", [CandidateScore(key=IN(CLAIMED), confidence=0.6, evidence={"claimed": True}),
+                       CandidateScore(key=IN(ALT), confidence=0.5)]),
+        ],
+    )
+    sheet = sheet_from_ruling(ruling, CLAIMED_KEY)
+    assert sheet.alt_key == ALT
+    assert sheet.alt_support == 2

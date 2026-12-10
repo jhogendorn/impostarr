@@ -77,6 +77,26 @@ class LogoddsConfig(BaseModel):
         default=2,
         description="How many children must agree at outlier_high to trigger rejection.",
     )
+    uncorroborated_alt_discount: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "With >= 2 ok children, a non-claimed key reported by exactly one "
+            "of them is uncorroborated: its fused confidence is multiplied by "
+            "this, and a derived claimed-key dispute implied by that reporter's "
+            "top pick leaves the claimed key's pool. 1.0 disables."
+        ),
+    )
+    corroborate_at: float = Field(
+        default=0.8,
+        description=(
+            "A lone reporter corroborates its own alternate when it measured "
+            "the claimed key too (no derived mark) and scored the alternate at "
+            "or above this: a measured match, not an opinion. A measured match "
+            "also stands against weaker reports of the same key."
+        ),
+    )
 
 
 def _fuse(reports: list[tuple[str, float]], eps: float) -> float:
@@ -107,6 +127,47 @@ def _reject_outliers(
         return reports, []
     excluded = [{"child": identity, "confidence": confidence} for identity, confidence in low]
     return high, excluded
+
+
+def _is_derived(cand: CandidateScore) -> bool:
+    return cand.derived or cand.evidence.get("derived") is True
+
+
+def _measured_match(
+    pool: list[tuple[str, float]],
+    reporters: dict[str, tuple[bool, Any, bool]],
+    cfg: LogoddsConfig,
+    claimed: bool,
+    ok_count: int,
+) -> tuple[str, float] | None:
+    """The strongest report on a non-claimed key from a reporter that also
+    measured the claimed key, when it is at or above `corroborate_at`."""
+    if claimed or ok_count < 2 or cfg.uncorroborated_alt_discount >= 1.0:
+        return None
+    hits = [r for r in pool if reporters[r[0]][0] and r[1] >= cfg.corroborate_at]
+    return max(hits, key=lambda r: r[1]) if hits else None
+
+
+def _uncorroborated(
+    pooled: dict[Any, list],
+    reporters: dict[str, tuple[bool, Any, bool]],
+    cfg: LogoddsConfig,
+    ok_count: int,
+) -> dict[Any, str]:
+    """Non-claimed key -> its lone reporter, for keys the discount applies
+    to: >= 2 ok children, one reporter, and not that reporter's own measured
+    match (claimed key measured, alternate >= `corroborate_at`)."""
+    if ok_count < 2 or cfg.uncorroborated_alt_discount >= 1.0:
+        return {}
+    out: dict[Any, str] = {}
+    for key, (key_reports, _rep, claimed) in pooled.items():
+        if claimed or len(key_reports) != 1:
+            continue
+        identity, confidence = key_reports[0]
+        if reporters[identity][0] and confidence >= cfg.corroborate_at:
+            continue
+        out[key] = identity
+    return out
 
 
 class LogoddsJudge(JudgePlugin):
@@ -140,20 +201,52 @@ class LogoddsJudge(JudgePlugin):
 
             # key -> (list of (identity, confidence), representative NormalizedCandidate, claimed)
             pooled: dict[Any, list] = {}
+            # identity -> (claimed entry is measured, top non-claimed key, its derived dispute)
+            reporters: dict[str, tuple[bool, Any, bool]] = {}
             for handle, report in ok_pairs:
                 identity = handle.label if handle.label is not None else handle.plugin
-                for key, (cand, claimed) in dedupe_candidates(report).items():
+                per_key = dedupe_candidates(report)
+                for key, (cand, claimed) in per_key.items():
                     acc = pooled.setdefault(key, [[], cand.key, False])
                     acc[0].append((identity, cand.confidence))
                     acc[2] = acc[2] or claimed
+                claim = next((c for c, claimed in per_key.values() if claimed), None)
+                derived_claim = claim is not None and _is_derived(claim)
+                alts = [(c.confidence, k) for k, (c, claimed) in per_key.items() if not claimed]
+                top = max(alts, key=lambda a: a[0])[1] if alts else None
+                reporters[identity] = (claim is not None and not derived_claim, top, derived_claim)
+
+            uncorroborated = _uncorroborated(pooled, reporters, config, len(ok_pairs))
 
             candidates = []
-            for key_reports, rep_key, claimed in pooled.values():
+            for key, (key_reports, rep_key, claimed) in pooled.items():
                 pool, excluded = _reject_outliers(key_reports, config)
-                confidence = _fuse(pool, config.eps)
                 evidence: dict[str, Any] = {}
                 if claimed:
                     evidence["claimed"] = True
+                    disputes = [
+                        identity for identity, _ in pool
+                        if reporters[identity][2] and reporters[identity][1] in uncorroborated
+                    ]
+                    kept = [r for r in pool if r[0] not in disputes]
+                    # Nothing but disputes measured the claim: they are all there is.
+                    if disputes and kept:
+                        pool = kept
+                        evidence["uncorroborated_disputes_excluded"] = disputes
+                confidence = _fuse(pool, config.eps)
+                measured = _measured_match(pool, reporters, config, claimed, len(ok_pairs))
+                if measured is not None and measured[1] > confidence:
+                    # A measured match is not diluted by weaker opinions of the same key.
+                    confidence = measured[1]
+                    evidence["measured_match"] = {
+                        "reporter": measured[0], "confidence": measured[1]
+                    }
+                if key in uncorroborated:
+                    confidence *= config.uncorroborated_alt_discount
+                    evidence["uncorroborated"] = {
+                        "reporter": uncorroborated[key],
+                        "discount": config.uncorroborated_alt_discount,
+                    }
                 if excluded:
                     evidence["outliers_excluded"] = excluded
                 candidates.append(

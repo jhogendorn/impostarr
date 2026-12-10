@@ -40,7 +40,9 @@ thresholds:
   # Scores below this trigger automatic remediation, if the sonarr
   # instance's auto_remap/auto_replace flags allow it. Scores between
   # `auto` and `quarantine` are neither verified nor low-confidence enough
-  # to auto-act on: they go to the quarantine queue for a human to review.
+  # to auto-act on: they go to the quarantine queue for a human to review
+  # (with a proposed remap when an alternate is credible, never applied
+  # automatically).
   auto: 0.4
   # Before remediating a low-confidence file, Impostarr checks whether the
   # plugins agreed it's actually a *different* episode than labelled. That
@@ -50,9 +52,10 @@ thresholds:
   # to be trusted. Only then is the file re-mapped to the alternative
   # instead of being deleted/replaced.
   alt_margin: 0.2
-  # Automatic actions (remap/replace) additionally require at least this
-  # many plugins to have returned usable evidence (status "ok" — abstained
-  # or errored plugins don't count) — a single plugin's opinion is never
+  # Automatic actions additionally require at least this many plugins:
+  # for a replace, plugins that returned usable evidence (status "ok" —
+  # abstained or errored plugins don't count); for a remap, plugins whose
+  # own top pick is the alternate. A single plugin's opinion is never
   # enough to act automatically, even if very confident.
   auto_min_evidence: 2
   # Minimum verdict confidence before a file's visual fingerprint (phash)
