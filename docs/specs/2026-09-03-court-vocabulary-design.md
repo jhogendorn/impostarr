@@ -1,5 +1,25 @@
 # Court vocabulary: control-flow judges, the candidate-scope seam, and a verify-first default court
 
+## Status (2026-12-10)
+
+Built: `NodeReport.evidence`; the candidate-scope seam in full
+(`CandidateScope`, `accepts_scope`, `evaluate(scope=...)`, `scoped_children`
+and its loader check, the scope in the fingerprint and in
+`evidence["scope"]`); the `gate` and `check` judges, `check` with the two
+amendments marked below; `claim-verifier` accepting a scope; the adapter's
+ancestor rule (without `advisory`), with `alt_support` counting distinct
+experts by plugin name so one checker heard under two `check` nodes counts
+once. The shipped default court is an interim shape, not "The reference
+court" below: `tier[whisper-subs, gate(calibrate(claim-verifier)),
+check(subs-llm, claim-verifier), check(transcript-llm, claim-verifier)]`
+(see `src/impostarr_court_default/court.yml`).
+
+Not built: `feed`, `retriever`, `advisory`, scope support in `subs-llm` and
+`transcript-llm`, spend telemetry, and nesting skipped children into the
+ruling tree (skipped nodes are still `plugin_results` rows only). Unscoped
+expert fingerprints keep their old payload (no `scope` key), so existing
+cache rows stay valid.
+
 ## Why
 
 The evaluate harness's S05 baseline (run log 2026-09-03, 14/20 matched
@@ -204,6 +224,22 @@ report's **top candidate** is its highest-confidence non-derived
   and evidence — the surrounding `tier`/`fallback` then continues;
   `pass-through` is the corroborated shape (subject's answer adopted)
   with the failed verdict recorded.
+  *Amendment 1 (built):* `skip_claimed: bool = False`. When true and the
+  subject's top candidate is the claimed key (its evidence carries
+  `claimed: True`), the verdict is `claimed`: the subject's answer is
+  adopted and the checker is never evaluated. Reason: the claim is not an
+  alternate, and the court verifies it elsewhere (the `verify` gate).
+  *Amendment 2 (built):* `on_unchecked: discard | pass-through` (default
+  `discard`) decides the verdicts where the checker gave no opinion:
+  `under_threshold`, `checker_abstained` and `checker_error`; `on_fail`
+  keeps deciding `refuted` and `unscored`, where it was asked and did not
+  back the candidate. Reason: a court must be able to say "nothing checked
+  it means the subject stands, a checker that disagrees means it does
+  not", or a deployment without a decision model would lose its LLM
+  experts, and a weak alternate (which cannot become a remap anyway) would
+  take the expert's reading of the claim down with it.
+  Top-candidate ties break on the ascending comma-joined episode ids, the
+  adapter's `in_series` key-repr order.
 - **`gate`** — unary, `pure`, not `order_sensitive`. Reads the child's
   claimed-key confidence (v1 gates on the claimed key only — a top-pick
   gate has no coherent low-pass meaning and no use in this spec) and
@@ -254,18 +290,41 @@ line; a full correlation-aware judge remains that spike's deliverable.
 
 ## New experts
 
-- **`claim-verifier`** (`src/impostarr_expert_claim_verifier/`) — LLM,
-  single-shot, any OpenAI-compatible endpoint (this is the expert class
-  where the local-model floor genuinely holds: the task is "does this
-  transcript match this one episode"). Input: the transcript/subs
-  evidence and the claimed episode's reference text (title + overview
-  today; richer reference text per episode is a data question outside
-  this spec). Output: one claimed-key candidate whose confidence encodes
-  confirm/refute (yes ≈ 0.9+, no ≈ 0.1−, with verbatim quotes as
-  evidence); `unsure` maps to mid confidence, honestly. No roster, no
-  alternates, no declared numbers. Abstains when the reference or
-  evidence is missing (evidence-integrity invariant applies: never a
-  fabricated zero).
+- **`claim-verifier`** (`src/impostarr_expert_claim_verifier/`) — a
+  decision-model expert, not an LLM chat call. A decision model is
+  non-generative: one `state` (the transcript) plus typed `noul` questions
+  in, a probability per question out, so there is no prompt or JSON to
+  drift. It asks one question per candidate episode, "is this transcript
+  the dialogue of the episode this synopsis describes?", for the claim and
+  its same-season neighbours in one request, and emits one claimed-key
+  candidate per episode with the model's probability as confidence.
+  Abstains without a configured endpoint, transcript or synopsis, and on a
+  double-episode claim (the transcript covers only the first 15 minutes);
+  failures are errors, never a fabricated zero. Spike (14 labelled American
+  Dad S05 files, 3000 sampled characters, Clef-Flash Q4 on a CPU): the true
+  episode scored 0.40 to 0.90, adjacent episodes at most 0.04. About 40 s
+  per single question at 2000 characters.
+  *Corrected after a wider measurement* (20 labelled files of one season
+  plus 8 deliberately mislabelled ones): a high score is evidence for an
+  episode, a low score is **not** evidence against it. The true episode
+  scored 0.40 to 0.90 (median 0.80) on one show, but 0.24 and 0.67 on two
+  files of a second show whose synopses are thin; adjacent episodes scored
+  at most 0.11 (38 answers) and wrong LLM picks at most 0.34, except one
+  episode with a generic synopsis at 0.75 (40 answers). The verifier
+  therefore speaks only to confirm: no `pass_below` on its gate, and a
+  `check` reads its score only as corroboration. Under a `CandidateScope`
+  it asks about the scoped single-episode candidates that have a synopsis,
+  not the claim or its neighbours (built: `accepts_scope = True`).
+  *Held out* on the second show (6 files, no reference subtitles): at the
+  gate's bar 3 of 6 true episodes confirm and 0 of 10 neighbours; at
+  `corroborate_at` 0.35, 4 of 6 and 0 of 10 (highest 0.30). Scorecards on
+  the shipped court with the model answering: 20 correctly labelled files
+  without references, 18 matched and no remap proposed (the flat tier
+  matched 16 and proposed 2 wrong remaps); the second show, 6 of 6 matched;
+  8 mislabelled files, 8 right remap proposals with references, and
+  without them 4 right, 0 wrong, 4 left for a person. On a CPU-only host a
+  question took a median 160 s (63 calls, 3000 characters), one to three
+  questions per file that no reference subtitle settled.
 - **`retriever`** (`src/impostarr_expert_retriever/`) — pure code, no
   LLM, no network, `advisory = True`. Scores the transcript/subs text
   against every episode overview in `SeriesContext.episodes` with a

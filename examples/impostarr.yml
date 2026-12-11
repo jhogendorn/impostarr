@@ -65,9 +65,12 @@ thresholds:
 # Which installed court (impostarr.courts entry point) decides which
 # experts/judges run and how their opinions fuse into the score
 # `thresholds` above routes on. "default" ships in the image: a
-# claim-first tier court (whisper-subs, then subs-llm, then transcript-llm),
-# stopping once the claimed episode reaches the 0.8 routing bar; unheard
-# experts are recorded as skipped. See
+# claim-first tier court (whisper-subs; then the claim-verifier, heard only
+# when it confirms the claim; then subs-llm and transcript-llm, each of whose
+# alternates the claim-verifier must corroborate), stopping once the claimed
+# episode reaches the 0.8 routing bar; unheard experts are recorded as
+# skipped. Without a claim-verifier endpoint it routes as the plain
+# whisper-subs/subs-llm/transcript-llm tier did. See
 # docs/specs/2026-08-19-court-design.md for the court document format and
 # docs/scoring.md for the logodds judge's fusion/outlier-rejection
 # rationale. Install a different court (e.g. a community
@@ -139,6 +142,15 @@ experts:
     # list) -- identifies from the whisper transcript instead of
     # embedded subtitles, so it also covers files with no embedded
     # subs.
+  # claim-verifier needs a System One-compatible decision-model endpoint and
+  # abstains while base_url is empty.
+  # claim-verifier:
+  #   base_url: http://decision-model.lan:8089/v1/systemone
+  #   model: clef-flash
+  #   max_chars: 3000 # transcript characters sent
+  #   # neighbours: episodes either side of the claim also asked about. The
+  #   # default court sets 0; setting it here overrides that.
+  #   timeout_s: 600 # a CPU-hosted model is slow
 
 # Reference subtitle service (OpenSubtitles), shared by identifier plugins.
 refsubs:

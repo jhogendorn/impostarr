@@ -177,7 +177,7 @@ def test_within_ruling_dedupe_takes_max():
 def test_alt_support_counts_ok_experts_whose_top_pick_is_the_alternate():
     def leaf(path, cands):
         return NodeReport(
-            node_path=path, plugin="e", kind="expert", status="ok", candidates=cands,
+            node_path=path, plugin=f"e-{path}", kind="expert", status="ok", candidates=cands,
         )
 
     claim = CandidateScore(key=IN(CLAIMED), confidence=0.3, evidence={"claimed": True})
@@ -197,3 +197,54 @@ def test_alt_support_counts_ok_experts_whose_top_pick_is_the_alternate():
     sheet = sheet_from_ruling(ruling, CLAIMED_KEY)
     assert sheet.alt_key == ALT
     assert sheet.alt_support == 2
+
+
+def _leaf(path: str, plugin: str, top: frozenset[int], status: str = "ok") -> NodeReport:
+    cands = [
+        CandidateScore(key=IN(top), confidence=0.9),
+        CandidateScore(key=IN(CLAIMED), confidence=0.1, evidence={"claimed": True}),
+    ]
+    return NodeReport(
+        node_path=path, plugin=plugin, kind="expert", status=status,
+        candidates=cands if status == "ok" else [],
+    )
+
+
+def _ruling_with(*children: NodeReport) -> NodeReport:
+    return _report(
+        candidates=[
+            CandidateScore(key=IN(CLAIMED), confidence=0.1, evidence={"claimed": True}),
+            CandidateScore(key=IN(ALT), confidence=0.9),
+        ],
+        children=list(children),
+    )
+
+
+def test_a_non_ok_ancestor_hides_its_subtree():
+    """A gate's abstain, a check's discard, an errored judge: the experts
+    below were heard but their answers never reached the ruling."""
+    gated = _report(status="abstain", children=[_leaf("g.0", "claim-verifier", ALT)])
+    discarded = _report(
+        status="abstain",
+        children=[_leaf("d.0", "subs-llm", ALT), _leaf("d.1", "claim-verifier", ALT)],
+    )
+    errored = _report(status="error", children=[_leaf("x.0", "other", ALT)])
+    sheet = sheet_from_ruling(
+        _ruling_with(_leaf("w", "whisper-subs", ALT), gated, discarded, errored), CLAIMED_KEY
+    )
+
+    assert sheet.applicable_count == 1
+    assert sheet.alt_support == 1
+
+
+def test_alt_support_counts_one_expert_heard_twice_once():
+    check_a = _report(
+        children=[_leaf("a.0", "subs-llm", ALT), _leaf("a.1", "claim-verifier", ALT)]
+    )
+    check_b = _report(
+        children=[_leaf("b.0", "transcript-llm", ALT), _leaf("b.1", "claim-verifier", ALT)]
+    )
+    sheet = sheet_from_ruling(_ruling_with(check_a, check_b), CLAIMED_KEY)
+
+    assert sheet.applicable_count == 4
+    assert sheet.alt_support == 3

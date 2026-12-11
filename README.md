@@ -55,8 +55,10 @@ list/object-valued keys) — env always wins over the file.
 tuning) sections are gone, replaced by three sections that match the
 [court engine](#plugins): `court: <name>` selects the installed court
 (`default` ships in the image: a claim-first `tier` court that hears
-whisper-subs, then subs-llm and transcript-llm, stopping as soon as the
-claimed episode's fused confidence reaches the 0.8 routing bar); `extensions.sources` is the boot-time pip-install list for
+whisper-subs, then the claim-verifier behind a `gate`, then subs-llm and
+transcript-llm each behind a `check`, stopping as soon as the claimed
+episode's fused confidence reaches the 0.8 routing bar — see
+[Judges](#judges)); `extensions.sources` is the boot-time pip-install list for
 external expert/judge/court packages (renamed from `plugins.sources`,
 same venv-overlay mechanism); `experts.<name>` replaces
 `plugins.identifiers.<name>.options` for operator-local per-expert config
@@ -207,6 +209,66 @@ factory-function convention instead of a class — see
 | [whisper-subs](#whisper-subs) | whisper transcript vs. reference subtitles | transcription + reference subtitles (OpenSubtitles or manual drop-in) |
 | [subs-llm](#subs-llm) | embedded subtitles vs. an LLM's episode guess | embedded text subtitles + an OpenAI-compatible endpoint |
 | [transcript-llm](#transcript-llm) | whisper transcript vs. an LLM's episode guess | transcription + an OpenAI-compatible endpoint |
+| [claim-verifier](#claim-verifier) | whisper transcript vs. the claimed episode's synopsis | transcription + a System One-compatible decision-model endpoint |
+
+### Judges
+
+Judges are the court's interior nodes (`impostarr.judges` entry points):
+`linear`, `logodds` and `consensus` fuse their children, `calibrate` remaps
+one child's confidences, `tier` and `fallback` hear children in order and
+stop early, and `gate` and `check` decide whether a child's answer counts.
+
+The default court, configs left out:
+
+```yaml
+court:
+  - judge: tier                     # stop once the claim reaches 0.8
+    hears:
+      - expert: whisper-subs
+      - label: verify
+        judge: gate                 # only a confirmation of the claim passes
+        hears:
+          - judge: calibrate
+            hears: [{expert: claim-verifier}]
+      - label: subs-llm-checked
+        judge: check                # the verifier checks subs-llm's alternate
+        hears: [{expert: subs-llm}, {expert: claim-verifier}]
+      - label: transcript-llm-checked
+        judge: check
+        hears: [{expert: transcript-llm}, {expert: claim-verifier}]
+```
+
+The claim-verifier speaks only to confirm: a high score is evidence for an
+episode, a low one is not evidence against it. Without a decision-model
+endpoint it abstains, the gate is silent, each `check` lets its LLM expert
+through, and the court routes as the plain tier over whisper-subs, subs-llm
+and transcript-llm did. The full document, with the measurements behind
+each number, is `src/impostarr_court_default/court.yml`.
+
+**gate** — one child. Passes the child's report through when its
+claimed-key confidence is decisive, otherwise abstains (recording the
+confidence in the report's `evidence.gated`), so a `tier` above hears
+nothing from it.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `pass_above` | required | Pass when the claimed-key confidence is at least this. |
+| `pass_below` | unset | Also pass when it is at most this; unset, a low answer never passes. |
+
+**check** — two children, a subject and a checker (an expert that accepts a
+scope, e.g. claim-verifier). Takes the subject's top in-series candidate,
+asks the checker about that candidate only, and adopts the subject's answer
+when the checker corroborates it. The verdict (`corroborated`, `claimed`,
+`under_threshold`, `refuted`, `unscored`, `checker_abstained`,
+`checker_error`) is recorded in the report's `evidence.checked`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `min_confidence` | required | The subject's top candidate is checked only at or above this. |
+| `corroborate_at` | 0.8 | Checker score that corroborates the candidate. |
+| `on_fail` | `discard` | `refuted`, `unscored` (the checker was asked and did not back the candidate): `discard` abstains, `pass-through` adopts the subject anyway. |
+| `on_unchecked` | `discard` | The same choice for `under_threshold`, `checker_abstained` and `checker_error` (the checker gave no opinion). |
+| `skip_claimed` | false | Adopt a subject whose top candidate is the claim without asking the checker. |
 
 ### whisper-subs
 
@@ -279,6 +341,40 @@ and to expect errors).
 Disabled by default (it duplicates subs-llm's job whenever embedded subs
 are also available) — enable it for libraries where transcription is
 configured but embedded subtitles usually aren't.
+
+### claim-verifier
+
+Asks a decision model one question per candidate episode: "is this transcript
+the dialogue of the episode this synopsis describes?". The claimed episode and
+up to `neighbours` same-season episodes either side are asked in one request;
+each answer becomes a claimed-key candidate whose confidence is the model's
+probability. A decision model is non-generative (state and typed questions in,
+a probability per question out), so there is no prompt to drift.
+
+Needs a System One-compatible decision-model endpoint and abstains without
+one (`base_url` empty). It also abstains on a missing or short transcript, on a
+claim naming more than one episode, and when the claimed episode has no
+synopsis. A failed request is an error, never a "no".
+
+A high score is evidence for an episode; a low score is not evidence against
+it (on a show with thin synopses the true episode scored as low as 0.24).
+Under a `check` judge it is asked about one candidate, the LLM expert's
+alternate, instead of the claim and its neighbours.
+
+It is slow without a GPU: on an 8-core CPU-only host with a 4-bit 9B model a
+question took a median of 160 s (63 calls). The default court asks one
+question for a file that no reference subtitle settled and one more per LLM
+alternate, so the model sets the pace only for those files. A server with one
+slot answers one question at a time; anything else sharing it waits.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `base_url` | empty | Full URL of the endpoint. Empty means not configured. |
+| `model` | `clef-flash` | Model name sent with the request. |
+| `max_chars` | 3000 | Transcript characters sent; longer transcripts are sampled in three slices. |
+| `neighbours` | 1 | Episodes either side of the claim also asked about. |
+| `min_segments` | 20 | Minimum transcript segments; shorter transcripts abstain. |
+| `timeout_s` | 600 | How long to wait for the model's answer. Connecting has its own 10 s limit, so an unreachable host fails fast. |
 
 ### LLM provider failover
 

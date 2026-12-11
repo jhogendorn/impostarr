@@ -441,4 +441,18 @@ describe('RulingTreeSection', () => {
     await user.keyboard(' ')
     expect(onSelectEpisode).toHaveBeenCalledWith(100)
   })
+
+  it('renders gate and check nodes carrying report-level evidence', () => {
+    const gate: NodeReportNode = {
+      ...abstainExpert, node_path: 'court[0].hears[1]', label: 'verify', plugin: 'gate', kind: 'judge',
+      reason: 'gated: claimed 0.42 < 0.8', evidence: { gated: { confidence: 0.42, pass_above: 0.8, pass_below: null } },
+    }
+    const check: NodeReportNode = {
+      ...okExpert, node_path: 'court[0].hears[2]', label: null, plugin: 'check', kind: 'judge',
+      evidence: { checked: { candidate: [200], checker_confidence: 0.6, verdict: 'corroborated' } },
+    }
+    render(<RulingTreeSection detail={buildDetail({ ...rootJudge, children: [gate, check] })} selectedEpisodeId={null} onSelectEpisode={vi.fn()} />)
+    expect(screen.getByText('verify')).toBeInTheDocument()
+    expect(screen.getByText('check')).toBeInTheDocument()
+  })
 })

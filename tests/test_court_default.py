@@ -55,6 +55,24 @@ def test_default_court_tree_shape():
     # routing bar moves, this threshold must move with it.
     assert root.config == {"satisfied_when": {"claimed": Thresholds().quarantine}}
 
-    assert [child.plugin for child in root.hears] == ["whisper-subs", "subs-llm", "transcript-llm"]
-    assert all(child.kind == "expert" for child in root.hears)
-    assert all(child.config == {} for child in root.hears)
+    whisper, verify, subs, transcript = root.hears
+    assert (whisper.kind, whisper.plugin, whisper.config) == ("expert", "whisper-subs", {})
+
+    # A verifier confirmation must clear the same bar to stop the tier.
+    assert (verify.label, verify.plugin) == ("verify", "gate")
+    assert verify.config == {"pass_above": Thresholds().quarantine}
+    (calibrate,) = verify.hears
+    assert calibrate.plugin == "calibrate"
+    assert [(n.plugin, n.config) for n in calibrate.hears] == [
+        ("claim-verifier", {"neighbours": 0})
+    ]
+
+    for node, llm in ((subs, "subs-llm"), (transcript, "transcript-llm")):
+        assert (node.label, node.plugin) == (f"{llm}-checked", "check")
+        assert node.config == {
+            "min_confidence": 0.5, "corroborate_at": 0.35,
+            "skip_claimed": True, "on_unchecked": "pass-through",
+        }
+        assert [(n.plugin, n.config) for n in node.hears] == [
+            (llm, {}), ("claim-verifier", {"neighbours": 0}),
+        ]

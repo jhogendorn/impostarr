@@ -73,6 +73,9 @@ the plugin takes no config and `config:` is ignored, exactly as
 `load_plugins` ignores unvalidated options for such plugins). A validation
 failure names the node's `node_path` and the plugin's field list, so the
 message doubles as the "which args can I use" answer.
+A judge declaring `scoped_children` is also checked there: it must be
+`order_sensitive`, and each scoped position an expert whose plugin
+`accepts_scope`.
 
 `load_court_from_path(path, registry)` is the same validation contract
 applied to a single YAML file instead of an installed entry point --
@@ -554,8 +557,34 @@ def _validate_node(node: CourtNode, registry: Registry) -> None:
             f"available judges: {sorted(registry.judges)}"
         )
     _validate_config(node, type(judge).config_model)
+    _validate_scoped_children(node, judge, registry)
     for child in node.hears:
         _validate_node(child, registry)
+
+
+def _validate_scoped_children(node: CourtNode, judge: JudgePlugin, registry: Registry) -> None:
+    """A judge that scopes children (`scoped_children`) must be
+    `order_sensitive` -- eager scheduling would run them unscoped first -- and
+    each scoped position must be an expert whose plugin `accepts_scope`."""
+    if not judge.scoped_children:
+        return
+    if not judge.order_sensitive:
+        raise CourtLoaderError(
+            f"{node.node_path}: judge {node.plugin!r} scopes children but is not order_sensitive"
+        )
+    for index in judge.scoped_children:
+        child = node.hears[index] if index < len(node.hears) else None
+        if child is None or child.kind != "expert":
+            raise CourtLoaderError(
+                f"{node.node_path}: hears[{index}] of {node.plugin!r} must be an expert node "
+                "(the judge scopes it)"
+            )
+        loaded = registry.experts.get(child.plugin)
+        if loaded is not None and not type(loaded.plugin).accepts_scope:
+            raise CourtLoaderError(
+                f"{child.node_path}: expert {child.plugin!r} does not accept a scope, "
+                f"but {node.plugin!r} scopes it"
+            )
 
 
 def _validate_config(node: CourtNode, config_model: type[BaseModel] | None) -> None:

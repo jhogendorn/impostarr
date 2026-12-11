@@ -2,15 +2,59 @@ name: default
 
 # Claim-first: hear whisper-subs, then stop as soon as the evidence so far
 # already routes to matched. 0.8 is the routing bar (`Thresholds.quarantine`
-# in config.py) -- tests/test_court_default.py keeps the two equal.
+# in config.py) -- tests/test_court_default.py keeps the tier's bar and the
+# gate's pass_above equal to it.
 # whisper-subs goes first because, measured on 20 labelled files, it was right
 # on every file with a reference (true episode 0.86-0.94, others <= 0.64),
 # while flat fusion let the two LLM experts (13/20 each) outvote it
 # (13/20 matched flat, 19/20 with this tier).
+#
+# verify: the claim-verifier's decision model speaks only to confirm. A high
+# score is evidence for the claim; a low one is not evidence against it, so
+# the gate has no pass_below and an undecided answer is silent. scale/shift
+# are a Platt fit on 98 labelled answers from one show; they map a raw 0.66
+# to the 0.8 bar (17 of 20 true episodes pass it, 1 of 78 others). Held out
+# on a second show: 3 of 6 true episodes pass, 0 of 10 neighbours.
+#
+# Each LLM expert sits under its own check, flat under the tier on purpose:
+# the tier can still stop between them and fusion still sees two reporters.
+# A check asks the verifier about the LLM's alternate (its claim is verified
+# above); corroborate_at 0.35 sits just above the highest score a wrong LLM
+# pick got in the fit set (0.34), bar one episode with a generic synopsis (0.75).
+# Held out: 0 of 10 wrong neighbours reach it (highest 0.30), 4 of 6 true
+# episodes do. A right alternate it misses is lost only when nothing else
+# backs it: a measured match still stands on its own.
+#
+# Without a decision-model endpoint the verifier abstains everywhere: the gate
+# is silent, each check passes its LLM through (on_unchecked), and the court
+# routes as the flat tier[whisper-subs, subs-llm, transcript-llm] did. An
+# alternate below min_confidence is not worth a question and passes the same
+# way: it is too weak to become a remap.
 court:
   - judge: tier
     config: {satisfied_when: {claimed: 0.8}}
     hears:
       - expert: whisper-subs
-      - expert: subs-llm
-      - expert: transcript-llm
+      - label: verify
+        judge: gate
+        config: {pass_above: 0.8}
+        hears:
+          - judge: calibrate
+            config: {scale: 1.9, shift: 0.2}
+            hears:
+              - expert: claim-verifier
+                config: {neighbours: 0}
+      - label: subs-llm-checked
+        judge: check
+        config: {min_confidence: 0.5, corroborate_at: 0.35, skip_claimed: true, on_unchecked: pass-through}
+        hears:
+          - expert: subs-llm
+          - expert: claim-verifier
+            config: {neighbours: 0}
+      - label: transcript-llm-checked
+        judge: check
+        config: {min_confidence: 0.5, corroborate_at: 0.35, skip_claimed: true, on_unchecked: pass-through}
+        hears:
+          - expert: transcript-llm
+          - expert: claim-verifier
+            config: {neighbours: 0}
