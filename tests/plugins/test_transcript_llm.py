@@ -643,7 +643,8 @@ async def test_synopsis_echo_quotes_discount_and_annotate_and_asr_disclaimer_is_
     respx.post(f"{BASE_URL}/chat/completions").mock(
         return_value=llm_response({"candidates": [pick], "none_of_these": False})
     )
-    plugin = TranscriptLlmPlugin(make_config())
+    assert make_config().unverified_quote_discount == 1.0  # record-only unless the operator opts in
+    plugin = TranscriptLlmPlugin(make_config(unverified_quote_discount=0.5))
     result = await plugin.identify(
         make_claimed([1005]),
         AssetBundle(transcript=make_transcript([f"line {i}" for i in range(25)])),

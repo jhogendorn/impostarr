@@ -315,7 +315,7 @@ provider/model provenance from the response body.
 | `api_key` | `""` | Bearer token; leave empty for endpoints that don't require one (e.g. local Ollama). |
 | `max_cues` | 600 | Most subtitle cues sent per request. A file within the budget is sent whole; a longer one is sampled as 4 evenly spaced blocks (never the head alone). |
 | `timeout_s` | 60 | HTTP request timeout. |
-| `unverified_quote_discount` | 0.5 | Confidence multiplier (0 to 1) for a candidate whose evidence quotes mostly do not occur in the text sent; 1.0 disables. Failed quotes are listed in the candidate's evidence either way. |
+| `unverified_quote_discount` | 1.0 | Confidence multiplier (0 to 1) for a candidate whose evidence quotes mostly do not occur in the text sent; 1.0 (the default) only records. Failed quotes are listed in the candidate's evidence either way. |
 | `providers` | unset | Optional ordered failover list (`[{name, base_url, model, api_key}, ...]`), taking precedence over `base_url`/`model`/`api_key` above when set — see [LLM provider failover](#llm-provider-failover). |
 
 Needs embedded text subtitles in the media file (image-based subs like
@@ -335,7 +335,7 @@ and to expect errors).
 |---|---|---|
 | `base_url` / `model` / `api_key` / `timeout_s` / `providers` | same as subs-llm | see subs-llm above |
 | `min_segments` | 20 | Minimum transcript segments required to attempt identification; shorter transcripts abstain. |
-| `unverified_quote_discount` | 0.5 | Same as subs-llm. |
+| `unverified_quote_discount` | 1.0 | Same as subs-llm. |
 | `max_segments` | 400 | Most transcript segments sent per request. A transcript within the budget is sent whole; a longer one is sampled as 4 evenly spaced blocks (never the head alone). |
 
 Disabled by default (it duplicates subs-llm's job whenever embedded subs
