@@ -682,12 +682,11 @@ async def _identify_with_quotes(tmp_path, claimed_ids, picks, **cfg):
 
 
 @respx.mock
-async def test_synopsis_echo_quotes_discount_and_annotate(tmp_path):
+async def test_synopsis_echo_quotes_are_recorded_not_discounted_by_default(tmp_path):
     pick = make_candidate(["e1003"], 0.95, season=1, episode=3, quotes=[SYNOPSIS_ECHO])
     result = await _identify_with_quotes(tmp_path, [1003], [pick])
     (c,) = result.candidates
-    assert c.confidence == pytest.approx(0.475)
-    assert c.evidence["unverified_quotes"] == [SYNOPSIS_ECHO]
+    assert c.confidence == 0.95 and c.evidence["unverified_quotes"] == [SYNOPSIS_ECHO]
 
 
 @respx.mock
@@ -698,18 +697,19 @@ async def test_verified_quote_leaves_confidence_alone(tmp_path):
 
 
 @respx.mock
-async def test_discount_option_one_keeps_annotation_only(tmp_path):
+async def test_discount_option_discounts_and_annotates(tmp_path):
     pick = make_candidate(["e1003"], 0.95, season=1, episode=3, quotes=[SYNOPSIS_ECHO])
-    result = await _identify_with_quotes(tmp_path, [1003], [pick], unverified_quote_discount=1.0)
+    result = await _identify_with_quotes(tmp_path, [1003], [pick], unverified_quote_discount=0.5)
     (c,) = result.candidates
-    assert c.confidence == 0.95 and c.evidence["unverified_quotes"] == [SYNOPSIS_ECHO]
+    assert c.confidence == pytest.approx(0.475)
+    assert c.evidence["unverified_quotes"] == [SYNOPSIS_ECHO]
 
 
 @respx.mock
 async def test_derived_claimed_candidate_uses_discounted_alternate(tmp_path):
     # An unsupported assertion refutes the claim only as strongly as it is supported.
     pick = make_candidate(["e1003"], 0.9, season=1, episode=3, quotes=[SYNOPSIS_ECHO])
-    result = await _identify_with_quotes(tmp_path, [1005], [pick])
+    result = await _identify_with_quotes(tmp_path, [1005], [pick], unverified_quote_discount=0.5)
     asserted, derived = result.candidates
     assert asserted.confidence == pytest.approx(0.45)
     assert derived.evidence["derived"] is True

@@ -103,7 +103,7 @@ experts:
     model: llama3
     api_key: CHANGE_ME
     max_cues: 600 # most cues sent; over it, 4 evenly spaced blocks
-    unverified_quote_discount: 0.5 # confidence multiplier when evidence quotes are not in the input; 1.0 disables
+    unverified_quote_discount: 1.0 # confidence multiplier when evidence quotes are not in the input; 1.0 only records them
     # Example: any OpenAI-compatible endpoint works here (Ollama,
     # LocalAI, llama.cpp server, vLLM) — no API key needed for a local
     # Ollama instance.

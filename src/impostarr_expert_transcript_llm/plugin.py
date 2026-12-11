@@ -89,8 +89,9 @@ class TranscriptLlmConfig(BaseModel):
     min_segments: int = Field(default=20, ge=1)
     timeout_s: float = Field(default=60, gt=0)
     # Confidence multiplier for a candidate whose evidence quotes mostly do not
-    # occur in the text sent (1.0 disables; the annotation is kept either way).
-    unverified_quote_discount: float = Field(default=0.5, ge=0, le=1)
+    # occur in the text sent. Off (1.0) by default: measured, it halved right
+    # and wrong answers alike. The failed quotes are recorded either way.
+    unverified_quote_discount: float = Field(default=1.0, ge=0, le=1)
     # Ordered provider failover list; takes precedence over base_url/model/
     # api_key above when set (those remain the single-provider degenerate
     # case for config back-compat).
@@ -104,7 +105,7 @@ class TranscriptLlmConfig(BaseModel):
 
 class TranscriptLlmPlugin(IdentifierPlugin):
     name = "transcript-llm"
-    version = "3.1.0"
+    version = "3.2.0"
     contract_version = 2
     config_model = TranscriptLlmConfig
 

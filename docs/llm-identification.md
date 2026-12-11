@@ -105,10 +105,17 @@ scores at least 90 on rapidfuzz `partial_ratio` (a one-word ASR variant scores
 about 98, synopsis-style sentences 47 to 51). Quotes under 12 normalised
 characters verify only as exact substrings.
 
-A candidate with quotes of which fewer than half verify has its confidence
-multiplied by the expert option `unverified_quote_discount` (default 0.5;
-1.0 disables). Any candidate with a failed quote carries them as
-`evidence["unverified_quotes"]`. A candidate with no quotes is untouched.
+Any candidate with a failed quote carries them as
+`evidence["unverified_quotes"]`. That record is all the check does by
+default. The expert option `unverified_quote_discount` can multiply the
+confidence of a candidate with quotes of which fewer than half verify, and
+shipped at 0.5 until it was measured: over 45 answers from two shows it halved
+7 of 35 right picks and 2 of 10 wrong ones. Right picks pad real dialogue
+with synopsis sentences as often as wrong picks do, and a wrong pick can
+quote real dialogue, so the ratio says nothing about the pick. The default is
+now 1.0 (record only): recording is valuable, penalising is net harmful, the
+same lesson as the numbering cross-check below. A candidate with no quotes is
+untouched.
 Verification runs before the derived claimed-key candidate is built, so that
 candidate's `1 - top confidence` sees the discounted value: an unsupported
 assertion refutes the claim only as strongly as it is supported.
